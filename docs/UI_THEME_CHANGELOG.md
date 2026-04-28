@@ -121,7 +121,7 @@ Mica 백드롭, NavigationView, Expander 등 Fluent Design 핵심 요소를 적�
 ## Windows 빌드 방법
 
 ```powershell
-cd C:\Users\user\Tullius_ctd_loger
+# Run from the repository root.
 scripts\build-win.cmd
 python scripts\package.py --build-dir build-win --out dist\Tullius_ctd_loger.zip
 ```
