@@ -22,7 +22,7 @@ public sealed partial class MainWindow
         _analysisCts?.Cancel();
     }
 
-    private async Task<bool> TryLoadExistingAnalysisAsync(
+    private async Task<(bool Loaded, DumpIdentityContract? ComputedIdentity)> TryLoadExistingAnalysisAsync(
         string dumpPath,
         string outDir,
         bool waitForSummaryAppearance,
@@ -30,6 +30,10 @@ public sealed partial class MainWindow
     {
         var selectedIdentity = await DumpIdentityContract.ComputeAsync(dumpPath, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_isClosed)
+        {
+            return (false, selectedIdentity);
+        }
         var identitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(outDir, selectedIdentity);
         var compatibilitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
 
@@ -44,9 +48,9 @@ public sealed partial class MainWindow
             }
         }
 
-        if (!File.Exists(identitySummaryPath) && !File.Exists(compatibilitySummaryPath))
+        if (_isClosed || (!File.Exists(identitySummaryPath) && !File.Exists(compatibilitySummaryPath)))
         {
-            return false;
+            return (false, selectedIdentity);
         }
 
         for (var attempt = 0; attempt < 5; attempt++)
@@ -54,20 +58,24 @@ public sealed partial class MainWindow
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (_isClosed)
+                {
+                    return (false, selectedIdentity);
+                }
                 var summaryPath = File.Exists(identitySummaryPath)
                     ? identitySummaryPath
                     : compatibilitySummaryPath;
                 var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
                 if (summary.DumpIdentity != selectedIdentity)
                 {
-                    return false;
+                    return (false, selectedIdentity);
                 }
                 // A summary written by an older analyzer (or before v0.2.69,
                 // with no quick answer) lacks fields added since: analyze the
                 // dump again instead of showing it.
                 if (summary.NeedsReanalysisFor(typeof(MainWindow).Assembly.GetName().Version))
                 {
-                    return false;
+                    return (false, selectedIdentity);
                 }
                 // Judged on another save-load history (an earlier failed load
                 // of the save was analyzed afterwards): analyze it again.
@@ -76,7 +84,7 @@ public sealed partial class MainWindow
                         Path.Combine(outDir, "crash_history.json"),
                         summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint)
                 {
-                    return false;
+                    return (false, selectedIdentity);
                 }
                 _currentSummaryPath = summaryPath;
                 RenderSummary(summary);
@@ -85,11 +93,15 @@ public sealed partial class MainWindow
                     outDir,
                     summary.DumpIdentity,
                     cancellationToken);
+                if (_isClosed)
+                {
+                    return (true, selectedIdentity);
+                }
                 SetBusy(false, T(
                     "Loaded existing analysis artifacts. Click Analyze to refresh.",
                     "기존 분석 결과를 불러왔습니다. 다시 분석하려면 \"지금 분석\"을 누르세요."));
                 NavView.SelectedItem = NavTriage;
-                return true;
+                return (true, selectedIdentity);
             }
             catch (OperationCanceledException)
             {
@@ -102,7 +114,7 @@ public sealed partial class MainWindow
             }
         }
 
-        return false;
+        return (false, selectedIdentity);
     }
 
     private async Task AnalyzeAsync(bool preferExistingArtifacts, bool waitForSummaryAppearance = false)
@@ -110,6 +122,10 @@ public sealed partial class MainWindow
         CancellationTokenSource? analysisCts = null;
         try
         {
+            if (_isClosed)
+            {
+                return;
+            }
             var dumpPath = DumpPathBox.Text.Trim();
             if (string.IsNullOrWhiteSpace(dumpPath))
             {
@@ -135,14 +151,14 @@ public sealed partial class MainWindow
             bool IsCurrentAnalysis() => ReferenceEquals(_analysisCts, analysisCts);
 
             await PromoteLearnedDumpLocationAsync(dumpPath);
-            // The recent-dump list refreshes in the background; the analysis
-            // does not depend on it.
-            _ = RefreshDiscoveredDumpsAsync();
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsCurrentAnalysis())
+            if (_isClosed || !IsCurrentAnalysis())
             {
                 return;
             }
+            // The recent-dump list refreshes in the background; the analysis
+            // does not depend on it.
+            _ = RefreshDiscoveredDumpsAsync();
 
             var options = _vm.BuildInvocationOptions(
                 dumpPath, OutputDirBox.Text.Trim(), _startupOptions.Language, false, _startupOptions);
@@ -150,6 +166,10 @@ public sealed partial class MainWindow
             var targetChanged =
                 !string.Equals(_vm.CurrentDumpPath, dumpPath, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(_vm.CurrentOutDir, outDir, StringComparison.OrdinalIgnoreCase);
+            DumpIdentityContract? precomputedIdentity =
+                !targetChanged && _vm.CurrentSummary?.DumpIdentity is { IsValid: true } existingIdentity
+                    ? existingIdentity
+                    : null;
             _vm.CurrentDumpPath = dumpPath;
             _vm.CurrentOutDir = outDir;
             if (targetChanged)
@@ -167,13 +187,19 @@ public sealed partial class MainWindow
                 SetBusy(true, T(
                     "Checking for existing analysis artifacts...",
                     "기존 분석 결과를 확인 중입니다..."));
-                if (await TryLoadExistingAnalysisAsync(dumpPath, outDir, waitForSummaryAppearance, cancellationToken))
+                var (loaded, checkedIdentity) =
+                    await TryLoadExistingAnalysisAsync(dumpPath, outDir, waitForSummaryAppearance, cancellationToken);
+                if (loaded)
                 {
                     return;
                 }
+                if (checkedIdentity is { IsValid: true })
+                {
+                    precomputedIdentity = checkedIdentity;
+                }
             }
 
-            if (!IsCurrentAnalysis())
+            if (_isClosed || !IsCurrentAnalysis())
             {
                 return;
             }
@@ -181,7 +207,7 @@ public sealed partial class MainWindow
 
             var (exitCode, nativeErr) = await NativeAnalyzerBridge.RunAnalyzeAsync(options, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsCurrentAnalysis())
+            if (_isClosed || !IsCurrentAnalysis())
             {
                 return;
             }
@@ -203,9 +229,12 @@ public sealed partial class MainWindow
                 return;
             }
 
-            var selectedIdentity = await DumpIdentityContract.ComputeAsync(dumpPath, cancellationToken);
+            var selectedIdentity = await DumpIdentityContract.ResolveOrComputeAsync(
+                dumpPath,
+                precomputedIdentity,
+                cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsCurrentAnalysis())
+            if (_isClosed || !IsCurrentAnalysis())
             {
                 return;
             }
@@ -235,7 +264,7 @@ public sealed partial class MainWindow
                 outDir,
                 summary.DumpIdentity,
                 cancellationToken);
-            if (!IsCurrentAnalysis())
+            if (_isClosed || !IsCurrentAnalysis())
             {
                 return;
             }
@@ -244,14 +273,14 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            if (analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
+            if (!_isClosed && analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
             {
                 SetBusy(false, T("Analysis canceled.", "분석이 취소되었습니다."));
             }
         }
         catch (Exception ex)
         {
-            if (analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
+            if (!_isClosed && analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
             {
                 SetBusy(false, T("Analysis failed: ", "분석 실패: ") + ex.Message);
             }
@@ -346,6 +375,27 @@ public sealed partial class MainWindow
             ? Visibility.Visible
             : Visibility.Collapsed;
 
+        _currentSecondFaultDumpPath = MainWindowViewModel.ResolveSecondFaultDumpPath(
+            summary.SecondFaultDumpFilename,
+            _vm.CurrentDumpPath);
+        TriageOpenSecondFaultButton.Visibility = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        _currentHelperLogPath = MainWindowViewModel.ResolveHelperLogPath(
+            _vm.CurrentDumpPath,
+            _vm.CurrentOutDir);
+        TriageOpenHelperLogButton.Visibility = !string.IsNullOrWhiteSpace(_currentHelperLogPath)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        TriageArtifactButtonsPanel.Visibility =
+            !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath) ||
+            !string.IsNullOrWhiteSpace(_currentHelperLogPath) ||
+            !string.IsNullOrWhiteSpace(_currentCrashLoggerLogPath)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
         PopulateTriageEditor(summary);
     }
 
@@ -357,6 +407,11 @@ public sealed partial class MainWindow
         CopyShareButton.IsEnabled = false;
         _currentCrashLoggerLogPath = null;
         TriageOpenCrashLoggerButton.Visibility = Visibility.Collapsed;
+        _currentSecondFaultDumpPath = null;
+        TriageOpenSecondFaultButton.Visibility = Visibility.Collapsed;
+        _currentHelperLogPath = null;
+        TriageOpenHelperLogButton.Visibility = Visibility.Collapsed;
+        TriageArtifactButtonsPanel.Visibility = Visibility.Collapsed;
         SetTriageEditorEnabled(false);
         QuickEventsValueText.Text = "-";
         ReportTextBox.Text = string.Empty;
@@ -426,6 +481,10 @@ public sealed partial class MainWindow
                 cancellationToken),
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_isClosed)
+        {
+            return;
+        }
 
         _vm.PopulateAdvancedArtifacts(artifacts);
         QuickEventsValueText.Text = _vm.QuickEventsValue;
@@ -488,6 +547,67 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             StatusText.Text = T("Failed to open Crash Logger log: ", "Crash Logger 로그 열기 실패: ") + ex.Message;
+        }
+    }
+
+    private async void OpenSecondFaultDumpButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RunUiEventAsync(
+            async () =>
+            {
+                var dumpPath = _currentSecondFaultDumpPath;
+                if (string.IsNullOrWhiteSpace(dumpPath) || !File.Exists(dumpPath))
+                {
+                    StatusText.Text = T(
+                        "Second-fault dump file was not found.",
+                        "보조 덤프 파일을 찾지 못했습니다.");
+                    return;
+                }
+                if (!string.Equals(Path.GetExtension(dumpPath), ".dmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    StatusText.Text = T(
+                        "Opening a second-fault dump requires a .dmp extension.",
+                        "보조 덤프는 확장자가 .dmp일 때만 열 수 있습니다.");
+                    return;
+                }
+
+                DumpPathBox.Text = dumpPath;
+                await AnalyzeAsync(preferExistingArtifacts: true, waitForSummaryAppearance: false);
+            },
+            "Could not open the second-fault dump: ",
+            "보조 덤프를 열지 못했습니다: ");
+    }
+
+    private void OpenHelperLogButton_Click(object sender, RoutedEventArgs e)
+    {
+        var logPath = _currentHelperLogPath;
+        if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
+        {
+            StatusText.Text = T(
+                "Session Helper log file was not found.",
+                "세션 Helper 로그 파일을 찾지 못했습니다.");
+            return;
+        }
+        if (!string.Equals(Path.GetExtension(logPath), ".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusText.Text = T(
+                "Opening the session Helper log requires a .txt extension.",
+                "세션 Helper 로그는 확장자가 .txt일 때만 열 수 있습니다.");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = logPath,
+                UseShellExecute = true,
+                Verb = "open",
+            });
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = T("Failed to open Helper log: ", "Helper 로그 열기 실패: ") + ex.Message;
         }
     }
 

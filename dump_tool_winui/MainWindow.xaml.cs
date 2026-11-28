@@ -15,8 +15,11 @@ public sealed partial class MainWindow : Window
     private enum LayoutTier { Wide, Compact, Narrow }
     private LayoutTier _currentLayoutTier = (LayoutTier)(-1);
     private CancellationTokenSource? _analysisCts;
+    private bool _isClosed;
     private string? _currentSummaryPath;
     private string? _currentCrashLoggerLogPath;
+    private string? _currentSecondFaultDumpPath;
+    private string? _currentHelperLogPath;
 
     internal MainWindow(DumpToolInvocationOptions startupOptions, string? startupWarning)
     {
@@ -33,6 +36,7 @@ public sealed partial class MainWindow : Window
         ApplyLocalizedStaticText();
         HookWheelChainingForNestedControls();
         RootGrid.SizeChanged += RootGrid_SizeChanged;
+        Closed += MainWindow_Closed;
 
         SuspectsList.ItemsSource = _vm.Suspects;
         ImmediateRecommendationsList.ItemsSource = _vm.ImmediateRecommendations;
@@ -74,6 +78,10 @@ public sealed partial class MainWindow : Window
 
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_isClosed)
+            {
+                return;
+            }
             _ = RunUiEventAsync(
                 async () =>
                 {
@@ -92,6 +100,19 @@ public sealed partial class MainWindow : Window
         ApplyAdaptiveLayout();
     }
 
+    private void MainWindow_Closed(object sender, WindowEventArgs args)
+    {
+        _isClosed = true;
+        try
+        {
+            _analysisCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Analysis already completed and disposed its token source.
+        }
+    }
+
     private async Task RunUiEventAsync(
         Func<Task> action,
         string englishFailurePrefix,
@@ -103,10 +124,17 @@ public sealed partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            StatusText.Text = T("Operation canceled.", "작업이 취소되었습니다.");
+            if (!_isClosed)
+            {
+                StatusText.Text = T("Operation canceled.", "작업이 취소되었습니다.");
+            }
         }
         catch (Exception ex)
         {
+            if (_isClosed)
+            {
+                return;
+            }
             try
             {
                 StatusText.Text = T(englishFailurePrefix, koreanFailurePrefix) + ex.Message;
@@ -126,6 +154,10 @@ public sealed partial class MainWindow : Window
     // stays, and the result is added on a new line.
     private void ShowBackgroundStatus(string statusAtStart, string message)
     {
+        if (_isClosed)
+        {
+            return;
+        }
         StatusText.Text = string.Equals(StatusText.Text, statusAtStart, StringComparison.Ordinal)
             ? message
             : StatusText.Text + Environment.NewLine + message;
@@ -133,6 +165,10 @@ public sealed partial class MainWindow : Window
 
     private void SetBusy(bool isBusy, string message)
     {
+        if (_isClosed)
+        {
+            return;
+        }
         BusyRing.IsActive = isBusy;
         AnalyzeButton.IsEnabled = !isBusy;
         CancelAnalyzeButton.IsEnabled = isBusy;
@@ -150,6 +186,7 @@ public sealed partial class MainWindow : Window
         OutputDirBox.IsEnabled = !isBusy;
         OpenOutputButton.IsEnabled = !isBusy;
         TriageOpenOutputButton.IsEnabled = !isBusy;
+        TriageOpenSecondFaultButton.IsEnabled = !isBusy;
         SetTriageEditorEnabled(!isBusy && _vm.CurrentSummary is not null);
         UpdateDumpSearchLocationSelectionState();
         StatusText.Text = message;
