@@ -47,8 +47,14 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   // dump, ADR-0036): a thread dump's log never pairs with it.
   bool crashCapture = false);
 
+// Upper bound for ReadWholeFileUtf8 so a corrupted or runaway log file cannot exhaust memory.
+inline constexpr std::uint64_t kMaxReadWholeFileBytes = std::uint64_t{ 64 } * 1024u * 1024u;
+
 // Reads a whole text file as UTF-8/bytes (Crash Logger logs are typically ASCII/UTF-8).
-std::optional<std::string> ReadWholeFileUtf8(const std::filesystem::path& path, std::wstring* err);
+std::optional<std::string> ReadWholeFileUtf8(
+  const std::filesystem::path& path,
+  std::wstring* err,
+  std::uint64_t maxBytes = kMaxReadWholeFileBytes);
 
 // Parse "PROBABLE CALL STACK:" section and return modules sorted by frequency.
 // canonicalByFilenameLower maps lowercased filename (e.g. "hdtsmp64.dll") to a canonical display filename (e.g. "hdtSMP64.dll").

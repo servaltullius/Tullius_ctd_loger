@@ -320,6 +320,8 @@ internal static class Program
             await CheckAdvancedArtifactIdentityAndTailParsing(root, dumpA, dumpB, identityA);
             await CheckCrashLoggerLogPathResolution(root);
             await CheckCrashLoggerLogPathExtensions(root);
+            await CheckSecondFaultAndHelperLogResolution(root);
+            await CheckDumpIdentityReuseAndSharedRead(root);
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
 
             Console.WriteLine("winui_state_fixture_harness: OK");
@@ -574,6 +576,164 @@ internal static class Program
         Require(
             await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(logPath)) == logPath,
             "summary must accept a matching uppercase .LOG candidate in outDir");
+    }
+
+    private static async Task CheckSecondFaultAndHelperLogResolution(string root)
+    {
+        var dumpDir = Path.Combine(root, "sf_dumps");
+        var otherOutDir = Path.Combine(root, "sf_out");
+        Directory.CreateDirectory(dumpDir);
+        Directory.CreateDirectory(otherOutDir);
+
+        var primaryDump = Path.Combine(dumpDir, "SkyrimDiag_Crash_20261129_010000_000.dmp");
+        var secondFaultDump = Path.Combine(dumpDir, "SkyrimDiag_SecondFault_20261129_010003_123.dmp");
+        var uppercaseSecondFault = Path.Combine(dumpDir, "SkyrimDiag_SecondFault_UPPER.DMP");
+        var nonDumpFile = Path.Combine(dumpDir, "not-a-dump.bat");
+        var outsideDump = Path.Combine(root, "outside.dmp");
+        await File.WriteAllBytesAsync(primaryDump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        await File.WriteAllBytesAsync(secondFaultDump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        await File.WriteAllBytesAsync(uppercaseSecondFault, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        await File.WriteAllTextAsync(nonDumpFile, "fixture");
+        await File.WriteAllBytesAsync(outsideDump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+
+        var summaryPath = Path.Combine(dumpDir, "summary.json");
+        var summaryJson = new JsonObject
+        {
+            ["incident"] = new JsonObject
+            {
+                ["second_fault"] = new JsonObject
+                {
+                    ["dump_filename"] = Path.GetFileName(secondFaultDump),
+                },
+            },
+        };
+        await File.WriteAllTextAsync(summaryPath, summaryJson.ToJsonString());
+        var loaded = AnalysisSummary.LoadFromSummaryFile(summaryPath);
+        Require(
+            loaded.SecondFaultDumpFilename == Path.GetFileName(secondFaultDump),
+            "summary must parse incident.second_fault.dump_filename");
+
+        Require(
+            string.Equals(
+                MainWindowViewModel.ResolveSecondFaultDumpPath(loaded.SecondFaultDumpFilename, primaryDump),
+                Path.GetFullPath(secondFaultDump),
+                StringComparison.OrdinalIgnoreCase),
+            "existing sibling second-fault dump must resolve");
+        Require(
+            string.Equals(
+                MainWindowViewModel.ResolveSecondFaultDumpPath(Path.GetFileName(uppercaseSecondFault), primaryDump),
+                Path.GetFullPath(uppercaseSecondFault),
+                StringComparison.OrdinalIgnoreCase),
+            "uppercase .DMP second-fault dump must resolve");
+        Require(
+            MainWindowViewModel.ResolveSecondFaultDumpPath("missing.dmp", primaryDump) is null,
+            "missing second-fault dump must resolve to null");
+        Require(
+            MainWindowViewModel.ResolveSecondFaultDumpPath(Path.GetFileName(primaryDump), primaryDump) is null,
+            "second-fault dump pointing to the current dump itself must be rejected");
+        Require(
+            MainWindowViewModel.ResolveSecondFaultDumpPath(Path.GetFileName(nonDumpFile), primaryDump) is null,
+            "non-.dmp second-fault filename must be rejected");
+        Require(
+            MainWindowViewModel.ResolveSecondFaultDumpPath("..\\outside.dmp", primaryDump) is null &&
+            MainWindowViewModel.ResolveSecondFaultDumpPath("../outside.dmp", primaryDump) is null &&
+            MainWindowViewModel.ResolveSecondFaultDumpPath(outsideDump, primaryDump) is null,
+            "second-fault filename with directory separators or drive prefix must be rejected");
+
+        // Helper log resolution: prefers dump folder, falls back to outDir.
+        Require(
+            MainWindowViewModel.ResolveHelperLogPath(primaryDump, otherOutDir) is null,
+            "missing Helper log must resolve to null");
+        var outDirHelperLog = Path.Combine(otherOutDir, "SkyrimDiag_Crash_20261129_010000_000_HelperLog.txt");
+        await File.WriteAllTextAsync(outDirHelperLog, "Attached to pid=1234");
+        Require(
+            string.Equals(
+                MainWindowViewModel.ResolveHelperLogPath(primaryDump, otherOutDir),
+                Path.GetFullPath(outDirHelperLog),
+                StringComparison.OrdinalIgnoreCase),
+            "Helper log in outDir must resolve as fallback");
+        var siblingHelperLog = Path.Combine(dumpDir, "SkyrimDiag_Crash_20261129_010000_000_HelperLog.txt");
+        await File.WriteAllTextAsync(siblingHelperLog, "Attached to pid=5678");
+        Require(
+            string.Equals(
+                MainWindowViewModel.ResolveHelperLogPath(primaryDump, otherOutDir),
+                Path.GetFullPath(siblingHelperLog),
+                StringComparison.OrdinalIgnoreCase),
+            "Helper log beside the dump must take priority over outDir");
+    }
+
+    private static async Task CheckDumpIdentityReuseAndSharedRead(string root)
+    {
+        var dir = Path.Combine(root, "identity_reuse");
+        Directory.CreateDirectory(dir);
+        var dumpPath = Path.Combine(dir, "reuse.dmp");
+        await File.WriteAllBytesAsync(dumpPath, Enumerable.Repeat((byte)0x55, 2048).ToArray());
+
+        // ComputeAsync must succeed while another reader/writer holds the dump with shared write access.
+        DumpIdentityContract realIdentity;
+        using (new FileStream(
+                   dumpPath,
+                   FileMode.Open,
+                   FileAccess.ReadWrite,
+                   FileShare.ReadWrite | FileShare.Delete))
+        {
+            realIdentity = await DumpIdentityContract.ComputeAsync(dumpPath, CancellationToken.None);
+        }
+        Require(realIdentity.IsValid, "shared-write dump identity must compute cleanly");
+
+        // Sentinel precomputed identity with identical metadata proves ResolveOrComputeAsync skips rehashing.
+        var sentinelHash = new string('a', 64);
+        Require(sentinelHash != realIdentity.Sha256, "fixture sentinel hash must differ from real hash");
+        var precomputed = new DumpIdentityContract(
+            sentinelHash,
+            realIdentity.SizeBytes,
+            realIdentity.LastWriteTimeUtc100ns);
+        var reused = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, precomputed, CancellationToken.None);
+        Require(
+            reused == precomputed,
+            "ResolveOrComputeAsync must reuse precomputed identity when size and FILETIME are unchanged");
+
+        // A canceled token must throw even on the fast reuse path.
+        using (var canceledCts = new CancellationTokenSource())
+        {
+            canceledCts.Cancel();
+            var threwCanceled = false;
+            try
+            {
+                _ = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, precomputed, canceledCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                threwCanceled = true;
+            }
+            Require(threwCanceled, "ResolveOrComputeAsync must honor a canceled token on the fast reuse path");
+        }
+
+        // Changing only LastWriteTimeUtc (keeping size identical) must invalidate precomputed identity.
+        File.SetLastWriteTimeUtc(dumpPath, File.GetLastWriteTimeUtc(dumpPath).AddSeconds(3));
+        var recomputedAfterMtime = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, precomputed, CancellationToken.None);
+        Require(
+            recomputedAfterMtime.IsValid &&
+            recomputedAfterMtime.Sha256 == realIdentity.Sha256 &&
+            recomputedAfterMtime.LastWriteTimeUtc100ns != precomputed.LastWriteTimeUtc100ns,
+            "ResolveOrComputeAsync must recompute when FILETIME changes even if size stays equal");
+
+        // Modifying the dump invalidates metadata and forces a fresh hash.
+        await File.WriteAllBytesAsync(dumpPath, Enumerable.Repeat((byte)0x66, 3072).ToArray());
+        var recomputed = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, precomputed, CancellationToken.None);
+        Require(
+            recomputed.IsValid && recomputed.Sha256 != sentinelHash && recomputed.SizeBytes == 3072,
+            "ResolveOrComputeAsync must recompute when the dump changes");
+
+        // Null or invalid precomputed identity always computes from disk.
+        var fromNull = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, null, CancellationToken.None);
+        var fromInvalid = await DumpIdentityContract.ResolveOrComputeAsync(
+            dumpPath,
+            DumpIdentityContract.Invalid,
+            CancellationToken.None);
+        Require(
+            fromNull == recomputed && fromInvalid == recomputed,
+            "ResolveOrComputeAsync must compute when precomputed identity is missing or invalid");
     }
 
     private static async Task CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(string root)

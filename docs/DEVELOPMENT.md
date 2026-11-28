@@ -1,7 +1,7 @@
 # Development (Contributors)
 
 For end-users (player-facing docs), start here:
-- `README.md` (Korean main)
+- `README.md` (English main)
 - `docs/README_KO.md` (Korean expanded)
 - `docs/BETA_TESTING.md` (issue reporting guide)
 
