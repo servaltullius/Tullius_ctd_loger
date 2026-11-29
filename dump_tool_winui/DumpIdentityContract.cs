@@ -83,6 +83,22 @@ internal sealed record DumpIdentityContract(
         return current.size == SizeBytes && current.modified == LastWriteTimeUtc100ns;
     }
 
+    // Reuses a previously computed identity while the dump's size and FILETIME
+    // match, avoiding a second full-file SHA-256 pass when nothing changed.
+    public static Task<DumpIdentityContract> ResolveOrComputeAsync(
+        string dumpPath,
+        DumpIdentityContract? precomputed,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (precomputed is { IsValid: true } cached && cached.MatchesFileMetadata(dumpPath))
+        {
+            return Task.FromResult(cached);
+        }
+
+        return ComputeAsync(dumpPath, cancellationToken);
+    }
+
     public static async Task<DumpIdentityContract> ComputeAsync(
         string dumpPath,
         CancellationToken cancellationToken)
@@ -93,7 +109,7 @@ internal sealed record DumpIdentityContract(
             fullPath,
             FileMode.Open,
             FileAccess.Read,
-            FileShare.Read,
+            FileShare.ReadWrite | FileShare.Delete,
             1024 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
         var digest = await SHA256.HashDataAsync(stream, cancellationToken);

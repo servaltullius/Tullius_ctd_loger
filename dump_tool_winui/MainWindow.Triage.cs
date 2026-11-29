@@ -53,6 +53,10 @@ public sealed partial class MainWindow
                 BuildTriageReviewFromEditor(),
                 CancellationToken.None);
 
+            if (_isClosed)
+            {
+                return;
+            }
             if (!IsShownTriageTarget(dumpPath, summaryPath))
             {
                 if (_analysisCts is null)
@@ -77,7 +81,10 @@ public sealed partial class MainWindow
         finally
         {
             // An analysis started meanwhile owns the editor until it finishes.
-            SaveTriageButton.IsEnabled = _vm.CurrentSummary is not null && _analysisCts is null;
+            if (!_isClosed)
+            {
+                SaveTriageButton.IsEnabled = _vm.CurrentSummary is not null && _analysisCts is null;
+            }
         }
     }
 

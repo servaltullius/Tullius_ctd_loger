@@ -667,12 +667,36 @@ static void TestWinUiUxReliabilityContracts()
 
   RequireContains(xaml, "IsTextSelectionEnabled=\"True\"", "Triage diagnostic text blocks must allow text selection.");
   RequireContains(xaml, "x:Name=\"TriageOpenOutputButton\"", "Triage header must expose Open report folder button.");
+  RequireContains(xaml, "x:Name=\"TriageArtifactButtonsPanel\"", "Conditional artifact buttons must live in their own header row.");
+  RequireContains(xaml, "x:Name=\"TriageOpenSecondFaultButton\"", "Triage header must expose Open second-fault dump button.");
+  RequireContains(xaml, "x:Name=\"TriageOpenHelperLogButton\"", "Triage header must expose Open Helper log button.");
   RequireContains(xaml, "x:Name=\"TriageOpenCrashLoggerButton\"", "Triage header must expose Open Crash Logger log button.");
   RequireContains(xaml, "x:Name=\"CopyWctButton\"", "Raw Data WCT card must expose Copy WCT button.");
   RequireContains(xaml, "x:Name=\"CopyReportButton\"", "Raw Data Report card must expose Copy report button.");
+  RequireContains(localizationCs, "TriageOpenSecondFaultButton.Content", "Second-fault dump button must be localized.");
+  RequireContains(localizationCs, "TriageOpenHelperLogButton.Content", "Helper log button must be localized.");
   RequireContains(localizationCs, "TriageOpenCrashLoggerButton.Content", "Crash Logger button must be localized.");
   RequireContains(localizationCs, "CopyReportButton.Content", "Copy report button must be localized.");
   RequireContains(localizationCs, "CopyWctButton.Content", "Copy WCT button must be localized.");
+
+  RequireContains(mainCs, "Closed += MainWindow_Closed;", "MainWindow must hook Closed to cancel running analysis.");
+  RequireContains(mainCs, "private void MainWindow_Closed(", "MainWindow must define MainWindow_Closed.");
+  const auto closedStart = mainCs.find("private void MainWindow_Closed(");
+  const auto closedEnd = mainCs.find("\n    }", closedStart);
+  assert(closedStart != std::string::npos && closedEnd != std::string::npos);
+  const auto closedBody = mainCs.substr(closedStart, closedEnd - closedStart);
+  RequireContains(closedBody, "_isClosed = true;", "MainWindow_Closed must mark the window closed.");
+  RequireContains(closedBody, "_analysisCts?.Cancel();", "MainWindow_Closed must cancel any running analysis.");
+  RequireContains(analysisCs, "DumpIdentityContract.ResolveOrComputeAsync(", "AnalyzeAsync must reuse a verified precomputed dump identity.");
+  RequireContains(analysisCs, "OpenSecondFaultDumpButton_Click", "MainWindow must wire the second-fault dump button click.");
+  RequireContains(analysisCs, "OpenHelperLogButton_Click", "MainWindow must wire the Helper log button click.");
+  RequireContains(analysisCs, "TriageArtifactButtonsPanel.Visibility", "MainWindow must toggle the artifact button row visibility.");
+
+  const auto identityCs = ReadAllText(repoRoot / "dump_tool_winui" / "DumpIdentityContract.cs");
+  RequireContains(
+    identityCs,
+    "FileShare.ReadWrite | FileShare.Delete",
+    "DumpIdentityContract must match the native analyzer's shared read/write/delete file-sharing mode.");
 
   RequireNotContains(
     analysisCs,
@@ -703,6 +727,10 @@ static void TestTriageOutputButtonFollowsBusyState()
     mainCs.substr(start, end - start),
     "TriageOpenOutputButton.IsEnabled = !isBusy;",
     "Triage report folder button must be disabled during analysis.");
+  RequireContains(
+    mainCs.substr(start, end - start),
+    "TriageOpenSecondFaultButton.IsEnabled = !isBusy;",
+    "Triage second-fault dump button must be disabled during analysis.");
 }
 
 int main()

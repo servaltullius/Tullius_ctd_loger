@@ -668,7 +668,10 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   return best.path;
 }
 
-std::optional<std::string> ReadWholeFileUtf8(const std::filesystem::path& path, std::wstring* err)
+std::optional<std::string> ReadWholeFileUtf8(
+  const std::filesystem::path& path,
+  std::wstring* err,
+  std::uint64_t maxBytes)
 {
   HANDLE file = CreateFileW(
     path.c_str(),
@@ -688,6 +691,14 @@ std::optional<std::string> ReadWholeFileUtf8(const std::filesystem::path& path, 
     const DWORD le = GetLastError();
     CloseHandle(file);
     if (err) *err = L"GetFileSizeEx failed: " + std::to_wstring(le);
+    return std::nullopt;
+  }
+  if (maxBytes > 0u && static_cast<std::uint64_t>(sz.QuadPart) > maxBytes) {
+    CloseHandle(file);
+    if (err) {
+      *err = L"File exceeds size limit (" + std::to_wstring(sz.QuadPart) + L" > " +
+        std::to_wstring(maxBytes) + L" bytes)";
+    }
     return std::nullopt;
   }
 

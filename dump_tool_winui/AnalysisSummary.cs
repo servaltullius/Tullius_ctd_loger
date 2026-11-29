@@ -92,6 +92,7 @@ internal sealed class AnalysisSummary
     public CrashLoggerRefItem? CulpritRef =>
         CrashLoggerPairingAmbiguous ? null : CrashLoggerRefs.FirstOrDefault(r => !r.IsLocation);
     public string CrashLoggerLogPath { get; init; } = string.Empty;
+    public string SecondFaultDumpFilename { get; init; } = string.Empty;
     public string CrashLoggerDirectFaultModule { get; init; } = string.Empty;
     public string CrashLoggerFirstActionableProbableModule { get; init; } = string.Empty;
     public string CrashLoggerProbableStreakModule { get; init; } = string.Empty;
@@ -203,6 +204,9 @@ internal sealed class AnalysisSummary
         var recaptureElement = incidentElement.ValueKind == JsonValueKind.Object
             && incidentElement.TryGetProperty("recapture_evaluation", out var recaptureTemp)
             && recaptureTemp.ValueKind == JsonValueKind.Object ? recaptureTemp : default;
+        var secondFaultElement = incidentElement.ValueKind == JsonValueKind.Object
+            && incidentElement.TryGetProperty("second_fault", out var secondFaultTemp)
+            && secondFaultTemp.ValueKind == JsonValueKind.Object ? secondFaultTemp : default;
 
         var quickAnswerElement = root.TryGetProperty("quick_answer", out var quickAnswerTemp)
             && quickAnswerTemp.ValueKind == JsonValueKind.Object ? quickAnswerTemp : default;
@@ -264,6 +268,7 @@ internal sealed class AnalysisSummary
             CrashLoggerRefs = crashLoggerRefs,
             CrashLoggerPairingAmbiguous = crashLoggerPairingAmbiguous,
             CrashLoggerLogPath = ReadString(crashLoggerNode, "log_path"),
+            SecondFaultDumpFilename = ReadString(secondFaultElement, "dump_filename"),
             CrashLoggerDirectFaultModule = ReadString(crashLoggerNode, "direct_fault_module"),
             CrashLoggerFirstActionableProbableModule = ReadString(crashLoggerNode, "first_actionable_probable_module"),
             CrashLoggerProbableStreakModule = ReadString(crashLoggerNode, "probable_streak_module"),

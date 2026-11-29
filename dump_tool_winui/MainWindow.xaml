@@ -343,26 +343,24 @@
                ════════════════════════════════════════════ -->
           <StackPanel x:Name="TriagePanel" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Stretch">
 
-            <!-- Header: title + action buttons -->
-            <Grid ColumnSpacing="12">
+            <!-- Header: title + action buttons (conditional artifact buttons on Row 1 to avoid clipping in compact/narrow widths) -->
+            <Grid ColumnSpacing="12" RowSpacing="8">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
               <TextBlock x:Name="SnapshotSectionTitleText"
+                         Grid.Row="0"
                          Grid.Column="0"
                          FontSize="30" FontWeight="SemiBold"
                          Foreground="{ThemeResource TextFillColorPrimaryBrush}">
                 Crash Summary
               </TextBlock>
-              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button x:Name="TriageOpenCrashLoggerButton"
-                        Click="OpenCrashLoggerLogButton_Click"
-                        Visibility="Collapsed"
-                        Padding="12,8"
-                        FontSize="13"
-                        Content="Open Crash Logger log"
-                        AutomationProperties.Name="Open paired Crash Logger log" />
+              <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button x:Name="TriageOpenOutputButton"
                         Click="OpenOutputButton_Click"
                         Padding="12,8"
@@ -386,6 +384,35 @@
                         FontSize="13"
                         Content="Share"
                         AutomationProperties.Name="Copy share text to clipboard" />
+              </StackPanel>
+              <StackPanel x:Name="TriageArtifactButtonsPanel"
+                          Grid.Row="1"
+                          Grid.Column="0"
+                          Grid.ColumnSpan="2"
+                          Orientation="Horizontal"
+                          Spacing="8"
+                          Visibility="Collapsed">
+                <Button x:Name="TriageOpenSecondFaultButton"
+                        Click="OpenSecondFaultDumpButton_Click"
+                        Visibility="Collapsed"
+                        Padding="12,6"
+                        FontSize="13"
+                        Content="Open second-fault dump"
+                        AutomationProperties.Name="Open second-fault dump" />
+                <Button x:Name="TriageOpenHelperLogButton"
+                        Click="OpenHelperLogButton_Click"
+                        Visibility="Collapsed"
+                        Padding="12,6"
+                        FontSize="13"
+                        Content="Open Helper log"
+                        AutomationProperties.Name="Open session Helper log" />
+                <Button x:Name="TriageOpenCrashLoggerButton"
+                        Click="OpenCrashLoggerLogButton_Click"
+                        Visibility="Collapsed"
+                        Padding="12,6"
+                        FontSize="13"
+                        Content="Open Crash Logger log"
+                        AutomationProperties.Name="Open paired Crash Logger log" />
               </StackPanel>
             </Grid>
 
