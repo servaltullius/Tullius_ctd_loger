@@ -268,7 +268,9 @@ std::wstring FrameName(const ModalStackFrame& frame)
   if (!frame.has_module) {
     return {};
   }
-  return frame.symbol.empty() ? frame.module_filename : (frame.module_filename + L"!" + frame.symbol);
+  return (frame.symbol.empty() || frame.displacement > kMaxWaitApiDisplacement)
+    ? frame.module_filename
+    : (frame.module_filename + L"!" + frame.symbol);
 }
 
 // A plugin that runs a game thread's own loop and waits there for work: the
@@ -287,7 +289,8 @@ bool IsPluginOwnedIdleLoop(const std::vector<ModalStackFrame>& frames, std::size
     if (!frames[i].is_system) {
       return false;
     }
-    syncWaitOnTop = syncWaitOnTop || Contains(kSyncApis, frames[i].symbol);
+    syncWaitOnTop = syncWaitOnTop ||
+      (frames[i].displacement <= kMaxWaitApiDisplacement && Contains(kSyncApis, frames[i].symbol));
   }
   if (!syncWaitOnTop) {
     return false;
@@ -296,7 +299,8 @@ bool IsPluginOwnedIdleLoop(const std::vector<ModalStackFrame>& frames, std::size
   std::size_t gameFrames = 0;
   for (std::size_t i = pluginIndex + 1; i < frames.size(); ++i) {
     const auto& frame = frames[i];
-    if (frame.is_system && (frame.symbol == L"BaseThreadInitThunk" || frame.symbol == L"RtlUserThreadStart")) {
+    if (frame.is_system && frame.displacement <= kMaxWaitApiDisplacement &&
+        (frame.symbol == L"BaseThreadInitThunk" || frame.symbol == L"RtlUserThreadStart")) {
       return true;
     }
     if (!frame.is_game_exe || ++gameFrames > kMaxGameFramesToThreadStart) {

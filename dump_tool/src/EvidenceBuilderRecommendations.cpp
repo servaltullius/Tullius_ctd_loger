@@ -29,6 +29,14 @@ std::wstring DescribeCandidate(const ActionableCandidate& candidate)
   return candidate.module_filename;
 }
 
+std::wstring DescribeDllCandidate(const ActionableCandidate& candidate)
+{
+  if (!candidate.module_filename.empty()) {
+    return candidate.module_filename;
+  }
+  return DescribeCandidate(candidate);
+}
+
 bool HasDenseFirstChanceLoadingWindow(const FirstChanceSummary& summary)
 {
   return summary.recent_count >= 3u &&
@@ -129,6 +137,7 @@ void AddActionableCandidateRecommendations(
   }
 
   const auto candidateName = DescribeCandidate(*topCandidate);
+  const auto dllCandidateName = DescribeDllCandidate(*topCandidate);
   const bool hasFrameFamily = CandidateHasFamily(*topCandidate, "crash_logger_frame");
   const bool hasFirstChanceFamily = CandidateHasFamily(*topCandidate, "first_chance_context");
   const bool hasHistoryFamily = CandidateHasFamily(*topCandidate, "history_repeat");
@@ -153,14 +162,14 @@ void AddActionableCandidateRecommendations(
       : std::wstring(L"Crash Logger가 함께 지목한 다른 DLL은 없으니, 이 모드를 끄거나 업데이트해 재현 여부를 확인하세요.");
     r.recommendations.push_back(en
       ? (hasStackFamily
-          ? (L"[Actionable candidate] " + frameSupport + L" and the same-dump stack both land in " + candidateName +
+          ? (L"[Actionable candidate] " + frameSupport + L" and the same-dump stack both land in " + dllCandidateName +
               L", but this is still only the current fault-location cluster. " + nextEn)
-          : (L"[Actionable candidate] " + frameSupport + L" lands in " + candidateName +
+          : (L"[Actionable candidate] " + frameSupport + L" lands in " + dllCandidateName +
               L", but this is still only the current fault location. " + nextEn))
       : (hasStackFamily
-          ? (L"[행동 우선 후보] " + frameSupport + L"과 같은 덤프의 스택이 모두 " + candidateName +
+          ? (L"[행동 우선 후보] " + frameSupport + L"과 같은 덤프의 스택이 모두 " + dllCandidateName +
               L"을(를) 가리키지만, 둘 다 예외가 난 위치를 보여 줄 뿐입니다. " + nextKo)
-          : (L"[행동 우선 후보] " + frameSupport + L"이 " + candidateName +
+          : (L"[행동 우선 후보] " + frameSupport + L"이 " + dllCandidateName +
               L"을(를) 가리키지만, 예외가 난 위치를 보여 줄 뿐입니다. " + nextKo)));
     // A Low candidate (a lone frame, or a weak stack) is the isolated clue; a
     // Medium one (a strong stack too) has the step above first: disable or
@@ -175,9 +184,9 @@ void AddActionableCandidateRecommendations(
   if (topCandidate->status_id == "cross_validated") {
     r.recommendations.push_back(hasFrameFamily
       ? (en
-          ? (L"[Actionable candidate] " + frameSupport + L" and another signal agree on " + candidateName +
+          ? (L"[Actionable candidate] " + frameSupport + L" and another signal agree on " + dllCandidateName +
               L". Use DLL guidance first: update/reinstall or isolate it before broader EXE/system triage.")
-          : (L"[행동 우선 후보] " + frameSupport + L"과 다른 신호가 " + candidateName +
+          : (L"[행동 우선 후보] " + frameSupport + L"과 다른 신호가 " + dllCandidateName +
               L" 쪽으로 합의합니다. 게임 본체·시스템 DLL을 넓게 점검하기 전에 이 DLL을 먼저 업데이트/재설치하거나 빼고 시험하세요."))
       : (en
           ? (L"[Actionable candidate] Cross-validated signals point to " + candidateName +
@@ -209,33 +218,33 @@ void AddActionableCandidateRecommendations(
                         : L"OS 잠금 사이클이 입증된 것은 아닙니다.")))
       : hasStandaloneCallstackFamily
       ? (en
-          ? (L"[Actionable candidate] Tullius callstack first points to DLL candidate " + candidateName +
+          ? (L"[Actionable candidate] Tullius callstack first points to DLL candidate " + dllCandidateName +
               L" (actionable stack). Check it before broad EXE/system triage.")
-          : (L"[행동 우선 후보] Tullius 콜스택이 DLL 후보 " + candidateName +
+          : (L"[행동 우선 후보] Tullius 콜스택이 DLL 후보 " + dllCandidateName +
               L"을(를) 가리킵니다. 게임 본체·시스템 DLL을 넓게 점검하기 전에 먼저 확인하세요."))
       : hasFrameFamily
       ? (hasScorableFirstChance
           ? (en
-              ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + candidateName +
+              ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + dllCandidateName +
                   L" (" + JoinCandidateFamilies(*topCandidate, en) + L"). Use DLL guidance first and check the repeated first-chance path before broad EXE/system triage.")
-              : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + candidateName +
+              : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + dllCandidateName +
                   L"을(를) 가리킵니다(근거: " + JoinCandidateFamilies(*topCandidate, en) + L"). 게임 본체·시스템 DLL을 넓게 점검하기 전에 이 DLL과 반복 선행 예외 경로를 먼저 확인하세요."))
           : hasScorableHistory
             ? (en
-                ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + candidateName +
+                ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + dllCandidateName +
                     L" (" + JoinCandidateFamilies(*topCandidate, en) + L"). Use DLL guidance first and compare repeated same-bucket crashes before broad EXE/system triage.")
-                : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + candidateName +
+                : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + dllCandidateName +
                     L"을(를) 가리킵니다(근거: " + JoinCandidateFamilies(*topCandidate, en) + L"). 게임 본체·시스템 DLL을 넓게 점검하기 전에 이 DLL과 같은 유형으로 반복된 크래시 이력을 먼저 확인하세요."))
           : hasResourceFamily
             ? (en
-                ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + candidateName +
+                ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + dllCandidateName +
                     L" (" + JoinCandidateFamilies(*topCandidate, en) + L"). Use DLL guidance first and compare nearby resource providers before broad EXE/system triage.")
-                : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + candidateName +
+                : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + dllCandidateName +
                     L"을(를) 가리킵니다(근거: " + JoinCandidateFamilies(*topCandidate, en) + L"). 게임 본체·시스템 DLL을 넓게 점검하기 전에 이 DLL과 근처 리소스를 제공한 모드를 먼저 확인하세요."))
           : (en
-              ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + candidateName +
+              ? (L"[Actionable candidate] " + frameSupport + L" points to DLL candidate " + dllCandidateName +
                   L" (" + JoinCandidateFamilies(*topCandidate, en) + L"). Use DLL guidance first before broad EXE/system triage.")
-              : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + candidateName +
+              : (L"[행동 우선 후보] " + frameSupport + L"이 DLL 후보 " + dllCandidateName +
                   L"을(를) 가리킵니다(근거: " + JoinCandidateFamilies(*topCandidate, en) + L"). 게임 본체·시스템 DLL을 넓게 점검하기 전에 이 DLL부터 확인하세요.")))
       // One family is no multi-signal support; a Low one (the pointer scan)
       // is a weak clue, a stronger one (a hook stub owner) just one signal.
@@ -267,9 +276,9 @@ void AddActionableCandidateRecommendations(
   } else if (topCandidate->status_id == "reference_clue") {
     if (hasFrameFamily) {
       r.recommendations.push_back(en
-        ? (L"[Crash Logger frame] " + frameSupport + L" points to DLL candidate " + candidateName +
+        ? (L"[Crash Logger frame] " + frameSupport + L" points to DLL candidate " + dllCandidateName +
             L", but no second independent signal agrees yet. Use DLL guidance first and confirm with another capture if needed.")
-        : (L"[Crash Logger 프레임] " + frameSupport + L"이 DLL 후보 " + candidateName +
+        : (L"[Crash Logger 프레임] " + frameSupport + L"이 DLL 후보 " + dllCandidateName +
             L"을(를) 가리키지만 이를 뒷받침하는 다른 독립 신호는 아직 없습니다. 이 DLL부터 확인하고, 필요하면 다음 크래시를 추가로 캡처해 비교하세요."));
       r.recommendations.push_back(en
         ? L"[Crash Logger frame] If the frame clue stays isolated, capture another incident or rerun with a richer crash recapture profile before escalating to FullMemory (DumpMode=2)."
