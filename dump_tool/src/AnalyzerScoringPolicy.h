@@ -15,6 +15,7 @@ inline constexpr std::uint32_t kWeightDepth2      = 8;   // 2nd caller
 inline constexpr std::uint32_t kWeightDepth3to5   = 4;   // near callers
 inline constexpr std::uint32_t kWeightDepth6to10  = 2;   // mid-range callers
 inline constexpr std::uint32_t kWeightDeepFrame   = 1;   // deep callers (depth > 10)
+inline constexpr std::size_t   kMaxActionableFrameDepth = 10;  // beyond this, frames are deep outer-loop callers
 
 // Confidence thresholds: empirically tuned against real Skyrim crash dumps.
 // "High" requires a near-top suspect with a clear lead over the runner-up.
