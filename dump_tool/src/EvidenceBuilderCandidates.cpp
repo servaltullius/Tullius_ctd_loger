@@ -113,10 +113,14 @@ void AddCrashLoggerFrameSignals(const AnalysisResult& r, bool en, std::vector<Ca
 
   if (r.crash_logger_first_actionable_probable_eligible &&
       !r.crash_logger_first_actionable_probable_module.empty()) {
+    const std::uint32_t firstWeight =
+      (r.crash_logger_first_actionable_probable_depth <= 2u) ? 6u
+      : (r.crash_logger_first_actionable_probable_depth <= 5u) ? 4u
+                                                               : 2u;
     AddCrashLoggerFrameSignal(
       r,
       r.crash_logger_first_actionable_probable_module,
-      6u,
+      firstWeight,
       en
         ? (L"CrashLogger first actionable probable frame: " + r.crash_logger_first_actionable_probable_module)
         : (L"Crash Logger 첫 번째 유력 DLL 프레임: " + r.crash_logger_first_actionable_probable_module),
@@ -126,10 +130,16 @@ void AddCrashLoggerFrameSignals(const AnalysisResult& r, bool en, std::vector<Ca
   if (r.crash_logger_probable_streak_eligible &&
       r.crash_logger_probable_streak_length >= 2u &&
       !r.crash_logger_probable_streak_module.empty()) {
+    const std::uint32_t streakWeight =
+      (r.crash_logger_probable_streak_start_depth <= 2u)
+        ? ((r.crash_logger_probable_streak_length >= 3u) ? 6u : 5u)
+      : (r.crash_logger_probable_streak_start_depth <= 5u)
+        ? ((r.crash_logger_probable_streak_length >= 3u) ? 4u : 3u)
+        : 2u;
     AddCrashLoggerFrameSignal(
       r,
       r.crash_logger_probable_streak_module,
-      (r.crash_logger_probable_streak_length >= 3u) ? 6u : 5u,
+      streakWeight,
       en
         ? (L"CrashLogger probable frame streak (" + std::to_wstring(r.crash_logger_probable_streak_length) +
            L"x): " + r.crash_logger_probable_streak_module)
@@ -280,7 +290,7 @@ void AddBlockedGameThreadSignal(const AnalysisResult& r, bool en, std::vector<Ca
   signal.weight = policy::ActionableStackSignalWeight(
     /*fromStackwalk=*/true,
     r.symbol_runtime_degraded,
-    /*suspectAtLeastMedium=*/true,
+    /*suspectAtLeastMedium=*/!IsBlockedGameThreadActivelyRunning(wait),
     /*firstVisibleSuspect=*/true);
   if (!signal.candidate_key.empty()) {
     out->push_back(std::move(signal));

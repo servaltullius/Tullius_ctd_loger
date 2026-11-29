@@ -154,8 +154,9 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     r.evidence.push_back(std::move(e));
 
     if (HasBlockedGameThread(wait)) {
+      const bool activeRunning = IsBlockedGameThreadActivelyRunning(wait);
       EvidenceItem blocked{};
-      blocked.confidence_level = i18n::ConfidenceLevel::kMedium;
+      blocked.confidence_level = activeRunning ? i18n::ConfidenceLevel::kLow : i18n::ConfidenceLevel::kMedium;
       blocked.confidence = ConfidenceText(lang, blocked.confidence_level);
       blocked.title = en ? L"The game thread the main thread waited for was inside plugin code"
                          : L"메인 스레드가 기다린 게임 스레드가 플러그인 코드 안에 있었음";
@@ -171,6 +172,10 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
         (en ? L"state: " : L"상태: ") + state,
         (en ? L"top: " : L"맨 위: ") + wait.blocked_top,
       };
+      if (activeRunning) {
+        details.push_back(en ? L"WCT: Running across passes (context switches advancing)"
+                             : L"WCT: 2회 관측 모두 실행 중(컨텍스트 스위치 증가)");
+      }
       if (wait.blocked_thread_count > 1u) {
         details.push_back((en ? L"game threads in plugin code: " : L"플러그인 코드 안에 있던 게임 스레드: ") +
           std::to_wstring(wait.blocked_thread_count));

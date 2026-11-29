@@ -368,10 +368,12 @@ void IntegrateCrashLoggerFrameSignals(
   if (!rawSignals.first_actionable_probable_module.empty()) {
     out->crash_logger_first_actionable_probable_module =
       CanonicalizeCrashLoggerFrameModule(rawSignals.first_actionable_probable_module, canonicalByFilenameLower);
+    out->crash_logger_first_actionable_probable_depth = rawSignals.first_actionable_probable_depth;
   }
   if (!rawSignals.probable_streak_module.empty()) {
     out->crash_logger_probable_streak_module =
       CanonicalizeCrashLoggerFrameModule(rawSignals.probable_streak_module, canonicalByFilenameLower);
+    out->crash_logger_probable_streak_start_depth = rawSignals.probable_streak_start_depth;
   }
   out->crash_logger_probable_streak_length = rawSignals.probable_streak_length;
   // The parser knows names only, so a Windows or driver DLL outside its list
@@ -384,6 +386,7 @@ void IntegrateCrashLoggerFrameSignals(
       (IsCrashLoggerFrameModuleLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module, allModules) ||
        minidump::IsPassiveHookModule(out->crash_logger_first_actionable_probable_module))) {
     out->crash_logger_first_actionable_probable_module.clear();
+    out->crash_logger_first_actionable_probable_depth = 0u;
     for (std::size_t i = 0; i < rawSignals.probable_modules_in_order.size(); ++i) {
       const bool threadEntryHook =
         i < rawSignals.probable_frame_is_thread_entry_hook.size() && rawSignals.probable_frame_is_thread_entry_hook[i];
@@ -400,6 +403,8 @@ void IntegrateCrashLoggerFrameSignals(
          !IsCrashLoggerFrameModuleLoadedFromSystemPath(module, allModules));
       if (pluginFrame) {
         out->crash_logger_first_actionable_probable_module = module;
+        out->crash_logger_first_actionable_probable_depth =
+          i < rawSignals.probable_frame_depths.size() ? rawSignals.probable_frame_depths[i] : i;
         firstActionableInSystemNamedMod = inSystemNamedMod;
         break;
       }
@@ -411,10 +416,12 @@ void IntegrateCrashLoggerFrameSignals(
        !CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module))) {
     out->crash_logger_probable_streak_module.clear();
     out->crash_logger_probable_streak_length = 0u;
+    out->crash_logger_probable_streak_start_depth = 0u;
     std::wstring currentLower;
     std::wstring currentModule;
     bool currentInSystemNamedMod = false;
     std::uint32_t currentLength = 0u;
+    std::size_t currentStartDepth = 0u;
     for (std::size_t i = 0; i < rawSignals.probable_modules_in_order.size(); ++i) {
       const bool threadEntryHook =
         i < rawSignals.probable_frame_is_thread_entry_hook.size() && rawSignals.probable_frame_is_thread_entry_hook[i];
@@ -431,6 +438,7 @@ void IntegrateCrashLoggerFrameSignals(
         currentModule.clear();
         currentInSystemNamedMod = false;
         currentLength = 0u;
+        currentStartDepth = 0u;
         continue;
       }
       const std::wstring moduleLower = WideLower(module);
@@ -441,10 +449,12 @@ void IntegrateCrashLoggerFrameSignals(
         currentModule = module;
         currentInSystemNamedMod = inSystemNamedMod;
         currentLength = 1u;
+        currentStartDepth = i < rawSignals.probable_frame_depths.size() ? rawSignals.probable_frame_depths[i] : i;
       }
       if (currentLength > out->crash_logger_probable_streak_length) {
         out->crash_logger_probable_streak_length = currentLength;
         out->crash_logger_probable_streak_module = currentModule;
+        out->crash_logger_probable_streak_start_depth = currentStartDepth;
         probableStreakInSystemNamedMod = currentInSystemNamedMod;
       }
     }
