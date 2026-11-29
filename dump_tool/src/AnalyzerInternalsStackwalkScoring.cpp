@@ -215,6 +215,7 @@ std::vector<SuspectItem> ComputeCallstackSuspectsFromAddrs(
     si.module_path = m.path;
     si.inferred_mod_name = m.inferred_mod_name;
     si.score = row.score;
+    si.first_depth = row.firstDepth;
     si.reason = en
       ? (L"Callstack weight=" + std::to_wstring(row.score) + L", first depth=" + std::to_wstring(row.firstDepth))
       : (L"콜스택 상위 프레임에서 가중치=" + std::to_wstring(row.score) + L", 최초 깊이=" + std::to_wstring(row.firstDepth));

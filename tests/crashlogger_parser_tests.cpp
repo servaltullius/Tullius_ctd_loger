@@ -1962,6 +1962,45 @@ static void Test_ExtractEspRefs_LongHostileLinesStayLinear()
   assert(ordinary[3].esp_name == "Fourth.esp" && ordinary[3].form_id == "0x00000014");
 }
 
+static void Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCellAndParent()
+{
+  const std::string log =
+    "CrashLoggerSSE v1-27-0-0 Oct 25 2026 06:20:14\n"
+    "\n"
+    "REGISTERS:\n"
+    "\tRSI 0x2351ACB2800      (BSTriShape*) \"Wc1M81_058:0\" (\"BerserkerFrenzy\\BRS_WildsCross1FX.nif\")\n"
+    "\t\tRTTIName: \"BSTriShape\"\n"
+    "\t\tChecking User Data: -----\n"
+    "\t\t\tObject Reference: \n"
+    "\t\t\tFile: \"BerserkerFrenzy.esp\"\n"
+    "\t\t\tModified by: SkyPatch.esp -> BerserkerFrenzy.esp\n"
+    "\t\t\tFlags: 0x00000008 kInitialized\n"
+    "\t\t\tFormID: 0xFEFDD98A\n"
+    "\t\t\tFormType: Explosion (87)\n"
+    "\t\t\tParentCell: ---\n"
+    "\t\t\t\tFile: \"Unnamed Arena.esp\"\n"
+    "\t\t\t\tFormID: 0xC3057EF2\n"
+    "\t\tChecking TESObjectREFR: {}\n"
+    "\t\t\tObject Reference: \n"
+    "\t\t\tFile: \"BerserkerFrenzy.esp\"\n"
+    "\t\t\tFormID: 0xFEFDD98A\n"
+    "\t\t\tParentCell: ---\n"
+    "\t\t\t\tFile: \"Unnamed Arena.esp\"\n"
+    "\t\tChecking Parent: 0\n"
+    "\t\t\tChecking User Data: -----\n"
+    "\t\t\t\tFile: \"ParentOnly.esp\"\n"
+    "\n"
+    "STACK:\n";
+
+  const auto refs = ParseCrashLoggerObjectRefsAscii(log);
+  assert(refs.size() == 1);
+  assert(refs[0].location == "RSI");
+  assert(refs[0].object_type == "BSTriShape*");
+  assert(refs[0].esp_name == "BerserkerFrenzy.esp");
+  assert(refs[0].object_name == "Wc1M81_058:0");
+  assert(refs[0].form_id == "0xFEFDD98A");
+}
+
 int main()
 {
   Test_ExtractEspRefs_LongHostileLinesStayLinear();
@@ -1969,6 +2008,7 @@ int main()
   Test_CrashLoggerLocationContradictsDumpFault();
   Test_ParseObjectRefs_RealRegisterFormatBefore122();
   Test_ParseObjectRefs_NestedRegisterFilesAreNotTheObject();
+  Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCellAndParent();
   Test_ParseExceptionLineAndObjectsWithoutPlugin();
   Test_ParseFrameTopModules_TiesKeepStackOrder();
   Test_LooksLikeCrashLogger_CrashLog();

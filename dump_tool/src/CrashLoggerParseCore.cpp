@@ -1410,17 +1410,47 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
   std::string registerName;
   std::string registerFormId;
   std::size_t registerRefStart = 0;
+  bool inRegisterUserData = false;
+
+  const auto appendRegisterRef = [&](const EspRefEntry& entry) {
+    const std::string espLower = AsciiLower(entry.esp_name);
+    if (IsVanillaDlcEspAsciiLower(espLower)) {
+      return;
+    }
+    const std::string resolvedFormId = entry.form_id.empty() ? registerFormId : entry.form_id;
+    for (std::size_t i = registerRefStart; i < results.size(); ++i) {
+      if (AsciiLower(results[i].esp_name) == espLower) {
+        if (results[i].form_id.empty() && !resolvedFormId.empty()) {
+          results[i].form_id = resolvedFormId;
+        }
+        if (results[i].object_name.empty() && !registerName.empty()) {
+          results[i].object_name = registerName;
+        }
+        return;
+      }
+    }
+    CrashLoggerObjectRef ref;
+    ref.location = currentRegister;
+    ref.object_type = registerType;
+    ref.esp_name = entry.esp_name;
+    ref.object_name = registerName;
+    ref.form_id = resolvedFormId;
+    ref.relevance_score = LocationWeight(currentRegister) + TypeWeight(registerType);
+    results.push_back(std::move(ref));
+  };
 
   while (NextLineAscii(remaining, line)) {
 
     // Section detection
     if (ContainsCaseInsensitiveAscii(line, "POSSIBLE RELEVANT OBJECTS")) {
       section = Section::kPossibleObjects;
+      inRegisterUserData = false;
       continue;
     }
     if (ContainsCaseInsensitiveAscii(line, "REGISTERS:")) {
       section = Section::kRegisters;
       currentRegister.clear();
+      inRegisterUserData = false;
       continue;
     }
     // End of sections
@@ -1469,14 +1499,17 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
       const std::string_view trimmed = TrimLeftAscii(line);
       if (trimmed.empty()) {
         section = Section::kNone;
+        inRegisterUserData = false;
         continue;
       }
 
       // Real logs indent register lines one tab ("\tRBP 0x... (TESObjectBOOK*)")
       // and the object's own fields one tab deeper ("\t\tFile: \"X.esp\"").
-      // Deeper lines describe other objects it points to, such as the cell
-      // under "ParentCell:" (where the player stood), so they are not this
-      // register's plugin.
+      // NiAVObject/mesh nodes (BSTriShape*, NiNode*, BSFadeNode*, ...) attach
+      // their owning TESObjectREFR one tab deeper again under
+      // "\t\tChecking User Data:" / "\t\tChecking TESObjectREFR:", while deeper
+      // lines such as "ParentCell:" or "Checking Parent:" describe other
+      // objects (where the player stood, parent scene nodes) and are ignored.
       const std::size_t depth = IndentDepth(line);
       if (const auto reg = RegisterNameAtLineStart(trimmed)) {
         currentRegister = *reg;
@@ -1485,20 +1518,23 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
         registerName = ExtractObjectName(trimmed);
         registerFormId.clear();
         registerRefStart = results.size();
+        inRegisterUserData = false;
         for (const auto& entry : ExtractEspRefsFromLine(trimmed)) {
-          if (IsVanillaDlcEspAsciiLower(AsciiLower(entry.esp_name))) continue;
-          CrashLoggerObjectRef ref;
-          ref.location = currentRegister;
-          ref.object_type = registerType;
-          ref.esp_name = entry.esp_name;
-          ref.object_name = registerName;
-          ref.form_id = entry.form_id;
-          ref.relevance_score = LocationWeight(currentRegister) + TypeWeight(registerType);
-          results.push_back(std::move(ref));
+          appendRegisterRef(entry);
         }
         continue;
       }
-      if (currentRegister.empty() || depth != registerDepth + 1) {
+      if (currentRegister.empty()) {
+        continue;
+      }
+      if (depth == registerDepth + 1) {
+        if (StartsWithCaseInsensitiveAscii(trimmed, "Checking User Data:") ||
+            StartsWithCaseInsensitiveAscii(trimmed, "Checking TESObjectREFR:")) {
+          inRegisterUserData = true;
+          continue;
+        }
+        inRegisterUserData = false;
+      } else if (!(inRegisterUserData && depth == registerDepth + 2)) {
         continue;
       }
       if (StartsWithCaseInsensitiveAscii(trimmed, "Modified by:")) {
@@ -1518,24 +1554,18 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
         if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
           value = value.substr(1, value.size() - 2);
         }
-        registerName = std::string(value);
-        for (std::size_t i = registerRefStart; i < results.size(); ++i) {
-          if (results[i].object_name.empty()) {
-            results[i].object_name = registerName;
+        if (depth == registerDepth + 1 || registerName.empty()) {
+          registerName = std::string(value);
+          for (std::size_t i = registerRefStart; i < results.size(); ++i) {
+            if (results[i].object_name.empty()) {
+              results[i].object_name = registerName;
+            }
           }
         }
         continue;
       }
       for (const auto& entry : ExtractEspRefsFromLine(trimmed)) {
-        if (IsVanillaDlcEspAsciiLower(AsciiLower(entry.esp_name))) continue;
-        CrashLoggerObjectRef ref;
-        ref.location = currentRegister;
-        ref.object_type = registerType;
-        ref.esp_name = entry.esp_name;
-        ref.object_name = registerName;
-        ref.form_id = entry.form_id.empty() ? registerFormId : entry.form_id;
-        ref.relevance_score = LocationWeight(currentRegister) + TypeWeight(registerType);
-        results.push_back(std::move(ref));
+        appendRegisterRef(entry);
       }
     }
   }

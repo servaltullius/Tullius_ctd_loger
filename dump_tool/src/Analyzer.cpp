@@ -505,16 +505,20 @@ void IntegrateCrashLoggerFrameSignals(
 
   // A frame the parser placed in a mod named like a Windows DLL is promotable
   // by that frame; the name checks below would call it a Windows DLL.
+  // Frames deeper than kMaxActionableFrameDepth sit in outer dispatch / main-loop
+  // hooks below the engine stack and must not be promoted as actionable leads.
   out->crash_logger_direct_fault_eligible =
     rawSignals.direct_fault_in_system_named_mod ||
     (CanPromoteCrashLoggerFrameModule(out->crash_logger_direct_fault_module) &&
      !isLoadedFromSystemPath(out->crash_logger_direct_fault_module));
   out->crash_logger_first_actionable_probable_eligible =
-    firstActionableInSystemNamedMod ||
-    (CanPromoteCrashLoggerFrameModule(out->crash_logger_first_actionable_probable_module) &&
-     !isLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module));
+    (out->crash_logger_first_actionable_probable_depth <= internal::policy::kMaxActionableFrameDepth) &&
+    (firstActionableInSystemNamedMod ||
+     (CanPromoteCrashLoggerFrameModule(out->crash_logger_first_actionable_probable_module) &&
+      !isLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module)));
   out->crash_logger_probable_streak_eligible =
     (out->crash_logger_probable_streak_length >= 2u) &&
+    (out->crash_logger_probable_streak_start_depth <= internal::policy::kMaxActionableFrameDepth) &&
     (probableStreakInSystemNamedMod ||
      (CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module) &&
       !isLoadedFromSystemPath(out->crash_logger_probable_streak_module)));
@@ -526,7 +530,10 @@ void IntegrateCrashLoggerFrameSignals(
     if (depth <= 5u) {
       return (base * 3u) / 5u;
     }
-    return std::max<std::uint32_t>(base / 5u, 4u);
+    if (depth <= internal::policy::kMaxActionableFrameDepth) {
+      return std::max<std::uint32_t>(base / 5u, 4u);
+    }
+    return 0u;
   };
   out->crash_logger_frame_signal_strength = 0;
   if (out->crash_logger_direct_fault_eligible) {
@@ -633,7 +640,10 @@ void ApplyCrashLoggerCorroborationToSuspects(
       if (depth <= 5u) {
         return (base * 3u) / 5u;
       }
-      return std::max<std::uint32_t>(base / 5u, 4u);
+      if (depth <= internal::policy::kMaxActionableFrameDepth) {
+        return std::max<std::uint32_t>(base / 5u, 4u);
+      }
+      return 0u;
     };
     CrashLoggerFramePromotion promotion{};
     promotion.directFaultPromotion = directFaultMatches ? kCrashLoggerDirectFaultPromotion : 0u;
