@@ -27,8 +27,8 @@ constexpr std::size_t kFreezeStackFrames = 16;
 // ADR-0039: the earlier exception's own stack, from its faulting frame.
 constexpr std::size_t kEarlierExceptionFrames = 8;
 
-using skydiag::dump_tool::internal::stackwalk_internal::AddDumpExportSymbols;
 using skydiag::dump_tool::internal::stackwalk_internal::DumpImageData;
+using skydiag::dump_tool::internal::stackwalk_internal::EnsureDumpExportSymbolsForAddresses;
 using skydiag::dump_tool::internal::stackwalk_internal::FindFunctionStart;
 using skydiag::dump_tool::internal::stackwalk_internal::FindUnwindEntry;
 using skydiag::dump_tool::internal::stackwalk_internal::LocalImageMemory;
@@ -304,14 +304,20 @@ bool TryComputeStackwalkSuspects(
   std::vector<ModalStackFrame>* outModalProbeFrames,
   const std::vector<std::uint32_t>* sideTids,
   std::vector<ThreadTopFrames>* outSideFrames,
-  const AddressResolver* gameFunctions)
+  const AddressResolver* gameFunctions,
+  const MinidumpMemoryView* sharedDumpMemory)
 {
   if (!dumpBase || modules.empty() || targetTids.empty() || threads.empty()) {
     return false;
   }
 
   MinidumpMemoryView mem;
-  if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  if (sharedDumpMemory) {
+    mem.InitFromShared(*sharedDumpMemory);
+    if (mem.ActiveRanges().empty()) {
+      return false;
+    }
+  } else if (!mem.Init(dumpBase, dumpSize, &threads)) {
     return false;
   }
   // Dumps usually omit module images, so unwind data for frames in system
@@ -336,10 +342,11 @@ bool TryComputeStackwalkSuspects(
     return false;
   }
   // ADR-0011: unwind entries and export names from the dump itself, for
-  // modules whose local file does not match.
+  // modules whose local file does not match. Exports are loaded lazily per
+  // virtual module when symbolization actually hits that module.
   const DumpImageData dumpImages(mem, modules);
   mem.dump_images = &dumpImages;
-  AddDumpExportSymbols(sym, dumpImages);
+  std::unordered_set<std::uint64_t> loadedVirtualExportBases;
 
   // The faulting game function, for the evidence line, whichever thread's
   // stack is shown.
@@ -369,6 +376,8 @@ bool TryComputeStackwalkSuspects(
       if (pcs.empty()) {
         continue;
       }
+      EnsureDumpExportSymbolsForAddresses(
+        sym, dumpImages, modules, pcs, loadedVirtualExportBases, kBlockedThreadTopFrames);
       outSideFrames->push_back(ThreadTopFrames{
         tid, stackwalk::BuildModalProbeFrames(sym.process, modules, pcs, kBlockedThreadTopFrames), pcs });
     }
@@ -489,12 +498,16 @@ bool TryComputeStackwalkSuspects(
           earlierPcs.push_back(earlier->address);
         }
         const auto labels = LabelGameFrames(mem, modules, earlierPcs, gameFunctions, out);
+        EnsureDumpExportSymbolsForAddresses(
+          sym, dumpImages, modules, earlierPcs, loadedVirtualExportBases, kEarlierExceptionFrames);
         earlier->frames = stackwalk::FormatCallstackForDisplay(sym.process, modules, earlierPcs, kEarlierExceptionFrames,
           nullptr, nullptr, nullptr, /*fromTop=*/true, &labels);
         excEarlier = std::move(*earlier);
       }
     }
     if (outModalProbeFrames && modalProbeTid != 0u && tid == modalProbeTid) {
+      EnsureDumpExportSymbolsForAddresses(
+        sym, dumpImages, modules, pcs, loadedVirtualExportBases, kModalApiMaxDepth + 16u);
       *outModalProbeFrames = stackwalk::BuildModalProbeFrames(
         sym.process,
         modules,
@@ -655,6 +668,7 @@ bool TryComputeStackwalkSuspects(
         kCrashStackWindowFrames);
       const bool fromTop = modalProbeTid != 0u && bestAny.tid == modalProbeTid;
       const auto labels = LabelGameFrames(mem, modules, bestAny.pcs, gameFunctions, out);
+      EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, bestAny.pcs, loadedVirtualExportBases);
       out.stackwalk_primary_frames = stackwalk::FormatCallstackForDisplay(
         sym.process,
         modules,
@@ -689,6 +703,7 @@ bool TryComputeStackwalkSuspects(
     kCrashStackWindowFrames);
   const bool fromTop = modalProbeTid != 0u && best.tid == modalProbeTid;
   const auto labels = LabelGameFrames(mem, modules, best.pcs, gameFunctions, out);
+  EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, best.pcs, loadedVirtualExportBases);
   out.stackwalk_primary_frames = stackwalk::FormatCallstackForDisplay(
     sym.process,
     modules,
@@ -714,11 +729,20 @@ CrashLoggerThreadDumpProbe ProbeCrashLoggerThreadDump(
   const std::vector<ModuleInfo>& modules,
   const std::vector<ThreadRecord>& threads,
   std::uint32_t mainTid,
-  std::uint32_t ownerTid)
+  std::uint32_t ownerTid,
+  const MinidumpMemoryView* sharedDumpMemory)
 {
   CrashLoggerThreadDumpProbe probe{};
   MinidumpMemoryView mem;
-  if (!dumpBase || threads.empty() || !mem.Init(dumpBase, dumpSize, &threads)) {
+  if (!dumpBase || threads.empty()) {
+    return probe;
+  }
+  if (sharedDumpMemory) {
+    mem.InitFromShared(*sharedDumpMemory);
+    if (mem.ActiveRanges().empty()) {
+      return probe;
+    }
+  } else if (!mem.Init(dumpBase, dumpSize, &threads)) {
     return probe;
   }
   // Code the dump left out (it usually keeps ntdll's) is read from the
@@ -800,7 +824,8 @@ FloatCompareSpinProbe ProbeFloatCompareSpin(
   std::uint64_t dumpSize,
   const std::vector<ModuleInfo>& modules,
   const std::vector<ThreadRecord>& threads,
-  std::uint32_t tid)
+  std::uint32_t tid,
+  const MinidumpMemoryView* sharedDumpMemory)
 {
   FloatCompareSpinProbe probe{};
   const auto it = std::find_if(threads.begin(), threads.end(), [&](const ThreadRecord& tr) { return tr.tid == tid; });
@@ -813,7 +838,12 @@ FloatCompareSpinProbe ProbeFloatCompareSpin(
   }
   probe.rip = ctx.Rip;
   MinidumpMemoryView mem;
-  if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  if (sharedDumpMemory) {
+    mem.InitFromShared(*sharedDumpMemory);
+    if (mem.ActiveRanges().empty()) {
+      return probe;
+    }
+  } else if (!mem.Init(dumpBase, dumpSize, &threads)) {
     return probe;
   }
   // The dump's own code bytes first (a local SkyrimSE.exe has its code
@@ -828,7 +858,8 @@ FloatCompareSpinProbe ProbeFloatCompareSpin(
     std::size_t got = 0;
     return view.Read(ctx.Rip - before, out.data(), out.size(), got) && got == out.size();
   };
-  MinidumpMemoryView withImages = mem;
+  MinidumpMemoryView withImages;
+  withImages.InitFromShared(mem);
   withImages.image_fallback = &localImages;
   std::vector<std::uint8_t> code;
   std::size_t ripOffset = 0;

@@ -207,6 +207,7 @@ bool LocalImageMemory::IsKnownNonCodeAddress(std::uint64_t addr) const
 bool MinidumpMemoryView::Init(void* dumpBase, std::uint64_t dumpSize, const std::vector<minidump::ThreadRecord>* threads)
 {
   ranges.clear();
+  shared_ranges = nullptr;
   if (!dumpBase || dumpSize < sizeof(MINIDUMP_HEADER)) {
     return false;
   }
@@ -332,7 +333,7 @@ bool MinidumpMemoryView::Read(std::uint64_t addr, void* dst, std::size_t n, std:
     }
     return true;
   }
-  if (!dst || n == 0 || ranges.empty()) {
+  if (!dst || n == 0 || ActiveRanges().empty()) {
     return false;
   }
   return image_fallback && image_fallback->Read(addr, dst, n, outRead);
@@ -341,14 +342,15 @@ bool MinidumpMemoryView::Read(std::uint64_t addr, void* dst, std::size_t n, std:
 bool MinidumpMemoryView::ReadDump(std::uint64_t addr, void* dst, std::size_t n, std::size_t& outRead) const
 {
   outRead = 0;
-  if (!dst || n == 0 || ranges.empty()) {
+  const auto& active = ActiveRanges();
+  if (!dst || n == 0 || active.empty()) {
     return false;
   }
 
-  const auto it = std::upper_bound(ranges.begin(), ranges.end(), addr, [](std::uint64_t value, const MinidumpMemoryRange& r) {
+  const auto it = std::upper_bound(active.begin(), active.end(), addr, [](std::uint64_t value, const MinidumpMemoryRange& r) {
     return value < r.start;
   });
-  if (it == ranges.begin()) {
+  if (it == active.begin()) {
     return false;
   }
   auto current = it - 1;
@@ -365,7 +367,7 @@ bool MinidumpMemoryView::ReadDump(std::uint64_t addr, void* dst, std::size_t n, 
     outRead += copyN;
     cursor += copyN;
     ++current;
-    if (outRead == n || current == ranges.end() || current->start != cursor || !current->bytes) {
+    if (outRead == n || current == active.end() || current->start != cursor || !current->bytes) {
       break;
     }
   }

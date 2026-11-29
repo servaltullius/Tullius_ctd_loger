@@ -12,6 +12,7 @@
 #include <DbgHelp.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,6 +23,10 @@ class AddressResolver;
 }  // namespace skydiag::dump_tool
 
 namespace skydiag::dump_tool::internal {
+
+namespace stackwalk_internal {
+struct MinidumpMemoryView;
+}  // namespace stackwalk_internal
 
 // The Crash Logger SKSE plugin's own DLL (CrashLogger.dll, or CrashLoggerSSE.dll
 // in older builds), by file name.
@@ -133,7 +138,8 @@ bool TryComputeStackwalkSuspects(
   std::vector<ModalStackFrame>* outModalProbeFrames = nullptr,
   const std::vector<std::uint32_t>* sideTids = nullptr,
   std::vector<ThreadTopFrames>* outSideFrames = nullptr,
-  const AddressResolver* gameFunctions = nullptr);
+  const AddressResolver* gameFunctions = nullptr,
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 // Whether a pointer scan of the raw stack follows a stack walk that named no
 // suspect (ComputeSuspects).
@@ -167,7 +173,8 @@ CrashLoggerThreadDumpProbe ProbeCrashLoggerThreadDump(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   std::uint32_t mainTid,
-  std::uint32_t ownerTid);
+  std::uint32_t ownerTid,
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 // ADR-0021: the engine-lock facts a freeze signature matches on: the game
 // threads waiting in a delay (out.game_lock_waits), the wait-for cycle, and a
@@ -177,7 +184,8 @@ void FillGameLockSignatureInput(
   std::uint64_t dumpSize,
   const std::vector<minidump::ModuleInfo>& modules,
   const AnalysisResult& out,
-  SignatureMatchInput& input);
+  SignatureMatchInput& input,
+  const std::shared_ptr<const stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory = nullptr);
 
 // What engine_spin_nan reads from the dump for one thread: a floating-point
 // compare loop at its instruction pointer (EngineSpinLoop.h), from the code
@@ -199,7 +207,8 @@ FloatCompareSpinProbe ProbeFloatCompareSpin(
   std::uint64_t dumpSize,
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
-  std::uint32_t tid);
+  std::uint32_t tid,
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 // ADR-0019: an access violation's faulting instruction, decoded from the
 // code bytes the dump holds at the exception address and checked against the
@@ -211,7 +220,8 @@ FaultInstructionInfo ProbeFaultInstruction(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   const AnalysisResult& out,
-  const std::optional<CONTEXT>& excCtx);
+  const std::optional<CONTEXT>& excCtx,
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 // ADR-0033: for a bad_pointer whose base register held a FormID, the form the
 // game's FormID table gives for it, through the lookup the helper added to
@@ -224,7 +234,8 @@ void ResolveFormIdBaseValue(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   const AddressLibrary* library,
-  AnalysisResult& out);
+  AnalysisResult& out,
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 // ADR-0024: for a bad_jump into freed code, whose hook stub the target was,
 // from the helper's record in the dump (kMinidumpUserStream_HookPages); sets
@@ -243,7 +254,8 @@ HookStubRaceInfo DetectHookStubRace(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   const AnalysisResult& out,
-  const std::optional<CONTEXT>& excCtx);
+  const std::optional<CONTEXT>& excCtx,
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 void ComputeCrashBucket(AnalysisResult& out);
 // After freeze_analysis is built: a lock_owner_wait or

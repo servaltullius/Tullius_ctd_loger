@@ -12,6 +12,7 @@
 
 namespace skydiag::dump_tool {
 
+struct Mo2FolderCache;
 struct Mo2Index;
 
 struct CrashLoggerPairingMetadata
@@ -45,7 +46,8 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   CrashLoggerPairingMetadata* pairingMetadata = nullptr,
   // The dump is a crash capture whatever its file name says (a second fault
   // dump, ADR-0036): a thread dump's log never pairs with it.
-  bool crashCapture = false);
+  bool crashCapture = false,
+  const Mo2FolderCache* mo2FolderCache = nullptr);
 
 // Upper bound for ReadWholeFileUtf8 so a corrupted or runaway log file cannot exhaust memory.
 inline constexpr std::uint64_t kMaxReadWholeFileBytes = std::uint64_t{ 64 } * 1024u * 1024u;
@@ -60,6 +62,11 @@ std::optional<std::string> ReadWholeFileUtf8(
 // canonicalByFilenameLower maps lowercased filename (e.g. "hdtsmp64.dll") to a canonical display filename (e.g. "hdtSMP64.dll").
 // isSystemNamedMod tells a mod named like a Windows DLL (ENB d3d11.dll) from
 // the Windows DLL; an empty function ranks by name alone.
+std::vector<std::wstring> ParseCrashLoggerTopModulesFromSignals(
+  std::string_view logUtf8,
+  const crashlogger_core::CrashLoggerFrameSignals& rawSignals,
+  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower);
+
 std::vector<std::wstring> ParseCrashLoggerTopModules(
   std::string_view logUtf8,
   const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower,
