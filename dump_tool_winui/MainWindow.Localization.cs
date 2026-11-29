@@ -88,6 +88,8 @@ public sealed partial class MainWindow
         CancelAnalyzeButton.Content = T("Cancel analysis", "분석 취소");
         OpenOutputButton.Content = T("Open report folder", "리포트 폴더 열기");
         TriageOpenOutputButton.Content = T("Open report folder", "리포트 폴더 열기");
+        TriageOpenSecondFaultButton.Content = T("Open second-fault dump", "보조 덤프 열기");
+        TriageOpenHelperLogButton.Content = T("Open Helper log", "Helper 로그 열기");
         TriageOpenCrashLoggerButton.Content = T("Open Crash Logger log", "Crash Logger 로그 열기");
         CopyWctButton.Content = T("Copy WCT", "WCT 복사");
         CopyReportButton.Content = T("Copy report", "리포트 복사");

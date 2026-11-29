@@ -11,6 +11,10 @@ public sealed partial class MainWindow
 {
     private async Task<bool> RefreshDiscoveredDumpsAsync()
     {
+        if (_isClosed)
+        {
+            return false;
+        }
         // The scan touches every registered folder, and an offline network
         // folder can stall it for tens of seconds, so it runs off the UI
         // thread. Only the newest scan may update the list.
@@ -33,6 +37,10 @@ public sealed partial class MainWindow
                     DumpDiscoveryService.DiscoverRecentDumps(latestState, hintDumpPath, isKorean),
                     DumpDiscoveryService.BuildSearchLocationItems(latestState, hintDumpPath, isKorean));
             });
+            if (_isClosed)
+            {
+                return false;
+            }
             if (generation != _dumpDiscoveryGeneration)
             {
                 return true;
@@ -50,6 +58,10 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (_isClosed)
+            {
+                return false;
+            }
             if (generation != _dumpDiscoveryGeneration)
             {
                 return true;
@@ -100,9 +112,12 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            StatusText.Text = T(
-                "Could not save the learned dump location: ",
-                "학습한 덤프 위치를 저장하지 못했습니다: ") + ex.Message;
+            if (!_isClosed)
+            {
+                StatusText.Text = T(
+                    "Could not save the learned dump location: ",
+                    "학습한 덤프 위치를 저장하지 못했습니다: ") + ex.Message;
+            }
         }
     }
 

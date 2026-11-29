@@ -378,6 +378,37 @@ void TestDumpFoldersOffALocalFixedDiskAreNotSearched()
   Require(otherGame.crash_logger_log_path.empty(), "a game folder off a local fixed disk is not read");
 }
 
+void TestReadWholeFileUtf8EnforcesSizeLimit()
+{
+  static_assert(skydiag::dump_tool::kMaxReadWholeFileBytes == std::uint64_t{ 64 } * 1024u * 1024u,
+    "default ReadWholeFileUtf8 cap must remain 64 MiB");
+  TempDirectory temp("read-whole-file-limit");
+  const auto smallFile = WriteFile(temp.path(), L"small.log", "hello world");
+  const auto exactFile = WriteFile(temp.path(), L"exact.log", std::string(64, 'x'));
+  const auto oversizedFile = WriteFile(temp.path(), L"oversized.log", std::string(65, 'y'));
+
+  std::wstring err = L"not cleared";
+  const auto defaultRead = skydiag::dump_tool::ReadWholeFileUtf8(smallFile, &err);
+  Require(defaultRead.has_value() && *defaultRead == "hello world" && err.empty(),
+    "default 2-argument ReadWholeFileUtf8 must read normal files");
+
+  err = L"not cleared";
+  const auto smallRead = skydiag::dump_tool::ReadWholeFileUtf8(smallFile, &err, 64u);
+  Require(smallRead.has_value() && *smallRead == "hello world" && err.empty(),
+    "files below the size limit must read normally");
+
+  err = L"not cleared";
+  const auto exactRead = skydiag::dump_tool::ReadWholeFileUtf8(exactFile, &err, 64u);
+  Require(exactRead.has_value() && exactRead->size() == 64u && err.empty(),
+    "files at the exact size limit must read normally");
+
+  err.clear();
+  const auto oversizedRead = skydiag::dump_tool::ReadWholeFileUtf8(oversizedFile, &err, 64u);
+  Require(!oversizedRead.has_value(), "files exceeding the size limit must be rejected");
+  Require(err.find(L"size limit") != std::wstring::npos,
+    "rejecting an oversized file must report a size-limit error");
+}
+
 }  // namespace
 
 int main()
@@ -392,6 +423,7 @@ int main()
     TestIniFolderWithTrailingSeparatorIsSearchedOnce();
     TestIniFolderNameWithHashIsKept();
     TestDumpFoldersOffALocalFixedDiskAreNotSearched();
+    TestReadWholeFileUtf8EnforcesSizeLimit();
     std::cout << "crashlogger search integration tests passed\n";
     return 0;
   } catch (const std::exception& ex) {

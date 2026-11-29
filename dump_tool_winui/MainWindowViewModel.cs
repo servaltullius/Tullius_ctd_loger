@@ -449,6 +449,114 @@ internal sealed partial class MainWindowViewModel
         return null;
     }
 
+    public static string? ResolveSecondFaultDumpPath(
+        string? secondFaultDumpFilename,
+        string? dumpPath)
+    {
+        if (string.IsNullOrWhiteSpace(secondFaultDumpFilename) ||
+            string.IsNullOrWhiteSpace(dumpPath))
+        {
+            return null;
+        }
+
+        var trimmed = secondFaultDumpFilename.Trim();
+        if (trimmed is "." or ".." ||
+            trimmed.IndexOfAny(new[] { '/', '\\', ':' }) >= 0 ||
+            !string.Equals(Path.GetExtension(trimmed), ".dmp", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            var fullDumpPath = Path.GetFullPath(dumpPath);
+            var dumpDir = Path.GetDirectoryName(fullDumpPath);
+            if (string.IsNullOrWhiteSpace(dumpDir))
+            {
+                return null;
+            }
+
+            var candidate = Path.GetFullPath(Path.Combine(dumpDir, trimmed));
+            if (string.Equals(candidate, fullDumpPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return File.Exists(candidate) ? candidate : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string? ResolveHelperLogPath(
+        string? dumpPath,
+        string? outDir)
+    {
+        if (string.IsNullOrWhiteSpace(dumpPath))
+        {
+            return null;
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(dumpPath.Replace('\\', Path.DirectorySeparatorChar));
+        if (string.IsNullOrWhiteSpace(stem) ||
+            stem is "." or ".." ||
+            stem.IndexOfAny(new[] { '/', '\\', ':' }) >= 0)
+        {
+            return null;
+        }
+
+        var fileName = stem + "_HelperLog.txt";
+        var candidateDirs = new List<string>();
+        try
+        {
+            var dumpDir = Path.GetDirectoryName(Path.GetFullPath(dumpPath));
+            if (!string.IsNullOrWhiteSpace(dumpDir))
+            {
+                candidateDirs.Add(dumpDir);
+            }
+        }
+        catch
+        {
+            // Ignore invalid dump paths.
+        }
+
+        if (!string.IsNullOrWhiteSpace(outDir))
+        {
+            try
+            {
+                var fullOutDir = Path.GetFullPath(outDir);
+                if (!candidateDirs.Any(d => string.Equals(d, fullOutDir, StringComparison.OrdinalIgnoreCase)))
+                {
+                    candidateDirs.Add(fullOutDir);
+                }
+            }
+            catch
+            {
+                // Ignore invalid output directories.
+            }
+        }
+
+        foreach (var dir in candidateDirs)
+        {
+            try
+            {
+                var candidate = Path.Combine(dir, fileName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            catch
+            {
+                // Ignore invalid or inaccessible candidate paths.
+            }
+        }
+
+        return null;
+    }
+
     public static AdvancedArtifactsData LoadAdvancedArtifacts(
         string dumpPath,
         string outDir,
