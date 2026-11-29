@@ -31,6 +31,19 @@ std::size_t AddModuleUnwindMemory(
   std::uint32_t imageSize,
   std::vector<ExtraDumpMemory>& out);
 
+// Pre-parsed variant used when the caller (e.g. StackCodeMemoryCollector)
+// already read and validated the module's PE headers and .pdata table.
+std::size_t AddModuleUnwindMemoryFromImage(
+  HANDLE process,
+  std::uint64_t base,
+  std::uint32_t imageSize,
+  std::uint32_t headerBytes,
+  std::uint32_t exportsRva,
+  std::uint32_t exportsSize,
+  std::uint32_t pdataRva,
+  const std::vector<RUNTIME_FUNCTION>& functions,
+  std::vector<ExtraDumpMemory>& out);
+
 // The Windows directory, lower case with a trailing backslash ("c:\windows\");
 // empty when it cannot be read. CollectModuleUnwindMemory covers the modules
 // whose lower-case path starts with it.

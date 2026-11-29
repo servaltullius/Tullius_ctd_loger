@@ -63,10 +63,12 @@ std::wstring AddressLibraryFileName(
          std::to_wstring(revision) + L".bin";
 }
 
-std::string GameAddressLibraryBytes(std::uint32_t pid)
+std::string_view GameAddressLibraryBytes(std::uint32_t pid)
 {
   // By process id, so a later dump needs nothing from the process again: the
   // helper serves one game, and a crash dump must not depend on opening it.
+  // std::map guarantees node stability and entries are never erased, so the
+  // returned string_view remains valid for the helper's lifetime without copying.
   static std::mutex mutex;
   static std::map<std::uint32_t, std::string> byPid;
   std::lock_guard lock(mutex);
@@ -81,17 +83,19 @@ std::optional<std::uint64_t> GameAllFormsOffset(std::uint32_t pid)
 {
   static std::mutex mutex;
   static std::map<std::uint32_t, std::optional<std::uint64_t>> byPid;
-  const std::string bytes = GameAddressLibraryBytes(pid);
-  std::lock_guard lock(mutex);
-  const auto it = byPid.find(pid);
-  if (it != byPid.end()) {
-    return it->second;
+  {
+    std::lock_guard lock(mutex);
+    if (const auto it = byPid.find(pid); it != byPid.end()) {
+      return it->second;
+    }
   }
+  const std::string_view bytes = GameAddressLibraryBytes(pid);
   std::optional<std::uint64_t> offset;
   skydiag::address_library::AddressLibrary library;
   if (library.Parse(bytes)) {
     offset = library.OffsetOf(skydiag::form_map::AllFormsId(library.Format()));
   }
+  std::lock_guard lock(mutex);
   return byPid.emplace(pid, offset).first->second;
 }
 

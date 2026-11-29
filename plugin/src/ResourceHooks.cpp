@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 
 // CommonLibSSE-NG must come before any Windows API header (REX/W32/BASE.h).
@@ -51,36 +52,21 @@ constexpr char ToLowerAscii(char c) noexcept
   return c;
 }
 
-bool EndsWithCaseInsensitiveAscii(const char* s, const char* suffix) noexcept
-{
-  if (!s || !suffix) {
-    return false;
-  }
-  std::size_t sLen = 0;
-  while (s[sLen] != '\0') {
-    ++sLen;
-  }
-  std::size_t sufLen = 0;
-  while (suffix[sufLen] != '\0') {
-    ++sufLen;
-  }
-  if (sufLen == 0 || sufLen > sLen) {
-    return false;
-  }
-  const std::size_t start = sLen - sufLen;
-  for (std::size_t i = 0; i < sufLen; ++i) {
-    if (ToLowerAscii(s[start + i]) != ToLowerAscii(suffix[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool IsInterestingResourceName(const char* fileName) noexcept
 {
-  return EndsWithCaseInsensitiveAscii(fileName, ".nif") ||
-         EndsWithCaseInsensitiveAscii(fileName, ".hkx") ||
-         EndsWithCaseInsensitiveAscii(fileName, ".tri");
+  if (!fileName) {
+    return false;
+  }
+  const std::size_t len = std::strlen(fileName);
+  if (len < 4u || fileName[len - 4u] != '.') {
+    return false;
+  }
+  const char c1 = ToLowerAscii(fileName[len - 3u]);
+  const char c2 = ToLowerAscii(fileName[len - 2u]);
+  const char c3 = ToLowerAscii(fileName[len - 1u]);
+  return (c1 == 'n' && c2 == 'i' && c3 == 'f') ||
+         (c1 == 'h' && c2 == 'k' && c3 == 'x') ||
+         (c1 == 't' && c2 == 'r' && c3 == 'i');
 }
 
 std::size_t AppendPathPart(char* dst, std::size_t cap, std::size_t pos, const char* part) noexcept
@@ -214,7 +200,7 @@ ErrorCode LooseFileDoOpen_Hook(void* self)
     // One line in SkyrimDiag.log shows the hook works on this runtime (no
     // resource had ever been recorded on AE before v0.2.65).
     static std::atomic_bool logged{ false };
-    if (!logged.exchange(true, std::memory_order_relaxed)) {
+    if (!logged.load(std::memory_order_relaxed) && !logged.exchange(true, std::memory_order_relaxed)) {
       try {
         spdlog::info("SkyrimDiag: resource hook saw its first loose file: {}", std::string_view(buf, n));
       } catch (...) {

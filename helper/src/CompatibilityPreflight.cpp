@@ -358,9 +358,9 @@ void RunPreflightChecks(
     return;
   }
 
-  const auto moduleNames = skydiag::helper::CollectModuleFilenamesBestEffort(proc.pid);
-  const auto modulePaths = skydiag::helper::CollectModulePathsBestEffort(proc.pid);
-  auto pluginScan = skydiag::helper::ScanPlugins(gameExeDir, moduleNames, &modulePaths);
+  const auto moduleSnap = skydiag::helper::CollectProcessModulesSnapshotBestEffort(proc.pid);
+  const auto& moduleNames = moduleSnap.filenames;
+  auto pluginScan = skydiag::helper::ScanPlugins(gameExeDir, moduleNames, &moduleSnap.paths);
 
   std::filesystem::path gameExePath;
   for (const wchar_t* name : { L"SkyrimSE.exe", L"SkyrimVR.exe", L"Skyrim.exe" }) {

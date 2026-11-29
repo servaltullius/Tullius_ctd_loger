@@ -17,10 +17,13 @@
 namespace skydiag::plugin {
 namespace {
 
-std::atomic_bool g_adaptiveThrottleEnabled{ true };
+// Separate read-mostly throttle settings from the hot per-open counters so
+// streaming threads writing g_windowSeen/g_sampleCounter do not bounce the
+// settings cache line.
+alignas(64) std::atomic_bool g_adaptiveThrottleEnabled{ true };
 std::atomic_uint32_t g_throttleHighWatermarkPerSec{ 1500 };
 std::atomic_uint32_t g_throttleMaxSampleDivisor{ 8 };
-std::atomic_uint64_t g_windowStartQpc{ 0 };
+alignas(64) std::atomic_uint64_t g_windowStartQpc{ 0 };
 std::atomic_uint32_t g_windowSeen{ 0 };
 std::atomic_uint32_t g_sampleCounter{ 0 };
 
@@ -79,10 +82,7 @@ bool ShouldRecordResourceEvent(const skydiag::SharedLayout* shm, std::uint64_t n
     return true;
   }
 
-  std::uint64_t qpcFreq = QpcFreqNow();
-  if (shm && shm->header.qpc_freq != 0) {
-    qpcFreq = shm->header.qpc_freq;
-  }
+  std::uint64_t qpcFreq = (shm && shm->header.qpc_freq != 0) ? shm->header.qpc_freq : QpcFreqNow();
   if (qpcFreq == 0) {
     return true;
   }
