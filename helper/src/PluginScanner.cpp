@@ -638,6 +638,49 @@ bool TryResolveGameExeDir(HANDLE processHandle, std::filesystem::path& outDir)
   return true;
 }
 
+ProcessModuleSnapshot CollectProcessModulesSnapshotBestEffort(std::uint32_t pid)
+{
+  ProcessModuleSnapshot out{};
+  if (pid == 0) {
+    return out;
+  }
+
+  HANDLE snap = SnapModulesWithRetry(pid);
+  if (snap == INVALID_HANDLE_VALUE) {
+    return out;
+  }
+
+  MODULEENTRY32W me{};
+  me.dwSize = sizeof(me);
+  std::unordered_set<std::wstring> seenNames;
+  std::unordered_set<std::wstring> seenPaths;
+  bool first = true;
+  for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
+    if (first) {
+      // The first module of a snapshot is the process executable.
+      out.main_module_base = reinterpret_cast<std::uint64_t>(me.modBaseAddr);
+      first = false;
+    }
+    if (me.szModule[0] != L'\0') {
+      std::wstring name = me.szModule;
+      const std::wstring lower = WideLower(name);
+      if (seenNames.insert(lower).second) {
+        out.filenames.push_back(std::move(name));
+      }
+    }
+    if (me.szExePath[0] != L'\0') {
+      std::wstring path = me.szExePath;
+      const std::wstring lower = WideLower(path);
+      if (seenPaths.insert(lower).second) {
+        out.paths.push_back(std::move(path));
+      }
+    }
+  }
+
+  CloseHandle(snap);
+  return out;
+}
+
 std::vector<std::wstring> CollectModuleFilenamesBestEffort(std::uint32_t pid)
 {
   std::vector<std::wstring> modules;
@@ -993,9 +1036,8 @@ PluginScanResult ScanPlugins(
     meta.is_active = true;
 
     const auto pluginPath = dataDir / Utf8ToPath(pluginName);
-    std::error_code existsEc;
-    if (std::filesystem::exists(pluginPath, existsEc)) {
-      const auto record = ReadTes4Record(pluginPath);
+    const auto record = ReadTes4Record(pluginPath);
+    if (!record.empty()) {
       meta.slot_type_known = ParseTes4Header(record.data(), record.size(), meta);
       for (auto& master : meta.masters) {
         master = AnsiToUtf8IfNeeded(master);

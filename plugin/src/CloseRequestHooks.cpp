@@ -68,6 +68,7 @@ constexpr std::uint32_t kQuitConfirmMenu = 0;
 skydiag::CloseRequestTracker g_tracker{};
 // Only the heartbeat scheduler thread touches this.
 skydiag::AltF4KeySampler g_keySampler{};
+std::atomic<std::uintptr_t> g_confirmedHookWindow{ 0 };
 
 bool AltF4HeldNow() noexcept
 {
@@ -314,6 +315,7 @@ void SetWindowHooksOnWindowThread(HWND window) noexcept
     return;
   }
   g_hookedThread.store(thisThread);
+  g_confirmedHookWindow.store(reinterpret_cast<std::uintptr_t>(window), std::memory_order_relaxed);
   const HHOOK getMessageHook = SetWindowsHookExW(WH_GETMESSAGE, GetMessageHook, nullptr, thisThread);
   const DWORD getMessageError = getMessageHook ? 0u : GetLastError();
   const HHOOK callWndProcHook = SetWindowsHookExW(WH_CALLWNDPROC, CallWndProcHook, nullptr, thisThread);
@@ -424,7 +426,9 @@ void SampleCloseKeys() noexcept
   // before the heartbeat task looks again.
   RecordQuitFlagChange();
   const bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-  const bool f4Down = (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
+  // Short-circuit VK_F4 when Alt is up, still feeding false into
+  // ObserveAltF4Keys so the sampler sees the release edge cleanly.
+  const bool f4Down = altDown && ((GetAsyncKeyState(VK_F4) & 0x8000) != 0);
   // The foreground window only when both keys are down.
   const bool foreground = altDown && f4Down && GameIsForeground();
   if (!skydiag::ObserveAltF4Keys(&g_keySampler, altDown, f4Down, foreground)) {
@@ -509,7 +513,12 @@ void PollGameQuitRequest() noexcept
   // key sampler and the crash handler would compare with the old one.
   if (const auto window = reinterpret_cast<std::uintptr_t>(main->wnd); window != 0u) {
     g_gameWindowValue.store(window, std::memory_order_relaxed);
-    SetWindowHooksOnWindowThread(reinterpret_cast<HWND>(window));
+    const DWORD hookedTid = g_hookedThread.load(std::memory_order_relaxed);
+    if (hookedTid == 0u ||
+        hookedTid != GetCurrentThreadId() ||
+        g_confirmedHookWindow.load(std::memory_order_relaxed) != window) {
+      SetWindowHooksOnWindowThread(reinterpret_cast<HWND>(window));
+    }
   }
   RecordQuitFlagChange();
 }

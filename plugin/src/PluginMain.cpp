@@ -449,8 +449,13 @@ using skydiag::protocol::MakeKernelName;
 
 bool IsHelperSingletonPresent(std::uint32_t pid)
 {
-  const auto mutexName = MakeKernelName(pid, skydiag::protocol::kKernelObjectSuffix_HelperMutex);
-  HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+  thread_local std::uint32_t cachedPid = 0;
+  thread_local std::wstring cachedMutexName;
+  if (cachedPid != pid || cachedMutexName.empty()) {
+    cachedMutexName = MakeKernelName(pid, skydiag::protocol::kKernelObjectSuffix_HelperMutex);
+    cachedPid = pid;
+  }
+  HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, cachedMutexName.c_str());
   if (!h) {
     return false;
   }
@@ -698,6 +703,9 @@ void StartHelperWatchdogIfConfigured(const PluginConfig& cfg)
             try {
               const auto action = policy.Tick(GetTickCount64(), IsHelperSingletonPresent(pid));
               logPolicyEvent();
+              if (policy.GaveUp()) {
+                break;
+              }
               if (action == HelperWatchdogPolicy::Action::kLaunch) {
                 DWORD helperPid = 0;
                 bool confirmed = false;
@@ -720,6 +728,9 @@ void StartHelperWatchdogIfConfigured(const PluginConfig& cfg)
                                helperPid);
                 }
                 logPolicyEvent();
+                if (policy.GaveUp()) {
+                  break;
+                }
               }
 
               Sleep(kLoopSleepMs);
@@ -729,6 +740,13 @@ void StartHelperWatchdogIfConfigured(const PluginConfig& cfg)
               // transient exception. It counts as a failed start, so a
               // failure that repeats ends in the policy's stop, not a loop.
               policy.NoteLaunch(GetTickCount64(), /*confirmed=*/false);
+              try {
+                logPolicyEvent();
+              } catch (...) {
+              }
+              if (policy.GaveUp()) {
+                break;
+              }
               OutputDebugStringW(L"SkyrimDiag: helper watchdog iteration "
                                  L"failed; retry scheduled.\n");
               Sleep(kLoopSleepMs);

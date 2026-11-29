@@ -325,8 +325,10 @@ std::optional<DWORD> InferMainThreadIdFromSnapshot(
 
   const std::uint32_t writeIndex = snapshot->header.write_index;
   const std::uint32_t begin = (writeIndex > capacity) ? (writeIndex - capacity) : 0u;
-  std::optional<DWORD> mainTid;
-  for (std::uint32_t i = begin; i < writeIndex; ++i) {
+  // Scan newest-to-oldest so the latest Heartbeat/SessionStart returns immediately
+  // without copying up to 65,536 older events.
+  for (std::uint32_t remaining = writeIndex - begin; remaining > 0u; --remaining) {
+    const std::uint32_t i = begin + remaining - 1u;
     const auto& source = snapshot->events[i % capacity];
     const std::uint32_t seq1 = source.seq;
     if ((seq1 & 1u) != 0u) {
@@ -340,10 +342,10 @@ std::optional<DWORD> InferMainThreadIdFromSnapshot(
     }
     // The newest event that names it (SessionStart or a Heartbeat).
     if (const auto named = skydiag::MainThreadIdFromEvent(event.type, event.tid, event.payload.b); named != 0u) {
-      mainTid = named;
+      return named;
     }
   }
-  return mainTid;
+  return std::nullopt;
 }
 
 namespace {
@@ -609,7 +611,7 @@ bool WriteDumpWithStreams(
 
   // ADR-0027: the game version's Address Library file, so the analyzer can
   // label game frames with Address Library IDs (read once, at attach).
-  const std::string addressLibrary = internal::GameAddressLibraryBytes(pid);
+  const std::string_view addressLibrary = internal::GameAddressLibraryBytes(pid);
   MINIDUMP_USER_STREAM s7{};
   if (!addressLibrary.empty()) {
     s7.Type = skydiag::protocol::kMinidumpUserStream_AddressLibrary;
@@ -697,10 +699,14 @@ bool WriteDumpWithStreams(
   callbackContext.extraMemory = internal::MergeExtraDumpMemory(std::move(crashObjectMemory));
   callbackContext.preferredThreadId = mei.ThreadId;
   AppendPreferredThreadId(callbackContext.preferredThreadIds, callbackContext.preferredThreadId);
-  if (effectiveProfile.preferMainThread) {
-    if (const auto mainTid = InferMainThreadIdFromSnapshot(shmSnapshot, shmSnapshotBytes)) {
-      AppendPreferredThreadId(callbackContext.preferredThreadIds, *mainTid);
-    }
+  const bool snapshotKind = effectiveProfile.captureKind == CaptureKind::Hang ||
+    effectiveProfile.captureKind == CaptureKind::Manual;
+  const bool needHangObjects = !isCrash && snapshotKind && !isProcessSnapshot && !effectiveProfile.includeFullMemory;
+  const std::optional<DWORD> inferredMainTid = (effectiveProfile.preferMainThread || needHangObjects)
+    ? InferMainThreadIdFromSnapshot(shmSnapshot, shmSnapshotBytes)
+    : std::nullopt;
+  if (effectiveProfile.preferMainThread && inferredMainTid) {
+    AppendPreferredThreadId(callbackContext.preferredThreadIds, *inferredMainTid);
   }
   if (effectiveProfile.preferWctThreads) {
     for (const DWORD tid : ExtractPreferredWctThreadIds(wctJsonUtf8)) {
@@ -710,12 +716,9 @@ bool WriteDumpWithStreams(
   // Freeze and manual dumps of the live process hold no heap unless they are
   // full-memory dumps; a PSS snapshot handle cannot be read from here.
   std::optional<internal::HangObjectMemoryCollector> hangObjects;
-  const bool snapshotKind = effectiveProfile.captureKind == CaptureKind::Hang ||
-    effectiveProfile.captureKind == CaptureKind::Manual;
-  if (!isCrash && snapshotKind && !isProcessSnapshot && !effectiveProfile.includeFullMemory) {
-    const auto mainTid = InferMainThreadIdFromSnapshot(shmSnapshot, shmSnapshotBytes);
+  if (needHangObjects) {
     auto gameThreads = internal::GameThreadIds(process);
-    hangObjects.emplace(process, internal::SelectHangObjectThreads(mainTid, wctJsonUtf8, gameThreads));
+    hangObjects.emplace(process, internal::SelectHangObjectThreads(inferredMainTid, wctJsonUtf8, gameThreads));
     // ADR-0021: the engine-lock windows of game threads waiting in a delay.
     hangObjects->EnableGameLocks(std::move(gameThreads), internal::GameDelayStubAddress(process));
     callbackContext.hangObjects = &*hangObjects;
