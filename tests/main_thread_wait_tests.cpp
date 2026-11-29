@@ -810,6 +810,23 @@ void TestGameFolderDirectXProxyIsNotGraphicsStack()
   assert(IsLockOwnerInGraphicsStack(driverOwner));
 }
 
+void TestBlockedThreadTopDropsFarExportSymbol()
+{
+  using skydiag::dump_tool::FindBlockedGameThread;
+
+  auto wait = EngineSyncWait();
+  FindBlockedGameThread(wait, {
+    Thread(61292u, {
+      System(L"ucrtbase.dll", L"get_wpgmptr", 0x3000),
+      Plugin(L"winmm.dll"),
+      GameExe(),
+    }),
+  });
+  assert(wait.blocked_thread_tid == 61292u);
+  assert(wait.blocked_module == L"winmm.dll");
+  assert(wait.blocked_top == L"ucrtbase.dll");
+}
+
 }  // namespace
 
 int main()
@@ -832,5 +849,6 @@ int main()
   TestCodeBeforeShapes();
   TestLockOwnerFramesNameTheFirstNonWindowsModule();
   TestGameFolderDirectXProxyIsNotGraphicsStack();
+  TestBlockedThreadTopDropsFarExportSymbol();
   return 0;
 }

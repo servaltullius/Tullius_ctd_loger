@@ -2554,6 +2554,156 @@ void TestTaggedInferredModNameUsesInsideModDoubt()
     "tagged inferred_mod_name must still match lead.name for inside-mod doubt");
 }
 
+void TestSystemDllCrashWithConflictingCandidates()
+{
+  // When a crash lands in a system DLL (e.g. ucrtbase.dll) and a High stack
+  // suspect conflicts with an object ref (so top candidate has no
+  // crash_logger_frame), Quick Answer and summary must report the conflict at
+  // Medium instead of falling through to suspects[0] at High.
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261118_192601_478.dmp";
+    r.exc_code = 0xC0000409u;
+    r.fault_module_filename = L"ucrtbase.dll";
+    r.fault_module_plus_offset = L"ucrtbase.dll+0xc2b24";
+    r.suspects_from_stackwalk = true;
+
+    SuspectItem highSuspect{};
+    highSuspect.module_filename = L"winmm.dll";
+    highSuspect.confidence_level = i18n::ConfidenceLevel::kHigh;
+    highSuspect.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kHigh);
+    highSuspect.score = 24u;
+    r.suspects.push_back(std::move(highSuspect));
+
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"OtherMod.esp";
+    ref.best_object_type = L"Character*";
+    ref.best_location = L"RCX";
+    ref.relevance_score = 13u;
+    r.crash_logger_object_refs.push_back(std::move(ref));
+
+    // A BGSLocation* reference must be ignored as location context, not added as a candidate.
+    AnalysisResult::CrashLoggerModReference locRef{};
+    locRef.esp_name = L"KhajiitWillFollow.esp";
+    locRef.best_object_type = L"BGSLocation*";
+    locRef.best_location = L"RDX";
+    locRef.relevance_score = 14u;
+    r.crash_logger_object_refs.push_back(std::move(locRef));
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.actionable_candidates.size() == 2u, "system crash conflict must keep only the 2 real candidates (no BGSLocation)");
+    Require(r.actionable_candidates[0].status_id == "conflicting", "top candidate must be conflicting");
+    Require(r.quick_answer.likelihood == "medium",
+            "system crash conflict must stay Medium, not fall through to High suspect");
+    Require(Contains(r.quick_answer.why_not_certain, L"OtherMod.esp") ||
+              Contains(r.quick_answer.why_not_certain, L"winmm.dll"),
+            "system crash conflict must explain the competing mod");
+    if (lang == i18n::Language::kEnglish) {
+      Require(Contains(r.summary_sentence, L"conflicting candidates"),
+              "English system crash summary must report conflicting candidates");
+    } else {
+      Require(Contains(r.summary_sentence, L"신호 충돌"),
+              "Korean system crash summary must report conflicting candidates");
+    }
+  }
+}
+
+void TestHookFrameworkCrashWithConflictingCandidates()
+{
+  // Same conflict guard for hook-framework victim crashes (e.g. hdtsmp64.dll).
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261129_120000_000.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"hdtsmp64.dll";
+    r.fault_module_plus_offset = L"hdtsmp64.dll+0x1234";
+    r.suspects_from_stackwalk = true;
+
+    SuspectItem highSuspect{};
+    highSuspect.module_filename = L"ModA.dll";
+    highSuspect.confidence_level = i18n::ConfidenceLevel::kHigh;
+    highSuspect.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kHigh);
+    highSuspect.score = 24u;
+    r.suspects.push_back(std::move(highSuspect));
+
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"ModB.esp";
+    ref.best_object_type = L"Character*";
+    ref.best_location = L"RCX";
+    ref.relevance_score = 13u;
+    r.crash_logger_object_refs.push_back(std::move(ref));
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.actionable_candidates.size() == 2u, "hook-framework crash conflict must keep both candidates");
+    Require(r.actionable_candidates[0].status_id == "conflicting", "top candidate must be conflicting");
+    Require(r.quick_answer.likelihood == "medium",
+            "hook-framework conflict must stay Medium, not fall through to High suspect");
+    if (lang == i18n::Language::kEnglish) {
+      Require(Contains(r.summary_sentence, L"conflicting candidates"),
+              "English hook-framework summary must report conflicting candidates");
+    } else {
+      Require(Contains(r.summary_sentence, L"신호 충돌"),
+              "Korean hook-framework summary must report conflicting candidates");
+    }
+  }
+}
+
+void TestDllCandidateSummaryUsesModuleFilenameNotEsp()
+{
+  // A merged candidate carrying both plugin_name (.esp) and module_filename
+  // (.dll) must never be phrased as "DLL candidate Foo.esp" / "DLL 후보 Foo.esp".
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261125_173032_337.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"SkyrimSE.exe";
+    r.fault_module_plus_offset = L"SkyrimSE.exe+0x1234";
+    r.suspects_from_stackwalk = true;
+
+    SuspectItem s{};
+    s.module_filename = L"SkyrimPoE.dll";
+    s.inferred_mod_name = L"SkyrimPoE";
+    s.confidence_level = i18n::ConfidenceLevel::kLow;
+    s.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
+    s.score = 6u;
+    r.suspects.push_back(std::move(s));
+
+    r.crash_logger_probable_streak_eligible = true;
+    r.crash_logger_probable_streak_module = L"SkyrimPoE.dll";
+    r.crash_logger_probable_streak_length = 4u;
+
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"SkyrimPoE.esp";
+    ref.best_object_type = L"SpellItem*";
+    ref.best_location = L"RCX";
+    ref.relevance_score = 13u;
+    r.crash_logger_object_refs.push_back(std::move(ref));
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(!r.actionable_candidates.empty(), "merged candidate must be built");
+    if (lang == i18n::Language::kEnglish) {
+      Require(Contains(r.summary_sentence, L"DLL candidate SkyrimPoE.dll"),
+              "English summary must name the DLL file in 'DLL candidate'");
+      Require(!Contains(r.summary_sentence, L"DLL candidate SkyrimPoE.esp"),
+              "English summary must not call an .esp a DLL candidate");
+    } else {
+      Require(Contains(r.summary_sentence, L"DLL 후보 SkyrimPoE.dll"),
+              "Korean summary must name the DLL file in 'DLL 후보'");
+      Require(!Contains(r.summary_sentence, L"DLL 후보 SkyrimPoE.esp"),
+              "Korean summary must not call an .esp a DLL candidate");
+    }
+    bool sawDllRec = false;
+    for (const auto& rec : r.recommendations) {
+      Require(!Contains(rec, L"DLL candidate SkyrimPoE.esp") && !Contains(rec, L"DLL 후보 SkyrimPoE.esp"),
+              "recommendations must not call an .esp a DLL candidate");
+      if (Contains(rec, L"DLL candidate SkyrimPoE.dll") || Contains(rec, L"DLL 후보 SkyrimPoE.dll")) {
+        sawDllRec = true;
+      }
+    }
+    Require(sawDllRec, "recommendations must name SkyrimPoE.dll as DLL candidate");
+  }
+}
+
 }  // namespace
 
 int main()
@@ -2593,6 +2743,9 @@ int main()
     TestReportReadability();
     TestCandidateFamilyLabels();
     TestTaggedInferredModNameUsesInsideModDoubt();
+    TestSystemDllCrashWithConflictingCandidates();
+    TestHookFrameworkCrashWithConflictingCandidates();
+    TestDllCandidateSummaryUsesModuleFilenameNotEsp();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());
     return 1;

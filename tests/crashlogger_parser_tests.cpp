@@ -1715,6 +1715,11 @@ static void Test_ParseExceptionLineAndObjectsWithoutPlugin()
 
   assert(IsLocationObjectTypeAscii("TESObjectCELL*"));
   assert(IsLocationObjectTypeAscii("TESWorldSpace*"));
+  assert(IsLocationObjectTypeAscii("BGSLocation*"));
+  assert(IsLocationObjectTypeAscii("TESRegion*"));
+  assert(!IsLocationObjectTypeAscii("BGSLocationRefType*"));
+  assert(!IsLocationObjectTypeAscii("TESRegionDataWeather*"));
+  assert(!IsLocationObjectTypeAscii("TESWeather*"));
   assert(!IsLocationObjectTypeAscii("Character*"));
 }
 
