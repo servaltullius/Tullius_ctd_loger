@@ -1,7 +1,7 @@
 # ADR-0037: 스택 오버플로는 맨 앞의 가드가 기록하고 덤프가 끝날 때까지 붙잡는다
 
 ## Status
-Accepted (2026-11-27, 2판). 사용자가 방향(가드와 ADR-0038의 WER 줄, 스레드 스택 여유는 건드리지 않음)을 골랐습니다. 1판은 Gemini 4 Neon 설계 검토에서 보류였고(Codex 사용 한도로 Neon), 이 판은 그 지적을 반영했습니다(아래 "1판에서 바뀐 것"). 구현했고 자동 테스트로 확인했습니다(아래 "확인한 것"). 실게임은 미확인입니다.
+Accepted (2026-11-27, 2판). 사용자가 방향(가드와 ADR-0038의 WER 줄, 스레드 스택 여유는 건드리지 않음)을 골랐습니다. 1판은 Gemini 4 Neon 설계 검토에서 보류였고(Codex 사용 한도로 Neon), 이 판은 그 지적을 반영했습니다(아래 "1판에서 바뀐 것"). 구현했고 자동 테스트와 2026-11-29 실게임 F9 시험으로 확인했습니다(아래 "확인한 것").
 
 ## Context
 - 2026-11-27 v0.2.80-rc3의 Ctrl+Shift+F9(크래시 테스터, 메인 스레드에서 끝없는 재귀)는 덤프도 Crash Logger 로그도 남기지 않았습니다(ADR-0032 Addendum 2026-11-27).
@@ -69,6 +69,12 @@ Accepted (2026-11-27, 2판). 사용자가 방향(가드와 ADR-0038의 WER 줄, 
 - 일부러 망가뜨려 본 것: 가드에서 `CloseHandle`을 빼면(플러그인이 이벤트를 붙듦) Helper가 사라진 뒤의 테스트가, `VectoredHandler`의 건너뛰기를 빼면 건너뛰기 테스트가 실패했습니다.
 - 그 밖에 완료 조건 3의 나머지 경우(상한, 상한 0, Helper 없음, 상한 5초 묶음, 스택 오버플로가 아닌 예외, `Frozen` 점유 중, 처리 뒤 두 번째 스택 오버플로, `CrashHookMode` 0과 2)를 자식 프로세스 테스트로 확인했습니다. Windows 테스트 129개 전체 통과, Linux(WSL, CI와 같은 구성) 테스트 전체 통과.
 - 스택 사용량은 RelWithDebInfo 빌드, Crash Logger가 없는 자식에서 잰 값입니다. 다음 핸들러 안에서 훑어 재므로 가드와 그 핸들러가 쓴 것 중 깊은 쪽입니다.
+
+## 실게임 확인 (2026-11-29, v0.2.81-rc1, MO2 1.6.1170 + Crash Logger v1.27 + `nvngx_dlssg.dll`)
+- `SkyrimDiag.log`에서 데이터 로드 시 `SkyrimDiag: stack overflow front guard moved to front` 기록을 확인했습니다.
+- 프레임 생성 DLL(`nvngx_dlssg.dll`)이 로드된 상태에서 `Ctrl+Shift+F9`(무한 재귀 스택 오버플로)를 실행하자, v0.2.80-rc3에서 덤프도 리포트도 남지 않던 동일 환경에서 `SkyrimDiag_Crash_20261129_084536_675.dmp`(76.7 MB)와 리포트·사고 기록·세션 Helper 로그 사본이 정상 생성됐고 뷰어도 자동으로 열렸습니다.
+- Helper는 `0xC00000FD`(`CrashTester.dll+0x6af38`, `tid=36360`)로 크래시를 기록했고, 가드가 스레드를 풀어 준 뒤 게임은 `exit_code=3221225477`(`0xC0000005`)로 종료됐으며 Crash Logger 로그는 남지 않았습니다(설계상 예상 동작과 일치).
+- 리포트는 빠른 답으로 `CrashTester (dev test) (CrashTester.dll)`(가능성 중간)을, 결론으로 `[STACK_OVERFLOW]`를, 콜스택으로 `CrashTester.dll!Recurse` 재귀 프레임을 정확히 보고했습니다.
 
 ## 한계
 - Helper가 덤프보다 확인을 먼저 하는 경로(ADR-0031의 반복 예외)에서는 Helper가 하트비트 확인 뒤에 덤프를 쓰므로 가드가 먼저 풀립니다. `HeartbeatIntervalMs`를 1초보다 크게 두었거나 풀린 직후 1초 넘게 끊기면, 처리될 스택 오버플로를 Helper가 크래시로 판정할 수 있습니다. 그때도 크래시 기록은 있으므로 종료 뒤의 기록(`SkyrimDiag_PostExitCrashEvidence_*.json`)은 남습니다. 그 경로에서 Helper가 "처리됨"으로 풀어 줄 때는 `DUMP_SETTLED`를 켜지 않으므로, 처리될 스택 오버플로라도 가드가 상한(최대 5초)까지 그 스레드를 붙잡습니다. 같은 주소에서 처리된 스택 오버플로가 세 번째로 나는 일은 드뭅니다.
