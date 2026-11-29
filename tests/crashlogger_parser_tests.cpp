@@ -2176,5 +2176,66 @@ int main()
     assert(topMods[1] == "firstmod.dll");
   }
 
+  // Moduleless probable frames between two plugin frames of the same DLL must
+  // break adjacency so the streak does not span the gap at a shallower depth.
+  {
+    const std::string log =
+      "CrashLoggerSSE v1-27-0-0\n"
+      "PROBABLE CALL STACK:\n"
+      "\t[ 0] 0x7FF800000000 ucrtbase.dll+0000000\n"
+      "\t[ 1] 0x7FF800000001 First.dll+0000001\n"
+      "\t[ 2] 0x7FF800000002 SplitMod.dll+0000002\n"
+      "\t[ 3] 0x0000012345670003\n"
+      "\t[ 4] 0x0000012345670004\n"
+      "\t[ 5] 0x0000012345670005\n"
+      "\t[ 6] 0x0000012345670006\n"
+      "\t[ 7] 0x7FF800000007 SplitMod.dll+0000007\n"
+      "\t[ 8] 0x7FF800000008 SplitMod.dll+0000008\n"
+      "\n";
+    const auto signals = ParseCrashLoggerFrameSignalsAscii(log);
+    assert(signals.probable_streak_module == "SplitMod.dll");
+    assert(signals.probable_streak_length == 2u);
+    assert(signals.probable_streak_start_depth == 7u);
+  }
+
+  // Aggregating object refs for the same ESP must not let a higher-scoring
+  // location ref (BGSLocation*) overwrite a non-location object ref (Character*),
+  // and non-location ESPs must sort ahead of location-only ESPs.
+  {
+    std::vector<CrashLoggerObjectRef> refs;
+    {
+      CrashLoggerObjectRef locOnly;
+      locOnly.location = "RCX";
+      locOnly.object_type = "BGSLocation*";
+      locOnly.esp_name = "LocationOnly.esp";
+      locOnly.relevance_score = 16u;
+      refs.push_back(locOnly);
+    }
+    {
+      CrashLoggerObjectRef locSameEsp;
+      locSameEsp.location = "RCX";
+      locSameEsp.object_type = "BGSLocation*";
+      locSameEsp.esp_name = "SharedMod.esp";
+      locSameEsp.relevance_score = 15u;
+      refs.push_back(locSameEsp);
+    }
+    {
+      CrashLoggerObjectRef actorSameEsp;
+      actorSameEsp.location = "RSP+100";
+      actorSameEsp.object_type = "Character*";
+      actorSameEsp.esp_name = "SharedMod.esp";
+      actorSameEsp.object_name = "Hero";
+      actorSameEsp.relevance_score = 11u;
+      refs.push_back(actorSameEsp);
+    }
+    const auto agg = AggregateCrashLoggerObjectRefs(refs);
+    assert(agg.size() == 2u);
+    assert(agg[0].esp_name == "SharedMod.esp");
+    assert(agg[0].object_type == "Character*");
+    assert(agg[0].object_name == "Hero");
+    assert(agg[1].esp_name == "LocationOnly.esp");
+    assert(agg[1].object_type == "BGSLocation*");
+  }
+
   return 0;
 }

@@ -529,7 +529,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   const bool allowFaultModuleTopSuspectRecommendations =
     !ctx.isHookFramework || hasNonHookStackCandidate;
   const ActionableCandidate* topCandidate = !r.actionable_candidates.empty() ? &r.actionable_candidates[0] : nullptr;
-  const ActionableCandidate* secondCandidate = (r.actionable_candidates.size() > 1u) ? &r.actionable_candidates[1] : nullptr;
+  const ActionableCandidate* secondCandidate = FindConflictPeer(r.actionable_candidates);
   const bool hasActionableCandidates = (topCandidate != nullptr);
   const bool weakFaultLocationOnly = ctx.weakFaultLocationSuspect || ctx.weakFaultLocationTopCandidate;
   const bool topCandidateMatchesFaultModule =

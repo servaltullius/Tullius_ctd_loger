@@ -377,7 +377,7 @@ void FindBlockedGameThread(
   // engine_call_path (no plugin lead) last.
   const auto priority = [lockOwnerTid](const BlockedCandidate& c) {
     if (c.rank == kCallPathRank) {
-      return 5;
+      return 6;
     }
     const bool activeRunning = (lockOwnerTid == 0u) && c.thread->wct_actively_running;
     return c.rank + (activeRunning ? 3 : 0);

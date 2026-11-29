@@ -165,8 +165,8 @@ static void TestCrashLoggerPromotionUsesFrameSignals()
   assert(impl.find("bool CanPromoteCrashLoggerFrameModule(std::wstring_view module)") != std::string::npos);
   assert(impl.find("struct CrashLoggerFramePromotion") != std::string::npos);
   assert(impl.find("promotion.directFaultPromotion = directFaultMatches ? kCrashLoggerDirectFaultPromotion : 0u;") != std::string::npos);
-  assert(impl.find("promotion.firstActionablePromotion = firstActionableMatches ? kCrashLoggerFirstActionablePromotion : 0u;") != std::string::npos);
-  assert(impl.find("promotion.probableStreakPromotion = probableStreakMatches ? kCrashLoggerProbableStreakPromotion : 0u;") != std::string::npos);
+  assert(impl.find("scalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth)") != std::string::npos);
+  assert(impl.find("scalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth)") != std::string::npos);
   assert(impl.find("promotion.cppExceptionSupport = cppModuleMatches ? kCrashLoggerCppExceptionSupport : 0u;") != std::string::npos);
 }
 

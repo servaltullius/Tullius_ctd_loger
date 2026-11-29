@@ -195,6 +195,10 @@ std::wstring DescribeDialogNamedFiles(const ModalDialogWaitInfo& modal, bool en)
 // stays a mod.
 bool DumpModuleIsSystemish(const AnalysisResult& r, std::wstring_view filename);
 bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view familyId);
+// Returns the candidate that actually conflicts with candidates[0] (preferring
+// another conflicting candidate, then the strongest candidate matching
+// candidates[0].conflicting_families, falling back to candidates[1]).
+const ActionableCandidate* FindConflictPeer(const std::vector<ActionableCandidate>& candidates);
 // The candidate is that module (file names compared without case).
 bool CandidateMatchesModule(const ActionableCandidate& candidate, std::wstring_view module);
 // Which Crash Logger frame backs the candidate, for the summary sentence and
