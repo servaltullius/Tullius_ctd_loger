@@ -139,6 +139,13 @@ struct FileVersionNumbers
 std::optional<FileVersionNumbers> QueryFileVersion(const std::filesystem::path& filePath);
 // The same as "1.6.1170.0"; empty when there is none.
 std::string QueryFileVersionString(const std::filesystem::path& filePath);
+struct ProcessModuleSnapshot
+{
+  std::vector<std::wstring> filenames;
+  std::vector<std::wstring> paths;
+  std::uint64_t main_module_base = 0;
+};
+ProcessModuleSnapshot CollectProcessModulesSnapshotBestEffort(std::uint32_t pid);
 std::vector<std::wstring> CollectModuleFilenamesBestEffort(std::uint32_t pid);
 std::vector<std::wstring> CollectModulePathsBestEffort(std::uint32_t pid);
 // Base address of the process executable; 0 when it cannot be read.

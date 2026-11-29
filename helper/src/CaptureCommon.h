@@ -146,9 +146,10 @@ inline PluginScanInputs CollectPluginScanInputs(const skydiag::helper::AttachedP
   PluginScanInputs inputs{};
   inputs.gameExeDirResolved = skydiag::helper::TryResolveGameExeDir(proc.process, inputs.gameExeDir);
   if (inputs.gameExeDirResolved) {
-    inputs.moduleNames = skydiag::helper::CollectModuleFilenamesBestEffort(proc.pid);
-    inputs.modulePaths = skydiag::helper::CollectModulePathsBestEffort(proc.pid);
-    inputs.gameImageBase = skydiag::helper::QueryMainModuleBaseBestEffort(proc.pid);
+    auto snap = skydiag::helper::CollectProcessModulesSnapshotBestEffort(proc.pid);
+    inputs.moduleNames = std::move(snap.filenames);
+    inputs.modulePaths = std::move(snap.paths);
+    inputs.gameImageBase = snap.main_module_base;
     inputs.gameProcessStart = skydiag::helper::QueryProcessStartTimeBestEffort(proc.process);
   }
   return inputs;

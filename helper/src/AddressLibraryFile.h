@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace skydiag::helper::internal {
 
@@ -24,7 +25,8 @@ inline constexpr std::uint64_t kAddressLibraryMaxBytes = 16ull * 1024ull * 1024u
 // process, at the first call; later calls return what that one read without
 // touching the process. Empty when the version, the file or the read is
 // missing, or the file is over kAddressLibraryMaxBytes.
-std::string GameAddressLibraryBytes(std::uint32_t pid);
+// Returned view points into the immutable process-lifetime cache (no per-dump copy).
+std::string_view GameAddressLibraryBytes(std::uint32_t pid);
 
 // ADR-0033: the offset (RVA) of TESForm::allForms in the game executable,
 // from that same file (SE or AE ID by its format); nullopt without the file
