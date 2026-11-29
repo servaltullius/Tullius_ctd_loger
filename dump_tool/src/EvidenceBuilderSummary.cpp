@@ -261,9 +261,21 @@ std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang,
           L" 엔진이 왜 끝나지 않았는지는 이 덤프만으로 알 수 없습니다. (신뢰도: " + conf + L")");
   }
   if (HasBlockedGameThread(wait)) {
-    const std::wstring medium = ConfidenceText(lang, i18n::ConfidenceLevel::kMedium);
     const std::wstring who = DescribeBlockedPlugin(wait);
     const std::wstring tid = std::to_wstring(wait.blocked_thread_tid);
+    if (IsBlockedGameThreadActivelyRunning(wait)) {
+      return en
+        ? (L"The game main thread was waiting inside the game engine (" + wait.waiting_module + api +
+            L") for another game thread to finish; at capture time game thread (tid " + tid + L") " +
+            DescribeBlockedState(wait, en) + L" " + who + L" (top: " + wait.blocked_top +
+            L", Running across WCT passes). It may be in-progress work rather than the stall cause, so treat it as a weak lead. (Confidence: " +
+            conf + L")")
+        : (L"게임 메인 스레드는 게임 엔진(" + wait.waiting_module + api + L") 안에서 다른 게임 스레드의 작업이 끝나기를 기다리고 "
+            L"있었고, 그 시점에 게임 스레드(tid " + tid + L")는 " + who + DescribeBlockedState(wait, en) + L"(맨 위: " +
+            wait.blocked_top + L", WCT 2회 관측 모두 실행 중). 실제 프리징 원인이 아니라 진행 중이던 작업일 수도 있으므로 참고 단서로 보세요. (신뢰도: " +
+            conf + L")");
+    }
+    const std::wstring medium = ConfidenceText(lang, i18n::ConfidenceLevel::kMedium);
     return en
       ? (L"The game main thread was waiting inside the game engine (" + wait.waiting_module + api +
           L") for another game thread to finish, and that thread (tid " + tid + L") " + DescribeBlockedState(wait, en) +

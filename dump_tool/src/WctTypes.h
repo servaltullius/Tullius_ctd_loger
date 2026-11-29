@@ -160,6 +160,13 @@ std::vector<std::uint32_t> FindWctThreadsRunningInBothPasses(
   std::string_view wctJsonUtf8,
   const std::vector<std::uint32_t>& targetTids);
 
+// Subset of FindWctThreadsRunningInBothPasses whose contextSwitches strictly
+// increased between the first and last usable pass (actively making progress,
+// not blocked waiting on a sync object).
+std::vector<std::uint32_t> FindWctActivelyRunningThreads(
+  std::string_view wctJsonUtf8,
+  const std::vector<std::uint32_t>& targetTids);
+
 std::optional<WctCaptureDecision> TryParseWctCaptureDecision(std::string_view wctJsonUtf8);
 std::optional<WctFreezeSummary> TryParseWctFreezeSummary(std::string_view wctJsonUtf8);
 

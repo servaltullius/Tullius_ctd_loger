@@ -565,6 +565,66 @@ std::vector<std::uint32_t> FindWctThreadsRunningInBothPasses(
   return running;
 }
 
+std::vector<std::uint32_t> FindWctActivelyRunningThreads(
+  std::string_view wctJsonUtf8,
+  const std::vector<std::uint32_t>& targetTids)
+{
+  std::vector<std::uint32_t> active;
+  if (wctJsonUtf8.empty() || targetTids.empty()) {
+    return active;
+  }
+  try {
+    const auto json = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
+    const auto passesIt = json.find("passes");
+    if (passesIt == json.end() || !passesIt->is_array() || passesIt->size() < 2u) {
+      return active;
+    }
+    const auto readRunningSwitches = [](const nlohmann::json& pass, std::uint32_t tid) -> std::optional<std::uint64_t> {
+      if (!pass.is_object() || !JsonValueOr(pass, "capture_usable", false)) {
+        return std::nullopt;
+      }
+      const auto threadsIt = pass.find("threads");
+      if (threadsIt == pass.end()) {
+        return std::nullopt;
+      }
+      const auto* entry = FindThreadEntry(*threadsIt, tid);
+      if (!entry) {
+        return std::nullopt;
+      }
+      const auto nodesIt = entry->find("nodes");
+      if (nodesIt == entry->end() || !nodesIt->is_array() || nodesIt->empty()) {
+        return std::nullopt;
+      }
+      const auto& node = nodesIt->front();
+      if (NodeThreadId(node) != tid || JsonValueOr(node, "objectStatus", 0u) != kWctObjectStatusRunning) {
+        return std::nullopt;
+      }
+      const auto thIt = node.find("thread");
+      if (thIt == node.end() || !thIt->is_object()) {
+        return std::nullopt;
+      }
+      const auto swIt = thIt->find("contextSwitches");
+      if (swIt == thIt->end() || !swIt->is_number_unsigned()) {
+        return std::nullopt;
+      }
+      return swIt->get<std::uint64_t>();
+    };
+    for (const auto tid : targetTids) {
+      if (tid == 0u || std::find(active.begin(), active.end(), tid) != active.end()) {
+        continue;
+      }
+      const auto first = readRunningSwitches(passesIt->front(), tid);
+      const auto last = readRunningSwitches(passesIt->back(), tid);
+      if (first && last && *last > *first) {
+        active.push_back(tid);
+      }
+    }
+  } catch (...) {
+    active.clear();
+  }
+  return active;
+}
+
 std::optional<WctCaptureDecision> TryParseWctCaptureDecision(std::string_view wctJsonUtf8)
 {
   const auto freeze = TryParseWctFreezeSummary(wctJsonUtf8);

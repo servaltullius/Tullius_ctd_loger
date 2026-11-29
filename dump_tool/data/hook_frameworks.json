@@ -24,6 +24,14 @@
     { "dll": "po3_keyworditemdistributor.dll", "reason_ko": "다른 모드의 INI로 아이템에 키워드 배포 (KID)", "reason_en": "Distributes keywords to items from other mods' INIs (KID)" },
     { "dll": "skypatcher.dll", "reason_ko": "다른 모드의 INI로 레코드 필드 패치", "reason_en": "Patches record fields from other mods' INIs" },
     { "dll": "po3_baseobjectswapper.dll", "reason_ko": "다른 모드의 INI로 배치 오브젝트 교체", "reason_en": "Swaps placed objects from other mods' INIs" },
-    { "dll": "po3_papyrusextender.dll", "reason_ko": "다른 모드 스크립트가 쓰는 Papyrus 함수 제공", "reason_en": "Papyrus functions other mods' scripts call" }
+    { "dll": "po3_papyrusextender.dll", "reason_ko": "다른 모드 스크립트가 쓰는 Papyrus 함수 제공", "reason_en": "Papyrus functions other mods' scripts call" },
+    { "dll": "skyrimupscaler.dll", "reason_ko": "업스케일러 렌더링 패스 훅", "reason_en": "Upscaler render-pass hooks" },
+    { "dll": "communityshaders.dll", "reason_ko": "Community Shaders 렌더링 파이프라인 훅", "reason_en": "Community Shaders rendering pipeline hooks" },
+    { "dll": "openanimationreplacer.dll", "reason_ko": "다른 모드의 애니메이션 조건을 평가하는 프레임워크 (OAR)", "reason_en": "Evaluates animation replacement conditions from other mods (OAR)" },
+    { "dll": "hitchhunter.dll", "reason_ko": "메인 루프·히치 완화 훅", "reason_en": "Main-loop and hitch-mitigation hooks" },
+    { "dll": "lexiconskse.dll", "reason_ko": "전역 조건 평가(TESConditionItem) 훅 프레임워크", "reason_en": "Global condition-evaluation hooks" },
+    { "dll": "scrambledbugs.dll", "reason_ko": "엔진 버그 수정 범용 훅", "reason_en": "Broad engine bug-fix hooks" },
+    { "dll": "bugfixessse.dll", "reason_ko": "엔진 버그 수정 범용 훅", "reason_en": "Broad engine bug-fix hooks" },
+    { "dll": "jcontainers64.dll", "reason_ko": "다른 모드 스크립트가 쓰는 데이터/JSON 저장 프레임워크", "reason_en": "Data/JSON storage framework called by other mods' scripts" }
   ]
 }

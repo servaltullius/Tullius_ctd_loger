@@ -50,6 +50,16 @@ static void TestKnownDllsPresent()
   assert(content.find("skypatcher.dll") != std::string::npos);
   assert(content.find("po3_baseobjectswapper.dll") != std::string::npos);
   assert(content.find("po3_papyrusextender.dll") != std::string::npos);
+
+  // Universal pass-through render/loop/condition/animation hook frameworks.
+  assert(content.find("skyrimupscaler.dll") != std::string::npos);
+  assert(content.find("communityshaders.dll") != std::string::npos);
+  assert(content.find("openanimationreplacer.dll") != std::string::npos);
+  assert(content.find("hitchhunter.dll") != std::string::npos);
+  assert(content.find("lexiconskse.dll") != std::string::npos);
+  assert(content.find("scrambledbugs.dll") != std::string::npos);
+  assert(content.find("bugfixessse.dll") != std::string::npos);
+  assert(content.find("jcontainers64.dll") != std::string::npos);
 }
 
 static void TestNoInternalWrapperForMinidumpFunctions()
