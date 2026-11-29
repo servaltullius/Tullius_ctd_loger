@@ -540,6 +540,28 @@ static void Test_LockOwner_InAnotherProcessIsNoOwner()
   assert(inGame.has_value() && inGame->owner_tid == 200u && inGame->confirmed);
 }
 
+static void Test_ActivelyRunningThreadsAcrossPasses()
+{
+  const std::string json = R"({
+    "passes": [
+      {"capture_usable":true,"threads":[
+        {"tid":10,"nodes":[{"objectStatus":2,"thread":{"threadId":10,"contextSwitches":100}}]},
+        {"tid":20,"nodes":[{"objectStatus":2,"thread":{"threadId":20,"contextSwitches":200}}]},
+        {"tid":30,"nodes":[{"objectStatus":3,"thread":{"threadId":30,"contextSwitches":300}}]}
+      ]},
+      {"capture_usable":true,"threads":[
+        {"tid":10,"nodes":[{"objectStatus":2,"thread":{"threadId":10,"contextSwitches":145}}]},
+        {"tid":20,"nodes":[{"objectStatus":2,"thread":{"threadId":20,"contextSwitches":200}}]},
+        {"tid":30,"nodes":[{"objectStatus":3,"thread":{"threadId":30,"contextSwitches":305}}]}
+      ]}
+    ]
+  })";
+  const auto active = skydiag::dump_tool::internal::FindWctActivelyRunningThreads(json, { 10u, 20u, 30u, 40u });
+  // Only tid 10 was Running in both passes with strictly increasing contextSwitches.
+  assert(active.size() == 1u);
+  assert(active[0] == 10u);
+}
+
 int main()
 {
   Test_EmptyInput_ReturnsEmpty();
@@ -551,6 +573,7 @@ int main()
   Test_ZeroTid_Skipped();
   Test_StableContextSwitchesAcrossPasses();
   Test_RunningInBothPasses();
+  Test_ActivelyRunningThreadsAcrossPasses();
 
   Test_Capture_EmptyInput();
   Test_Capture_NoCaptureKey();

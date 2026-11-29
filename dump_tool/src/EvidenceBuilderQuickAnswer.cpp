@@ -475,7 +475,10 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
       return GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, en);
     }
     if (HasBlockedGameThread(wait)) {
-      lead = ModLead(r, wait.blocked_module, wait.blocked_mod_name, i18n::ConfidenceLevel::kMedium);
+      const auto level = IsBlockedGameThreadActivelyRunning(wait)
+        ? i18n::ConfidenceLevel::kLow
+        : i18n::ConfidenceLevel::kMedium;
+      lead = ModLead(r, wait.blocked_module, wait.blocked_mod_name, level);
       lead.case_id = "blocked_thread";
       lead.doubt = Doubt::kFreezeRunning;
       return lead;

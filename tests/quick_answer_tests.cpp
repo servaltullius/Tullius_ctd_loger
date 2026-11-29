@@ -2704,6 +2704,182 @@ void TestDllCandidateSummaryUsesModuleFilenameNotEsp()
   }
 }
 
+void TestActivelyRunningBlockedGameThreadIsLow()
+{
+  // A game worker thread that WCT observed actively Running across both passes
+  // (not blocked on a sync object) must be surfaced at Low confidence, never Medium.
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Hang_20261127_191407_925.dmp";
+    r.is_hang_like = true;
+    r.freeze_analysis.has_analysis = true;
+    r.freeze_analysis.state_id = "freeze_candidate";
+    r.suspects_from_stackwalk = true;
+    r.suspects_from_main_thread = true;
+    r.main_thread_wait.kind = "engine_wait";
+    r.main_thread_wait.wait_class = "sync";
+    r.main_thread_wait.wait_api = L"KERNELBASE.dll!WaitForSingleObjectEx";
+    r.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+    r.main_thread_wait.blocked_thread_tid = 54240u;
+    r.main_thread_wait.blocked_module = L"DtryKeyUtil.dll";
+    r.main_thread_wait.blocked_mod_name = L"PaulMix's dTry Key Utils extend";
+    r.main_thread_wait.blocked_state = "running_in_plugin";
+    r.main_thread_wait.blocked_top = L"ucrtbase.dll!fwrite";
+    r.main_thread_wait.blocked_thread_count = 1u;
+    r.main_thread_wait.blocked_thread_wct_running = true;
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.quick_answer.case_id == "blocked_thread", "actively running worker still reports blocked_thread case");
+    Require(r.quick_answer.likelihood == "low", "actively running worker must be Low, not Medium");
+    Require(!r.actionable_candidates.empty() &&
+              r.actionable_candidates[0].confidence_level == i18n::ConfidenceLevel::kLow,
+            "actively running worker candidate must be Low");
+    if (lang == i18n::Language::kEnglish) {
+      Require(Contains(r.summary_sentence, L"Running across WCT passes") &&
+                Contains(r.summary_sentence, L"Confidence: Low"),
+              "English summary must note WCT Running and Low confidence");
+    } else {
+      Require(Contains(r.summary_sentence, L"WCT 2회 관측 모두 실행 중") &&
+                Contains(r.summary_sentence, L"신뢰도: 낮음"),
+              "Korean summary must note WCT Running and Low confidence");
+    }
+
+    bool sawLowBlockedEvidence = false;
+    for (const auto& ev : r.evidence) {
+      const bool isBlockedTitle =
+        Contains(ev.title, L"waited for was inside plugin code") ||
+        Contains(ev.title, L"기다린 게임 스레드가 플러그인 코드 안에");
+      if (isBlockedTitle) {
+        Require(ev.confidence_level == i18n::ConfidenceLevel::kLow,
+                "actively running blocked-thread evidence must be Low");
+        Require(Contains(ev.details, L"Running across passes") ||
+                  Contains(ev.details, L"WCT: 2회 관측 모두 실행 중"),
+                "actively running blocked-thread evidence must note WCT Running");
+        sawLowBlockedEvidence = true;
+      }
+    }
+    Require(sawLowBlockedEvidence, "actively running blocked-thread evidence item must exist");
+
+    bool sawCautiousRec = false;
+    for (const auto& rec : r.recommendations) {
+      if (Contains(rec, L"[Main thread]") || Contains(rec, L"[메인 스레드]")) {
+        Require(!Contains(rec, L"Disable or update") && !Contains(rec, L"끄거나 업데이트"),
+                "actively running recommendation must not unconditionally tell user to disable/update");
+        if (Contains(rec, L"confirm whether it repeats") || Contains(rec, L"같은 패턴이 반복되는지 확인")) {
+          sawCautiousRec = true;
+        }
+      }
+    }
+    Require(sawCautiousRec, "actively running recommendation must advise confirming repetition first");
+  }
+}
+
+void TestDeepFirstActionableProbableDecaysWeight()
+{
+  // Depth decay for first_actionable_probable:
+  //   depth <= 2 -> weight 6 (strongFrameOnly -> "related", triggers conflict)
+  //   depth 3..5 -> weight 4 ("reference_clue")
+  //   depth >= 6 -> weight 2 ("reference_clue", does not trigger conflict)
+  auto makeBase = [](std::size_t depth, bool withCompetingStack) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261129_130000_000.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"SkyrimSE.exe";
+    r.fault_module_plus_offset = L"SkyrimSE.exe+0x1234";
+    r.suspects_from_stackwalk = withCompetingStack;
+    if (withCompetingStack) {
+      SuspectItem s{};
+      s.module_filename = L"RealSuspect.dll";
+      s.confidence_level = i18n::ConfidenceLevel::kMedium;
+      s.confidence = L"Medium";
+      s.score = 16u;
+      r.suspects.push_back(std::move(s));
+    }
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.crash_logger_first_actionable_probable_module = L"Bystander.dll";
+    r.crash_logger_first_actionable_probable_depth = depth;
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    return r;
+  };
+
+  const auto shallow = makeBase(0u, false);
+  Require(!shallow.actionable_candidates.empty(), "shallow frame produces a candidate");
+  Require(shallow.actionable_candidates[0].score == 6u, "depth 0 first actionable frame has weight 6");
+  Require(shallow.actionable_candidates[0].status_id == "related",
+          "depth 0 first actionable frame reaches strongFrameOnly related status");
+
+  const auto mid = makeBase(3u, false);
+  Require(!mid.actionable_candidates.empty(), "mid-depth frame produces a candidate");
+  Require(mid.actionable_candidates[0].score == 4u, "depth 3 first actionable frame decays to weight 4");
+  Require(mid.actionable_candidates[0].status_id == "reference_clue",
+          "depth 3 first actionable frame stays reference_clue");
+
+  const auto deep = makeBase(6u, false);
+  Require(!deep.actionable_candidates.empty(), "deep frame still produces a candidate");
+  Require(deep.actionable_candidates[0].score == 2u, "depth 6 first actionable frame decays to weight 2");
+  Require(deep.actionable_candidates[0].status_id == "reference_clue",
+          "depth 6 first actionable frame stays reference_clue");
+
+  const auto deepWithStack = makeBase(6u, true);
+  Require(deepWithStack.actionable_candidates.size() >= 2u, "both candidates present");
+  Require(deepWithStack.actionable_candidates[0].module_filename == L"RealSuspect.dll",
+          "strong stack suspect outranks depth-6 bystander");
+  Require(deepWithStack.actionable_candidates[0].status_id != "conflicting",
+          "depth-6 bystander must not trigger conflict against strong stack suspect");
+}
+
+void TestDeepProbableStreakDoesNotBeatDirectFault()
+{
+  // Depth-0 direct fault (DMMF.dll) must outrank a deep caller streak (depth 7)
+  // even when the caller also has a matching .esp object reference.
+  AnalysisResult r{};
+  r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261125_173032_337.dmp";
+  r.exc_code = 0xC0000005u;
+  r.fault_module_filename = L"DynamicMagicModificationFramework.dll";
+  r.fault_module_plus_offset = L"DynamicMagicModificationFramework.dll+0x53e2c";
+  r.suspects_from_stackwalk = true;
+
+  SuspectItem direct{};
+  direct.module_filename = L"DynamicMagicModificationFramework.dll";
+  direct.inferred_mod_name = L"DMMF";
+  direct.confidence_level = i18n::ConfidenceLevel::kMedium;
+  direct.confidence = L"Medium";
+  direct.score = 16u;
+  r.suspects.push_back(std::move(direct));
+
+  SuspectItem caller{};
+  caller.module_filename = L"SkyrimPoE.dll";
+  caller.inferred_mod_name = L"SkyrimPoE";
+  caller.confidence_level = i18n::ConfidenceLevel::kLow;
+  caller.confidence = L"Low";
+  caller.score = 9u;
+  r.suspects.push_back(std::move(caller));
+
+  r.crash_logger_direct_fault_eligible = true;
+  r.crash_logger_direct_fault_module = L"DynamicMagicModificationFramework.dll";
+  r.crash_logger_first_actionable_probable_eligible = true;
+  r.crash_logger_first_actionable_probable_module = L"DynamicMagicModificationFramework.dll";
+  r.crash_logger_first_actionable_probable_depth = 0u;
+  r.crash_logger_probable_streak_eligible = true;
+  r.crash_logger_probable_streak_module = L"SkyrimPoE.dll";
+  r.crash_logger_probable_streak_length = 5u;
+  r.crash_logger_probable_streak_start_depth = 7u;
+
+  AnalysisResult::CrashLoggerModReference ref{};
+  ref.esp_name = L"SkyrimPoE.esp";
+  ref.best_object_type = L"SpellItem*";
+  ref.best_location = L"RCX";
+  ref.relevance_score = 13u;
+  r.crash_logger_object_refs.push_back(std::move(ref));
+
+  BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+  Require(r.actionable_candidates.size() >= 2u, "both candidates should be present");
+  Require(r.actionable_candidates[0].module_filename == L"DynamicMagicModificationFramework.dll",
+          "depth-0 direct fault must stay #1 above depth-7 probable streak");
+  Require(r.quick_answer.suspect_file == L"DynamicMagicModificationFramework.dll",
+          "Quick Answer must lead with the depth-0 direct fault DLL");
+}
+
 }  // namespace
 
 int main()
@@ -2746,6 +2922,9 @@ int main()
     TestSystemDllCrashWithConflictingCandidates();
     TestHookFrameworkCrashWithConflictingCandidates();
     TestDllCandidateSummaryUsesModuleFilenameNotEsp();
+    TestActivelyRunningBlockedGameThreadIsLow();
+    TestDeepFirstActionableProbableDecaysWeight();
+    TestDeepProbableStreakDoesNotBeatDirectFault();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());
     return 1;

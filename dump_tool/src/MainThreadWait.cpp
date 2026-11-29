@@ -359,7 +359,8 @@ void FindBlockedGameThread(
                        Contains(kSleepApis, above.symbol) || Contains(kSyncApis, above.symbol) ||
                        IsSystemCallStub(above);
       }
-      int rank = i == 0 ? 2 : (engineAbove ? 1 : (mayWaitAbove ? 0 : 2));
+      const bool activeRunning = (lockOwnerTid == 0u) && thread.wct_actively_running;
+      int rank = i == 0 ? 2 : (engineAbove ? 1 : (!activeRunning && mayWaitAbove ? 0 : 2));
       if (rank == 1 && i >= kCallPathPluginDepth) {
         rank = kCallPathRank;
       }
@@ -371,8 +372,20 @@ void FindBlockedGameThread(
   if (candidates.empty()) {
     return;
   }
-  std::stable_sort(candidates.begin(), candidates.end(), [](const BlockedCandidate& a, const BlockedCandidate& b) {
-    return a.rank != b.rank ? a.rank < b.rank : a.pluginIndex < b.pluginIndex;
+  // Prefer stuck/non-actively-running threads (Medium leads) ahead of threads
+  // WCT observed actively Running across both passes (Low leads), while keeping
+  // engine_call_path (no plugin lead) last.
+  const auto priority = [lockOwnerTid](const BlockedCandidate& c) {
+    if (c.rank == kCallPathRank) {
+      return 5;
+    }
+    const bool activeRunning = (lockOwnerTid == 0u) && c.thread->wct_actively_running;
+    return c.rank + (activeRunning ? 3 : 0);
+  };
+  std::stable_sort(candidates.begin(), candidates.end(), [&](const BlockedCandidate& a, const BlockedCandidate& b) {
+    const int pa = priority(a);
+    const int pb = priority(b);
+    return pa != pb ? pa < pb : a.pluginIndex < b.pluginIndex;
   });
   const auto& best = candidates.front();
   const auto& plugin = best.thread->frames[best.pluginIndex];
@@ -384,12 +397,14 @@ void FindBlockedGameThread(
     : best.rank == 1                  ? "engine_call_from_plugin"
     : best.rank == 2                  ? "running_in_plugin"
                                       : "engine_call_path";
-  // The call the plugin made (KERNELBASE.dll!SleepEx) reads better than the
-  // syscall stub on top.
-  const auto& topFrame = (best.rank == 0 && best.pluginIndex > 0) ? best.thread->frames[best.pluginIndex - 1]
-                                                                   : best.thread->frames.front();
+  // The call the plugin made (KERNELBASE.dll!SleepEx, ucrtbase.dll!fwrite)
+  // reads better than the syscall stub on top.
+  const auto& topFrame = ((best.rank == 0 || best.rank == 2) && best.pluginIndex > 0)
+    ? best.thread->frames[best.pluginIndex - 1]
+    : best.thread->frames.front();
   wait.blocked_top = FrameName(topFrame);
   wait.blocked_thread_count = static_cast<std::uint32_t>(candidates.size());
+  wait.blocked_thread_wct_running = (lockOwnerTid == 0u) && best.thread->wct_actively_running;
   wait.blocked_path_modules.clear();
   if (best.rank == kCallPathRank) {
     wait.blocked_path_modules = CallPathModules(best.thread->frames);
@@ -399,6 +414,11 @@ void FindBlockedGameThread(
 bool HasBlockedGameThread(const MainThreadWaitInfo& wait)
 {
   return wait.blocked_thread_tid != 0u && !wait.blocked_module.empty() && wait.blocked_state != "engine_call_path";
+}
+
+bool IsBlockedGameThreadActivelyRunning(const MainThreadWaitInfo& wait)
+{
+  return HasBlockedGameThread(wait) && wait.blocked_thread_wct_running && wait.blocked_state != "waiting_in_plugin";
 }
 
 bool HasCallPathGameThread(const MainThreadWaitInfo& wait)
@@ -450,6 +470,7 @@ void ApplyEngineLockDeadlockVerdict(MainThreadWaitInfo& wait)
   wait.blocked_state.clear();
   wait.blocked_top.clear();
   wait.blocked_thread_count = 0;
+  wait.blocked_thread_wct_running = false;
   wait.blocked_path_modules.clear();
 }
 
@@ -604,6 +625,7 @@ void ApplyCrashLoggerThreadDumpDeadlockVerdict(AnalysisResult& out)
   wait.blocked_state.clear();
   wait.blocked_top.clear();
   wait.blocked_thread_count = 0;
+  wait.blocked_thread_wct_running = false;
   wait.blocked_path_modules.clear();
 }
 
