@@ -2994,12 +2994,58 @@ void TestLocationRefsDoNotExhaustMaxObjectRefSlots()
           "non-location ref at index 3 must still enter actionable_candidates");
 }
 
+void TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef()
+{
+  // Mirrors a real BSParabolicCullingProcess overflow crash: 14+ game frames above
+  // an outer main-loop hook (CrashLogger depth 20, dump stackwalk depth 32, Low)
+  // while RSI directly holds a BSTriShape* owned by a VFX plugin.
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261130_060119_366.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"SkyrimSE.exe";
+    r.fault_module_plus_offset = L"SkyrimSE.exe+0xe28936";
+    r.suspects_from_stackwalk = true;
+
+    SuspectItem outerHook{};
+    outerHook.module_filename = L"OuterMainHook.dll";
+    outerHook.inferred_mod_name = L"OuterMainHook";
+    outerHook.confidence_level = i18n::ConfidenceLevel::kLow;
+    outerHook.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
+    outerHook.score = 1u;
+    outerHook.first_depth = 32u;
+    r.suspects.push_back(std::move(outerHook));
+
+    // Even if a caller populates depth > 10 with eligible=true, frame signals must ignore it.
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.crash_logger_first_actionable_probable_module = L"OuterMainHook.dll";
+    r.crash_logger_first_actionable_probable_depth = 20u;
+
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"VfxBurst.esp";
+    ref.best_object_type = L"BSTriShape*";
+    ref.best_location = L"RSI";
+    ref.relevance_score = 11u;
+    r.crash_logger_object_refs.push_back(std::move(ref));
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.actionable_candidates.size() >= 2u, "both object ref and deep stack clue present");
+    Require(r.actionable_candidates[0].plugin_name == L"VfxBurst.esp",
+            "direct-register BSTriShape* object ref must outrank depth-32 outer-loop hook");
+    Require(r.quick_answer.suspect_file == L"VfxBurst.esp",
+            "Quick Answer must point to VfxBurst.esp, not the depth-32 outer-loop hook");
+    Require(r.quick_answer.likelihood == "low",
+            "isolated object ref stays Low confidence");
+  }
+}
+
 }  // namespace
 
 int main()
 {
   try {
     TestCrashWithHighCandidate();
+    TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
     TestCrashWithMediumCandidateElsewhere();
     TestCrashWithLowFaultModuleOnly();
     TestConflictingCandidatesNameBoth();

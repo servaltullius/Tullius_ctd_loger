@@ -112,7 +112,8 @@ void AddCrashLoggerFrameSignals(const AnalysisResult& r, bool en, std::vector<Ca
   }
 
   if (r.crash_logger_first_actionable_probable_eligible &&
-      !r.crash_logger_first_actionable_probable_module.empty()) {
+      !r.crash_logger_first_actionable_probable_module.empty() &&
+      r.crash_logger_first_actionable_probable_depth <= policy::kMaxActionableFrameDepth) {
     const std::uint32_t firstWeight =
       (r.crash_logger_first_actionable_probable_depth <= 2u) ? 6u
       : (r.crash_logger_first_actionable_probable_depth <= 5u) ? 4u
@@ -129,7 +130,8 @@ void AddCrashLoggerFrameSignals(const AnalysisResult& r, bool en, std::vector<Ca
 
   if (r.crash_logger_probable_streak_eligible &&
       r.crash_logger_probable_streak_length >= 2u &&
-      !r.crash_logger_probable_streak_module.empty()) {
+      !r.crash_logger_probable_streak_module.empty() &&
+      r.crash_logger_probable_streak_start_depth <= policy::kMaxActionableFrameDepth) {
     const std::uint32_t streakWeight =
       (r.crash_logger_probable_streak_start_depth <= 2u)
         ? ((r.crash_logger_probable_streak_length >= 3u) ? 6u : 5u)
@@ -255,11 +257,18 @@ void AddStackSignals(const AnalysisResult& r, bool en, std::vector<CandidateSign
     const bool suspectAtLeastMedium =
       suspect.confidence_level == i18n::ConfidenceLevel::kHigh ||
       suspect.confidence_level == i18n::ConfidenceLevel::kMedium;
-    signal.weight = policy::ActionableStackSignalWeight(
-      r.suspects_from_stackwalk,
-      r.symbol_runtime_degraded,
-      suspectAtLeastMedium,
-      added == 0u);
+    const bool deepOuterLoopCallerOnly =
+      r.suspects_from_stackwalk &&
+      !suspectAtLeastMedium &&
+      suspect.first_depth.has_value() &&
+      *suspect.first_depth > policy::kMaxActionableFrameDepth;
+    signal.weight = deepOuterLoopCallerOnly
+      ? 1u
+      : policy::ActionableStackSignalWeight(
+          r.suspects_from_stackwalk,
+          r.symbol_runtime_degraded,
+          suspectAtLeastMedium,
+          added == 0u);
     if (!signal.candidate_key.empty()) {
       out->push_back(std::move(signal));
       ++added;

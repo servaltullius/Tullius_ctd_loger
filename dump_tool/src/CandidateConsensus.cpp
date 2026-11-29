@@ -221,12 +221,16 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   const bool crossValidated =
     !conflict &&
     HasQualifiedCrossValidation(*row);
-  const bool frameAndStack = hasCrashLoggerFrame && hasStack;
+  const std::uint32_t frameWeight = FamilyWeight(*row, kFamilyCrashLoggerFrame);
+  const std::uint32_t stackWeight = FamilyWeight(*row, kFamilyStack);
+  const bool strongFrameAndStack =
+    hasCrashLoggerFrame && hasStack &&
+    (frameWeight >= 4u || stackWeight >= kQualifiedStackWeightThreshold);
   const bool frameAndObjectRef = hasCrashLoggerFrame && hasCrashLoggerObjectRef;
   const bool frameOnly = hasCrashLoggerFrame && !hasStack && !hasCrashLoggerObjectRef;
-  const bool strongFrameOnly = frameOnly && FamilyWeight(*row, kFamilyCrashLoggerFrame) >= 6u;
+  const bool strongFrameOnly = frameOnly && frameWeight >= 6u;
   const bool stackOnly = hasStack && !hasCrashLoggerFrame && !hasCrashLoggerObjectRef;
-  const bool strongStackOnly = stackOnly && FamilyWeight(*row, kFamilyStack) >= internal::policy::kStackWeightForMedium;
+  const bool strongStackOnly = stackOnly && stackWeight >= internal::policy::kStackWeightForMedium;
   const bool objectRefWithHistory =
     hasCrashLoggerObjectRef &&
     HasFamily(candidate, kFamilyHistory) &&
@@ -256,7 +260,7 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.confidence_level = FamilyWeight(*row, kFamilyFreedHookOwner) >= 6u ? i18n::ConfidenceLevel::kMedium
                                                                                : i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
-  } else if (frameAndStack) {
+  } else if (strongFrameAndStack) {
     candidate.status_id = "related";
     candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
     candidate.cross_validated = false;
@@ -295,11 +299,17 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.status_id = "reference_clue";
     candidate.confidence_level = i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
-  } else if (hasStack) {
+  } else if (hasStack && stackWeight >= 2u) {
     // Resource ownership alone is timeline context (IsBoostOnlyFamily): with
     // only history next to it, it would keep naming the same texture pack in
     // every later crash of the bucket after one entry in history.
     candidate.status_id = "related";
+    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
+    candidate.cross_validated = false;
+  } else if (hasStack || hasCrashLoggerFrame) {
+    // A deep outer-loop caller (weight 1, first_depth > 10) stays a Low
+    // reference clue so it does not outrank direct-register object refs.
+    candidate.status_id = "reference_clue";
     candidate.confidence_level = i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
   } else {

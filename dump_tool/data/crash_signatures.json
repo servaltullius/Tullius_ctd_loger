@@ -247,6 +247,30 @@
       }
     },
     {
+      "id": "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170",
+      "match": {
+        "exc_code": "0xC0000005",
+        "game_version": "1.6.1170.0",
+        "fault_module": "SkyrimSE.exe",
+        "fault_offset": "0xE28936",
+        "access_violation_address": "0x0"
+      },
+      "diagnosis": {
+        "scope": "mechanism",
+        "cause_ko": "1.6.1170의 BSParabolicCullingProcess 알파 그룹(반투명 도형) 고정 풀(4,096개 한도)이 가득 찼을 때 널 검사 없이 쓰면서 난 크래시입니다. 화면에 반투명 이펙트·파티클·BSOrderedNode 하위 도형(BSTriShape)이 한꺼번에 너무 많이 쌓이면 발생합니다.",
+        "cause_en": "On 1.6.1170, BSParabolicCullingProcess's fixed alpha-group pool (4,096-entry limit) overflowed and the engine wrote to the returned NULL slot without a null check. This happens when too many translucent effects, particles, or BSOrderedNode child shapes (BSTriShape) accumulate in view at once.",
+        "confidence": "high",
+        "recommendations_ko": [
+          "[알려진 크래시 지점] Crash Logger의 RSI/BSTriShape 오브젝트와 '최근 로드된 리소스(.nif)' 목록에서 크래시 직전에 겹쳐 재생된 이펙트·폭발·파티클 메시를 먼저 확인하세요.",
+          "[메시 검사] BSOrderedNode 아래에 수백 개의 BSTriShape를 둔 고밀도 이펙트 .nif(전투/스킬/마법 VFX 모드)가 동시에 여러 개 뜨면 4,096 한도를 넘길 수 있습니다. 해당 모드의 VFX 밀도를 줄이거나 비활성화해 재현 여부를 비교하세요."
+        ],
+        "recommendations_en": [
+          "[Known crash site] Check the RSI/BSTriShape object in Crash Logger and the recent resources (.nif) list for overlapping effect, explosion, or particle meshes loaded just before the crash.",
+          "[Mesh check] High-density effect .nif files (combat/skill/spell VFX mods) that place hundreds of BSTriShape children under a BSOrderedNode can exceed the 4,096 pool limit when several spawn together. Reduce VFX density or disable the suspect VFX mod to test."
+        ]
+      }
+    },
+    {
       "id": "NITRISHAPE_MISSING_GEOMETRY_1_7_104",
       "match": {
         "exc_code": "0xC0000005",
