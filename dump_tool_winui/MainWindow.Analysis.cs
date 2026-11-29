@@ -22,6 +22,22 @@ public sealed partial class MainWindow
         _analysisCts?.Cancel();
     }
 
+    private sealed record ResolvedCompanionPaths(
+        string? CrashLoggerLogPath,
+        string? SecondFaultDumpPath,
+        string? HelperLogPath);
+
+    private static ResolvedCompanionPaths ResolveCompanionPaths(
+        AnalysisSummary summary,
+        string dumpPath,
+        string outDir)
+    {
+        return new ResolvedCompanionPaths(
+            MainWindowViewModel.ResolveCrashLoggerLogPath(summary.CrashLoggerLogPath, dumpPath, outDir),
+            MainWindowViewModel.ResolveSecondFaultDumpPath(summary.SecondFaultDumpFilename, dumpPath),
+            MainWindowViewModel.ResolveHelperLogPath(dumpPath, outDir));
+    }
+
     private async Task<(bool Loaded, DumpIdentityContract? ComputedIdentity)> TryLoadExistingAnalysisAsync(
         string dumpPath,
         string outDir,
@@ -37,18 +53,22 @@ public sealed partial class MainWindow
         var identitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(outDir, selectedIdentity);
         var compatibilitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
 
-        if (waitForSummaryAppearance)
+        var summaryExists = await Task.Run(
+            () => File.Exists(identitySummaryPath) || File.Exists(compatibilitySummaryPath),
+            cancellationToken);
+        if (waitForSummaryAppearance && !summaryExists)
         {
-            for (var i = 0;
-                 i < 15 && !File.Exists(identitySummaryPath) && !File.Exists(compatibilitySummaryPath);
-                 i++)
+            for (var i = 0; i < 15 && !summaryExists; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await Task.Delay(100, cancellationToken);
+                summaryExists = await Task.Run(
+                    () => File.Exists(identitySummaryPath) || File.Exists(compatibilitySummaryPath),
+                    cancellationToken);
             }
         }
 
-        if (_isClosed || (!File.Exists(identitySummaryPath) && !File.Exists(compatibilitySummaryPath)))
+        if (_isClosed || !summaryExists)
         {
             return (false, selectedIdentity);
         }
@@ -62,36 +82,49 @@ public sealed partial class MainWindow
                 {
                     return (false, selectedIdentity);
                 }
-                var summaryPath = File.Exists(identitySummaryPath)
-                    ? identitySummaryPath
-                    : compatibilitySummaryPath;
-                var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
-                if (summary.DumpIdentity != selectedIdentity)
+                var loaded = await Task.Run(() =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var summaryPath = File.Exists(identitySummaryPath)
+                        ? identitySummaryPath
+                        : compatibilitySummaryPath;
+                    var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
+                    if (summary.DumpIdentity != selectedIdentity)
+                    {
+                        return (Matched: false, SummaryPath: summaryPath, Summary: (AnalysisSummary?)null, Companions: (ResolvedCompanionPaths?)null);
+                    }
+                    // A summary written by an older analyzer (or before v0.2.69,
+                    // with no quick answer) lacks fields added since: analyze the
+                    // dump again instead of showing it.
+                    if (summary.NeedsReanalysisFor(typeof(MainWindow).Assembly.GetName().Version))
+                    {
+                        return (Matched: false, SummaryPath: summaryPath, Summary: (AnalysisSummary?)null, Companions: (ResolvedCompanionPaths?)null);
+                    }
+                    // Judged on another save-load history (an earlier failed load
+                    // of the save was analyzed afterwards): analyze it again.
+                    if (summary.SaveLoadHistoryFingerprint.Length != 0 &&
+                        SaveLoadHistoryFingerprint.Compute(
+                            Path.Combine(outDir, "crash_history.json"),
+                            summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint)
+                    {
+                        return (Matched: false, SummaryPath: summaryPath, Summary: (AnalysisSummary?)null, Companions: (ResolvedCompanionPaths?)null);
+                    }
+                    var companions = ResolveCompanionPaths(summary, dumpPath, outDir);
+                    return (Matched: true, SummaryPath: summaryPath, Summary: (AnalysisSummary?)summary, Companions: (ResolvedCompanionPaths?)companions);
+                }, cancellationToken);
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_isClosed || !loaded.Matched || loaded.Summary is null)
                 {
                     return (false, selectedIdentity);
                 }
-                // A summary written by an older analyzer (or before v0.2.69,
-                // with no quick answer) lacks fields added since: analyze the
-                // dump again instead of showing it.
-                if (summary.NeedsReanalysisFor(typeof(MainWindow).Assembly.GetName().Version))
-                {
-                    return (false, selectedIdentity);
-                }
-                // Judged on another save-load history (an earlier failed load
-                // of the save was analyzed afterwards): analyze it again.
-                if (summary.SaveLoadHistoryFingerprint.Length != 0 &&
-                    SaveLoadHistoryFingerprint.Compute(
-                        Path.Combine(outDir, "crash_history.json"),
-                        summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint)
-                {
-                    return (false, selectedIdentity);
-                }
-                _currentSummaryPath = summaryPath;
-                RenderSummary(summary);
+
+                _currentSummaryPath = loaded.SummaryPath;
+                RenderSummary(loaded.Summary, loaded.Companions);
                 await RenderAdvancedArtifactsAsync(
                     dumpPath,
                     outDir,
-                    summary.DumpIdentity,
+                    loaded.Summary.DumpIdentity,
                     cancellationToken);
                 if (_isClosed)
                 {
@@ -240,16 +273,35 @@ public sealed partial class MainWindow
             }
             var identitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(outDir, selectedIdentity);
             var compatibilitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
-            var summaryPath = File.Exists(identitySummaryPath)
-                ? identitySummaryPath
-                : compatibilitySummaryPath;
-            if (!File.Exists(summaryPath))
+            var postLoad = await Task.Run(() =>
             {
-                SetBusy(false, T("Analysis finished but summary file is missing: ", "분석은 끝났지만 요약 파일이 없습니다: ") + summaryPath);
+                cancellationToken.ThrowIfCancellationRequested();
+                var path = File.Exists(identitySummaryPath)
+                    ? identitySummaryPath
+                    : compatibilitySummaryPath;
+                if (!File.Exists(path))
+                {
+                    return (Exists: false, SummaryPath: path, Summary: (AnalysisSummary?)null, Companions: (ResolvedCompanionPaths?)null);
+                }
+
+                var loadedSummary = AnalysisSummary.LoadFromSummaryFile(path);
+                var companions = loadedSummary.DumpIdentity == selectedIdentity
+                    ? ResolveCompanionPaths(loadedSummary, dumpPath, outDir)
+                    : null;
+                return (Exists: true, SummaryPath: path, Summary: (AnalysisSummary?)loadedSummary, Companions: companions);
+            }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_isClosed || !IsCurrentAnalysis())
+            {
+                return;
+            }
+            if (!postLoad.Exists || postLoad.Summary is null)
+            {
+                SetBusy(false, T("Analysis finished but summary file is missing: ", "분석은 끝났지만 요약 파일이 없습니다: ") + postLoad.SummaryPath);
                 return;
             }
 
-            var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
+            var summary = postLoad.Summary;
             if (summary.DumpIdentity != selectedIdentity)
             {
                 SetBusy(false, T(
@@ -257,8 +309,8 @@ public sealed partial class MainWindow
                     "분석 결과가 선택한 덤프와 일치하지 않습니다. 다시 분석해 주세요."));
                 return;
             }
-            _currentSummaryPath = summaryPath;
-            RenderSummary(summary);
+            _currentSummaryPath = postLoad.SummaryPath;
+            RenderSummary(summary, postLoad.Companions);
             await RenderAdvancedArtifactsAsync(
                 dumpPath,
                 outDir,
@@ -295,7 +347,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void RenderSummary(AnalysisSummary summary)
+    private void RenderSummary(AnalysisSummary summary, ResolvedCompanionPaths? companions = null)
     {
         _vm.PopulateSummary(summary);
         SetAnalysisContentVisibility(true);
@@ -367,24 +419,30 @@ public sealed partial class MainWindow
             TroubleshootingCard.Visibility = Visibility.Collapsed;
         }
 
-        _currentCrashLoggerLogPath = MainWindowViewModel.ResolveCrashLoggerLogPath(
-            summary.CrashLoggerLogPath,
-            _vm.CurrentDumpPath,
-            _vm.CurrentOutDir);
+        _currentCrashLoggerLogPath = companions is not null
+            ? companions.CrashLoggerLogPath
+            : MainWindowViewModel.ResolveCrashLoggerLogPath(
+                summary.CrashLoggerLogPath,
+                _vm.CurrentDumpPath,
+                _vm.CurrentOutDir);
         TriageOpenCrashLoggerButton.Visibility = !string.IsNullOrWhiteSpace(_currentCrashLoggerLogPath)
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        _currentSecondFaultDumpPath = MainWindowViewModel.ResolveSecondFaultDumpPath(
-            summary.SecondFaultDumpFilename,
-            _vm.CurrentDumpPath);
+        _currentSecondFaultDumpPath = companions is not null
+            ? companions.SecondFaultDumpPath
+            : MainWindowViewModel.ResolveSecondFaultDumpPath(
+                summary.SecondFaultDumpFilename,
+                _vm.CurrentDumpPath);
         TriageOpenSecondFaultButton.Visibility = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath)
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        _currentHelperLogPath = MainWindowViewModel.ResolveHelperLogPath(
-            _vm.CurrentDumpPath,
-            _vm.CurrentOutDir);
+        _currentHelperLogPath = companions is not null
+            ? companions.HelperLogPath
+            : MainWindowViewModel.ResolveHelperLogPath(
+                _vm.CurrentDumpPath,
+                _vm.CurrentOutDir);
         TriageOpenHelperLogButton.Visibility = !string.IsNullOrWhiteSpace(_currentHelperLogPath)
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -414,9 +472,26 @@ public sealed partial class MainWindow
         TriageArtifactButtonsPanel.Visibility = Visibility.Collapsed;
         SetTriageEditorEnabled(false);
         QuickEventsValueText.Text = "-";
+        ResetDeferredRawDataState();
         ReportTextBox.Text = string.Empty;
         WctTextBox.Text = string.Empty;
         SetRawDataContentVisibility(hasReport: false, hasWct: false);
+    }
+
+    private void ResetDeferredRawDataState()
+    {
+        _rawDataGeneration++;
+        try
+        {
+            _rawDataCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        _rawDataTargetDumpPath = null;
+        _rawDataTargetOutDir = null;
+        _rawDataTargetIdentity = DumpIdentityContract.Invalid;
+        _rawDataLoaded = false;
     }
 
     private void CopySummaryButton_Click(object sender, RoutedEventArgs e)
@@ -471,13 +546,14 @@ public sealed partial class MainWindow
         DumpIdentityContract dumpIdentity,
         CancellationToken cancellationToken)
     {
-        var artifacts = await Task.Run(
-            () => MainWindowViewModel.LoadAdvancedArtifacts(
+        // Load Blackbox immediately so the Triage event count and tail list stay
+        // accurate, while deferring Report.txt and Wct.json until the Raw Data
+        // tab is actually opened.
+        var blackboxArtifacts = await Task.Run(
+            () => MainWindowViewModel.LoadBlackboxArtifacts(
                 dumpPath,
                 outDir,
                 dumpIdentity,
-                T("Report file not found.", "리포트 파일이 없습니다."),
-                T("WCT file not found for this dump.", "이 덤프에 대한 WCT 파일이 없습니다."),
                 cancellationToken),
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -486,11 +562,87 @@ public sealed partial class MainWindow
             return;
         }
 
-        _vm.PopulateAdvancedArtifacts(artifacts);
+        _vm.PopulateAdvancedArtifacts(blackboxArtifacts);
         QuickEventsValueText.Text = _vm.QuickEventsValue;
-        ReportTextBox.Text = artifacts.ReportText;
-        WctTextBox.Text = artifacts.WctText;
-        SetRawDataContentVisibility(artifacts.HasReport, artifacts.HasWct);
+
+        ResetDeferredRawDataState();
+        _rawDataTargetDumpPath = dumpPath;
+        _rawDataTargetOutDir = outDir;
+        _rawDataTargetIdentity = dumpIdentity;
+        ReportTextBox.Text = string.Empty;
+        WctTextBox.Text = string.Empty;
+        SetRawDataContentVisibility(hasReport: false, hasWct: false);
+
+        if (ReferenceEquals(NavView.SelectedItem, NavRawData))
+        {
+            await EnsureRawDataLoadedAsync();
+        }
+    }
+
+    private async Task EnsureRawDataLoadedAsync()
+    {
+        if (_isClosed ||
+            _rawDataLoaded ||
+            string.IsNullOrWhiteSpace(_rawDataTargetDumpPath) ||
+            string.IsNullOrWhiteSpace(_rawDataTargetOutDir))
+        {
+            return;
+        }
+
+        var dumpPath = _rawDataTargetDumpPath;
+        var outDir = _rawDataTargetOutDir;
+        var dumpIdentity = _rawDataTargetIdentity;
+        var generation = ++_rawDataGeneration;
+        var missingReportText = T("Report file not found.", "리포트 파일이 없습니다.");
+        var missingWctText = T("WCT file not found for this dump.", "이 덤프에 대한 WCT 파일이 없습니다.");
+
+        try
+        {
+            _rawDataCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        var rawDataCts = new CancellationTokenSource();
+        _rawDataCts = rawDataCts;
+        var cancellationToken = rawDataCts.Token;
+
+        try
+        {
+            var artifacts = await Task.Run(
+                () => MainWindowViewModel.LoadRawDataArtifacts(
+                    dumpPath,
+                    outDir,
+                    dumpIdentity,
+                    missingReportText,
+                    missingWctText,
+                    cancellationToken),
+                cancellationToken);
+            if (_isClosed || generation != _rawDataGeneration)
+            {
+                return;
+            }
+
+            _rawDataLoaded = true;
+            ReportTextBox.Text = artifacts.ReportText;
+            WctTextBox.Text = artifacts.WctText;
+            SetRawDataContentVisibility(artifacts.HasReport, artifacts.HasWct);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"EnsureRawDataLoadedAsync failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_rawDataCts, rawDataCts))
+            {
+                _rawDataCts = null;
+            }
+            rawDataCts.Dispose();
+        }
     }
 
     private void OpenOutputButton_Click(object sender, RoutedEventArgs e)

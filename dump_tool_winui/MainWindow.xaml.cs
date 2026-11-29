@@ -10,16 +10,23 @@ public sealed partial class MainWindow : Window
 {
     private readonly DumpToolInvocationOptions _startupOptions;
     private readonly MainWindowViewModel _vm;
-    private DumpDiscoveryState _dumpDiscoveryState = DumpDiscoveryStore.Load();
+    private DumpDiscoveryState _dumpDiscoveryState = new();
     private int _dumpDiscoveryGeneration;
     private enum LayoutTier { Wide, Compact, Narrow }
     private LayoutTier _currentLayoutTier = (LayoutTier)(-1);
     private CancellationTokenSource? _analysisCts;
+    private CancellationTokenSource? _triageSaveCts;
+    private CancellationTokenSource? _rawDataCts;
     private bool _isClosed;
     private string? _currentSummaryPath;
     private string? _currentCrashLoggerLogPath;
     private string? _currentSecondFaultDumpPath;
     private string? _currentHelperLogPath;
+    private string? _rawDataTargetDumpPath;
+    private string? _rawDataTargetOutDir;
+    private DumpIdentityContract _rawDataTargetIdentity = DumpIdentityContract.Invalid;
+    private bool _rawDataLoaded;
+    private int _rawDataGeneration;
 
     internal MainWindow(DumpToolInvocationOptions startupOptions, string? startupWarning)
     {
@@ -110,6 +117,20 @@ public sealed partial class MainWindow : Window
         catch (ObjectDisposedException)
         {
             // Analysis already completed and disposed its token source.
+        }
+        try
+        {
+            _triageSaveCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        try
+        {
+            _rawDataCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 

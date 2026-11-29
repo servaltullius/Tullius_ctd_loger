@@ -21,10 +21,32 @@ internal static class DumpDiscoveryService
         bool isKorean,
         int maxResults = 30)
     {
+        var roots = BuildSearchRoots(state, currentDumpPath, isKorean);
+        return DiscoverRecentDumpsFromRoots(roots, isKorean, maxResults);
+    }
+
+    public static (IReadOnlyList<DumpDiscoveryItem> RecentDumps, IReadOnlyList<DumpSearchLocationItem> SearchLocations)
+        DiscoverRecentDumpsAndLocations(
+            DumpDiscoveryState state,
+            string? currentDumpPath,
+            bool isKorean,
+            int maxResults = 30)
+    {
+        var roots = BuildSearchRoots(state, currentDumpPath, isKorean);
+        return (
+            DiscoverRecentDumpsFromRoots(roots, isKorean, maxResults),
+            BuildSearchLocationItemsFromRoots(roots));
+    }
+
+    private static IReadOnlyList<DumpDiscoveryItem> DiscoverRecentDumpsFromRoots(
+        IReadOnlyList<DumpSearchRoot> roots,
+        bool isKorean,
+        int maxResults)
+    {
         var discovered = new List<DumpFileCandidate>();
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var root in BuildSearchRoots(state, currentDumpPath, isKorean))
+        foreach (var root in roots)
         {
             if (!Directory.Exists(root.Path))
             {
@@ -87,7 +109,13 @@ internal static class DumpDiscoveryService
         string? currentDumpPath,
         bool isKorean)
     {
-        return BuildSearchRoots(state, currentDumpPath, isKorean)
+        return BuildSearchLocationItemsFromRoots(BuildSearchRoots(state, currentDumpPath, isKorean));
+    }
+
+    private static IReadOnlyList<DumpSearchLocationItem> BuildSearchLocationItemsFromRoots(
+        IReadOnlyList<DumpSearchRoot> roots)
+    {
+        return roots
             .Select(root => new DumpSearchLocationItem(root.Path, root.SourceLabel, root.IsRemovable))
             .ToList();
     }
