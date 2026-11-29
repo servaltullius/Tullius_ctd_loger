@@ -743,6 +743,7 @@ void StartHelperWatchdogIfConfigured(const PluginConfig& cfg)
               try {
                 logPolicyEvent();
               } catch (...) {
+                OutputDebugStringW(L"SkyrimDiag: helper watchdog could not log policy state.\n");
               }
               if (policy.GaveUp()) {
                 break;
