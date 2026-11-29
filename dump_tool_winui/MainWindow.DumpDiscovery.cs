@@ -32,10 +32,9 @@ public sealed partial class MainWindow
             {
                 // Pick up folders another viewer window registered meanwhile.
                 var latestState = DumpDiscoveryStore.Load();
-                return (
-                    latestState,
-                    DumpDiscoveryService.DiscoverRecentDumps(latestState, hintDumpPath, isKorean),
-                    DumpDiscoveryService.BuildSearchLocationItems(latestState, hintDumpPath, isKorean));
+                var (dumps, locations) = DumpDiscoveryService.DiscoverRecentDumpsAndLocations(
+                    latestState, hintDumpPath, isKorean);
+                return (latestState, dumps, locations);
             });
             if (_isClosed)
             {
@@ -84,31 +83,50 @@ public sealed partial class MainWindow
 
     private async Task PromoteLearnedDumpLocationAsync(string dumpPath)
     {
-        if (!DumpDiscoveryService.CanPromoteLearnedRoot(_dumpDiscoveryState, dumpPath))
-        {
-            return;
-        }
-
         string? directoryPath;
+        bool canPromote;
         try
         {
-            directoryPath = Path.GetDirectoryName(Path.GetFullPath(dumpPath));
+            (canPromote, directoryPath) = await Task.Run(() =>
+            {
+                var latestState = DumpDiscoveryStore.Load();
+                if (!DumpDiscoveryService.CanPromoteLearnedRoot(latestState, dumpPath))
+                {
+                    return (false, (string?)null);
+                }
+
+                string? dir;
+                try
+                {
+                    dir = Path.GetDirectoryName(Path.GetFullPath(dumpPath));
+                }
+                catch
+                {
+                    return (false, (string?)null);
+                }
+
+                return (!string.IsNullOrWhiteSpace(dir), dir);
+            });
         }
         catch
         {
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(directoryPath))
+        if (_isClosed || !canPromote || string.IsNullOrWhiteSpace(directoryPath))
         {
             return;
         }
 
         try
         {
-            _dumpDiscoveryState = await DumpDiscoveryStore.UpdateAsync(
+            var updatedState = await DumpDiscoveryStore.UpdateAsync(
                 state => DumpDiscoveryStore.PromoteLearnedRoot(state, directoryPath),
                 CancellationToken.None);
+            if (!_isClosed)
+            {
+                _dumpDiscoveryState = updatedState;
+            }
         }
         catch (Exception ex)
         {

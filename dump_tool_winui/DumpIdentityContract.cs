@@ -52,6 +52,50 @@ internal sealed record DumpIdentityContract(
         return parsed.IsValid ? parsed : Invalid;
     }
 
+    public static DumpIdentityContract FromJson(JsonNode? root)
+    {
+        var node = root as JsonObject;
+        if (node is not null && node.TryGetPropertyValue("dump_identity", out var nested))
+        {
+            node = nested as JsonObject;
+        }
+        if (node is null ||
+            node["schema"] is not JsonValue schemaVal ||
+            !schemaVal.TryGetValue<string>(out var schema) ||
+            schema != "skydiag.dump_identity.v1" ||
+            node["sha256"] is not JsonValue shaVal ||
+            !shaVal.TryGetValue<string>(out var sha) ||
+            node["size_bytes"] is not JsonValue sizeVal ||
+            !TryReadInt64(sizeVal, out var sizeValue) ||
+            node["last_write_time_utc_100ns"] is not JsonValue modifiedVal ||
+            !TryReadInt64(modifiedVal, out var modifiedValue))
+        {
+            return Invalid;
+        }
+
+        var parsed = new DumpIdentityContract(
+            sha.Trim().ToLowerInvariant(),
+            sizeValue,
+            modifiedValue);
+        return parsed.IsValid ? parsed : Invalid;
+    }
+
+    private static bool TryReadInt64(JsonValue value, out long result)
+    {
+        if (value.TryGetValue<long>(out result))
+        {
+            return true;
+        }
+        if (value.TryGetValue<JsonElement>(out var element) &&
+            element.ValueKind == JsonValueKind.Number &&
+            element.TryGetInt64(out result))
+        {
+            return true;
+        }
+        result = 0;
+        return false;
+    }
+
     public async Task<bool> MatchesFileAsync(string dumpPath, CancellationToken cancellationToken)
     {
         if (!IsValid)

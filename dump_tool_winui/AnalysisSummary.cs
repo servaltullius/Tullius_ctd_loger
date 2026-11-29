@@ -73,7 +73,7 @@ internal sealed class AnalysisSummary
     public required IReadOnlyList<EvidenceViewItem> EvidenceItems { get; init; }
     public required IReadOnlyList<ResourceViewItem> ResourceItems { get; init; }
     public required IReadOnlyList<ActionableCandidateItem> ActionableCandidates { get; init; }
-    public required TriageReview Triage { get; init; }
+    public required TriageReview Triage { get; set; }
     public int HistoryCorrelationCount { get; init; }
     public bool HasRecaptureEvaluation { get; init; }
     public bool RecaptureTriggered { get; init; }

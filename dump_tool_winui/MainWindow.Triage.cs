@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     private async Task SaveTriageAsync()
     {
         var summaryPath = ResolveCurrentSummaryPath();
-        if (string.IsNullOrWhiteSpace(summaryPath) || !File.Exists(summaryPath))
+        if (string.IsNullOrWhiteSpace(summaryPath))
         {
             StatusText.Text = T(
                 "Summary JSON is not available yet. Analyze a dump first.",
@@ -32,10 +32,26 @@ public sealed partial class MainWindow
         // if it is still the dump on screen.
         var dumpPath = _vm.CurrentDumpPath;
         var outDir = _vm.CurrentOutDir;
+        var reviewToSave = BuildTriageReviewFromEditor();
         var savingStatus = T("Saving review feedback...", "검토 피드백을 저장하는 중입니다...");
+        CancellationTokenSource? triageCts = null;
         try
         {
             SaveTriageButton.IsEnabled = false;
+            if (!await Task.Run(() => File.Exists(summaryPath)))
+            {
+                if (!_isClosed)
+                {
+                    StatusText.Text = T(
+                        "Summary JSON is not available yet. Analyze a dump first.",
+                        "요약 JSON이 아직 없습니다. 먼저 덤프를 분석하세요.");
+                }
+                return;
+            }
+            if (_isClosed)
+            {
+                return;
+            }
             StatusText.Text = savingStatus;
 
             if (string.IsNullOrWhiteSpace(dumpPath))
@@ -46,12 +62,15 @@ public sealed partial class MainWindow
             {
                 throw new InvalidOperationException("The current output directory is unavailable.");
             }
-            await SummaryTriageStore.SaveAsync(
+
+            triageCts = new CancellationTokenSource();
+            _triageSaveCts = triageCts;
+            var savedReview = await SummaryTriageStore.SaveAsync(
                 summaryPath,
                 dumpPath,
                 outDir,
-                BuildTriageReviewFromEditor(),
-                CancellationToken.None);
+                reviewToSave,
+                triageCts.Token);
 
             if (_isClosed)
             {
@@ -68,11 +87,20 @@ public sealed partial class MainWindow
                 return;
             }
 
-            var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
-            RenderSummary(summary);
+            // Update only the triage state and editor fields instead of
+            // reparsing the entire summary JSON and rebuilding every list.
+            _vm.UpdateCurrentTriage(savedReview);
+            if (_vm.CurrentSummary is not null)
+            {
+                PopulateTriageEditor(_vm.CurrentSummary);
+            }
             ShowBackgroundStatus(savingStatus, T(
                 "Review feedback saved to the summary JSON.",
                 "검토 피드백을 요약 JSON에 저장했습니다."));
+        }
+        catch (OperationCanceledException) when (_isClosed)
+        {
+            return;
         }
         catch (Exception ex)
         {
@@ -80,6 +108,11 @@ public sealed partial class MainWindow
         }
         finally
         {
+            if (triageCts is not null && ReferenceEquals(_triageSaveCts, triageCts))
+            {
+                _triageSaveCts = null;
+            }
+            triageCts?.Dispose();
             // An analysis started meanwhile owns the editor until it finishes.
             if (!_isClosed)
             {

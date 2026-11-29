@@ -77,6 +77,10 @@ public sealed partial class MainWindow
             AnalyzePanel.Visibility = tag == "analyze" ? Visibility.Visible : Visibility.Collapsed;
             TriagePanel.Visibility = tag == "triage" ? Visibility.Visible : Visibility.Collapsed;
             RawDataPanel.Visibility = tag == "rawdata" ? Visibility.Visible : Visibility.Collapsed;
+            if (tag == "rawdata")
+            {
+                _ = EnsureRawDataLoadedAsync();
+            }
         }
     }
 

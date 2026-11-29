@@ -55,21 +55,38 @@ internal static class DumpDiscoveryStore
         return UpdateAtPathAsync(GetStatePath(), change, cancellationToken);
     }
 
-    internal static async Task<DumpDiscoveryState> UpdateAtPathAsync(
+    internal static Task<DumpDiscoveryState> UpdateAtPathAsync(
         string path,
         Func<DumpDiscoveryState, DumpDiscoveryState> change,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(change);
-        var nextState = Sanitize(change(LoadForUpdate(path)));
-        await SaveToPathAsync(nextState, path, cancellationToken);
-        return nextState;
+        return Task.Run(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var loaded = LoadForUpdate(path);
+            var nextState = Sanitize(change(loaded.Sanitized));
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Skip redundant fsync+rename when the persisted file already exists
+            // in canonical form and both ordered root lists are unchanged.
+            if (loaded.FileExisted &&
+                loaded.WasAlreadyCanonical &&
+                loaded.Sanitized.RegisteredRoots.SequenceEqual(nextState.RegisteredRoots, StringComparer.OrdinalIgnoreCase) &&
+                loaded.Sanitized.LearnedRoots.SequenceEqual(nextState.LearnedRoots, StringComparer.OrdinalIgnoreCase))
+            {
+                return nextState;
+            }
+
+            await SaveToPathAsync(nextState, path, cancellationToken).ConfigureAwait(false);
+            return nextState;
+        }, cancellationToken);
     }
 
     // Only a missing file is an empty state here. A file that cannot be read
     // or parsed throws instead of being saved over with every folder gone;
     // the callers show the error.
-    private static DumpDiscoveryState LoadForUpdate(string path)
+    private static (DumpDiscoveryState Sanitized, bool FileExisted, bool WasAlreadyCanonical) LoadForUpdate(string path)
     {
         string json;
         try
@@ -78,21 +95,30 @@ internal static class DumpDiscoveryStore
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new DumpDiscoveryState();
+            return (new DumpDiscoveryState(), FileExisted: false, WasAlreadyCanonical: false);
         }
 
         var loaded = JsonSerializer.Deserialize<DumpDiscoveryState>(json)
             ?? throw new InvalidDataException("The dump discovery state file holds no state: " + path);
-        return Sanitize(loaded);
+        var sanitized = Sanitize(loaded);
+        var wasAlreadyCanonical =
+            loaded.Version == 1 &&
+            loaded.RegisteredRoots.SequenceEqual(sanitized.RegisteredRoots, StringComparer.OrdinalIgnoreCase) &&
+            loaded.LearnedRoots.SequenceEqual(sanitized.LearnedRoots, StringComparer.OrdinalIgnoreCase);
+        return (sanitized, FileExisted: true, WasAlreadyCanonical: wasAlreadyCanonical);
     }
 
-    internal static async Task SaveToPathAsync(
+    internal static Task SaveToPathAsync(
         DumpDiscoveryState state,
         string path,
         CancellationToken cancellationToken)
     {
-        var json = JsonSerializer.Serialize(Sanitize(state), s_writeOptions) + Environment.NewLine;
-        await AtomicFile.WriteAllTextAsync(path, json, cancellationToken);
+        return Task.Run(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var json = JsonSerializer.Serialize(Sanitize(state), s_writeOptions) + Environment.NewLine;
+            await AtomicFile.WriteAllTextAsync(path, json, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
     }
 
     public static DumpDiscoveryState AddRegisteredRoot(DumpDiscoveryState state, string root)
