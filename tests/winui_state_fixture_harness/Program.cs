@@ -67,12 +67,18 @@ internal static class Program
                 GroundTruthMod = "A.esp",
                 Notes = "A notes",
             };
-            await SummaryTriageStore.SaveAsync(
+            var savedReviewA = await SummaryTriageStore.SaveAsync(
                 summaryPathA,
                 dumpA,
                 outDir,
                 reviewA,
                 CancellationToken.None);
+            Require(
+                savedReviewA.ReviewStatus == "confirmed" &&
+                savedReviewA.Reviewed &&
+                savedReviewA.GroundTruthMod == "A.esp" &&
+                !string.IsNullOrWhiteSpace(savedReviewA.ReviewedAtUtc),
+                "SaveAsync must return the normalized committed triage review");
 
             var stateA = identityA.ResolveTriageStatePath(outDir);
             Require(File.Exists(stateA), "identity A state must exist");
@@ -299,6 +305,32 @@ internal static class Program
                 fromMissing.RegisteredRoots.Count == 1 && fromMissing.LearnedRoots.Count == 0,
                 "a discovery update without a state file starts from an empty state");
 
+            // No-op update with identical ordered roots skips rewriting the file,
+            // while an order change (MRU promotion) persists the new order.
+            var sentinelTime = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(discoveryPath, sentinelTime);
+            await DumpDiscoveryStore.UpdateAtPathAsync(
+                discoveryPath,
+                state => DumpDiscoveryStore.AddRegisteredRoot(state, aDir),
+                CancellationToken.None);
+            Require(
+                File.GetLastWriteTimeUtc(discoveryPath) == sentinelTime,
+                "no-op discovery update must skip redundant disk write");
+
+            await DumpDiscoveryStore.UpdateAtPathAsync(
+                discoveryPath,
+                state => DumpDiscoveryStore.AddRegisteredRoot(state, bDir),
+                CancellationToken.None);
+            File.SetLastWriteTimeUtc(discoveryPath, sentinelTime);
+            var reordered = await DumpDiscoveryStore.UpdateAtPathAsync(
+                discoveryPath,
+                state => DumpDiscoveryStore.AddRegisteredRoot(state, aDir),
+                CancellationToken.None);
+            Require(
+                File.GetLastWriteTimeUtc(discoveryPath) != sentinelTime &&
+                string.Equals(reordered.RegisteredRoots[0], Path.GetFullPath(aDir), StringComparison.OrdinalIgnoreCase),
+                "reordering registered roots must still persist to disk");
+
             // Drive roots (e.g. "C:\") must keep their trailing separator rather
             // than turning into drive-relative paths ("C:").
             var driveRoot = Path.GetPathRoot(root)!;
@@ -518,6 +550,31 @@ internal static class Program
         Require(data.EventLines.Count == 200, "blackbox must retain the final 200 events");
         Require(data.EventLines[0].StartsWith("[60]", StringComparison.Ordinal), "tail window must start at event 60");
         Require(data.EventLines[^1].StartsWith("[259]", StringComparison.Ordinal), "tail window must end at event 259");
+
+        // Split blackbox vs deferred raw-data loaders match LoadAdvancedArtifacts.
+        var splitBlackbox = MainWindowViewModel.LoadBlackboxArtifacts(
+            dumpB,
+            dir,
+            DumpIdentityContract.Invalid,
+            CancellationToken.None);
+        var splitRaw = MainWindowViewModel.LoadRawDataArtifacts(
+            dumpB,
+            dir,
+            DumpIdentityContract.Invalid,
+            "missing report",
+            "missing wct",
+            CancellationToken.None);
+        Require(
+            splitBlackbox.EventCount == data.EventCount &&
+            splitBlackbox.EventLines.SequenceEqual(data.EventLines) &&
+            !splitBlackbox.HasReport && !splitBlackbox.HasWct,
+            "LoadBlackboxArtifacts must load only blackbox events with full count");
+        Require(
+            splitRaw.HasReport == data.HasReport &&
+            splitRaw.ReportText == data.ReportText &&
+            splitRaw.HasWct == data.HasWct &&
+            splitRaw.WctText == data.WctText,
+            "LoadRawDataArtifacts must match LoadAdvancedArtifacts report and WCT output");
     }
 
     private static async Task CheckCrashLoggerLogPathResolution(string root)
