@@ -16,7 +16,8 @@ HookStubRaceInfo DetectHookStubRace(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   const AnalysisResult& out,
-  const std::optional<CONTEXT>& excCtx)
+  const std::optional<CONTEXT>& excCtx,
+  const MinidumpMemoryView* sharedDumpMemory)
 {
   HookStubRaceInfo info{};
   if (out.exc_code != kExceptionBreakpoint || out.exc_addr == 0 ||
@@ -25,13 +26,20 @@ HookStubRaceInfo DetectHookStubRace(
   }
 
   // The dump's own memory only: what the stub holds now.
-  MinidumpMemoryView mem;
-  if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  MinidumpMemoryView ownedMem;
+  const MinidumpMemoryView* memPtr = sharedDumpMemory;
+  if (!memPtr) {
+    if (!ownedMem.Init(dumpBase, dumpSize, &threads)) {
+      return info;
+    }
+    memPtr = &ownedMem;
+  } else if (memPtr->ActiveRanges().empty()) {
     return info;
   }
+  const MinidumpMemoryView& mem = *memPtr;
   std::array<std::uint8_t, kHookStubBytes> stub{};
   std::size_t got = 0;
-  if (!mem.Read(out.exc_addr, stub.data(), stub.size(), got)) {
+  if (!mem.ReadDump(out.exc_addr, stub.data(), stub.size(), got)) {
     return info;
   }
   const auto target = HookStubJumpTarget(stub.data(), got);

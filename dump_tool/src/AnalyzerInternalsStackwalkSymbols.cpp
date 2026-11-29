@@ -339,6 +339,7 @@ SymSession::SymSession(const std::vector<ModuleInfo>& modules, bool allowOnlineS
     const std::wstring& name = m.filename.empty() ? m.path : m.filename;
     if (SymLoadModuleExW(process, nullptr, name.c_str(), name.c_str(), base, size, nullptr, SLMFLAG_VIRTUAL) != 0) {
       virtualModules.push_back(&m);
+      virtualModulesByBase.emplace(m.base, &m);
     }
   }
 }

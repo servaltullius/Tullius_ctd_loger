@@ -530,9 +530,14 @@ std::vector<PluginRuleDiagnosis> PluginRules::Evaluate(const PluginRulesContext&
   }
 
   const ParsedPluginScan& scan = *ctx.scan;
-  const std::vector<std::wstring> missingMasters = ctx.missing_masters.empty()
-    ? ComputeMissingMasters(scan)
-    : ctx.missing_masters;
+  const std::vector<std::wstring> computedMissingMasters =
+    (ctx.missing_masters_computed || !ctx.missing_masters.empty())
+      ? std::vector<std::wstring>{}
+      : ComputeMissingMasters(scan);
+  const std::vector<std::wstring>& missingMasters =
+    (ctx.missing_masters_computed || !ctx.missing_masters.empty())
+      ? ctx.missing_masters
+      : computedMissingMasters;
   const std::size_t eslCount = CountEslPlugins(scan);
   const std::size_t fullPluginCount = CountFullPlugins(scan);
 
