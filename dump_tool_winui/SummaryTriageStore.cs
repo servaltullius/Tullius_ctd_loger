@@ -6,7 +6,7 @@ namespace SkyrimDiagDumpToolWinUI;
 
 internal static class SummaryTriageStore
 {
-    public static Task SaveAsync(
+    public static Task<TriageReview> SaveAsync(
         string summaryPath,
         string dumpPath,
         string outDir,
@@ -22,7 +22,7 @@ internal static class SummaryTriageStore
             AtomicFile.WriteAllTextAsync);
     }
 
-    internal static async Task SaveAsync(
+    internal static Task<TriageReview> SaveAsync(
         string summaryPath,
         string dumpPath,
         string outDir,
@@ -32,128 +32,155 @@ internal static class SummaryTriageStore
     {
         ArgumentNullException.ThrowIfNull(writeSummaryMirrorAsync);
 
-        // Hash the dump once, before taking the output-family lock. The native
-        // analyzer waits on the same lock with a bounded timeout, so hashing a
-        // multi-GB dump while holding it can fail a concurrent reanalysis.
-        DumpIdentityContract identity;
-        using (var preflightDocument = JsonDocument.Parse(
-                   await File.ReadAllTextAsync(summaryPath, cancellationToken)))
+        return Task.Run(async () =>
         {
-            identity = DumpIdentityContract.FromJson(preflightDocument.RootElement);
-        }
-        if (!await identity.MatchesFileAsync(dumpPath, cancellationToken))
-        {
-            throw new InvalidDataException(
-                "The summary belongs to a different dump. Reanalyze this dump before saving review feedback.");
-        }
+            // Hash the dump once, before taking the output-family lock. The native
+            // analyzer waits on the same lock with a bounded timeout, so hashing a
+            // multi-GB dump while holding it can fail a concurrent reanalysis.
+            DumpIdentityContract identity;
+            using (var preflightDocument = JsonDocument.Parse(
+                       await File.ReadAllTextAsync(summaryPath, cancellationToken).ConfigureAwait(false)))
+            {
+                identity = DumpIdentityContract.FromJson(preflightDocument.RootElement);
+            }
+            if (!await identity.MatchesFileAsync(dumpPath, cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidDataException(
+                    "The summary belongs to a different dump. Reanalyze this dump before saving review feedback.");
+            }
 
-        await using var outputFamilyLock = await AcquireOutputFamilyLockAsync(
-            outDir,
-            dumpPath,
-            cancellationToken);
-        // Under the lock, only confirm nothing moved since the hash: the
-        // summary still describes the verified identity and the dump keeps the
-        // size and FILETIME that were hashed.
-        var jsonText = await File.ReadAllTextAsync(summaryPath, cancellationToken);
-        using (var identityDocument = JsonDocument.Parse(jsonText))
-        {
-            if (DumpIdentityContract.FromJson(identityDocument.RootElement) != identity ||
+            await using var outputFamilyLock = await AcquireOutputFamilyLockAsync(
+                outDir,
+                dumpPath,
+                cancellationToken).ConfigureAwait(false);
+            // Under the lock, parse once as JsonObject and confirm nothing moved
+            // since the hash: the summary still describes the verified identity
+            // and the dump keeps the size and FILETIME that were hashed.
+            var jsonText = await File.ReadAllTextAsync(summaryPath, cancellationToken).ConfigureAwait(false);
+            var rootNode = JsonNode.Parse(jsonText) as JsonObject
+                ?? throw new InvalidDataException("Summary JSON root must be an object.");
+            if (DumpIdentityContract.FromJson(rootNode) != identity ||
                 !identity.MatchesFileMetadata(dumpPath))
             {
                 throw new InvalidDataException(
                     "The summary or dump changed while the review was being saved. Reanalyze this dump before saving review feedback.");
             }
-        }
 
-        var rootNode = JsonNode.Parse(jsonText) as JsonObject
-            ?? throw new InvalidDataException("Summary JSON root must be an object.");
+            var triageNode = rootNode["triage"] as JsonObject ?? new JsonObject();
+            rootNode["triage"] = triageNode;
 
-        var triageNode = rootNode["triage"] as JsonObject ?? new JsonObject();
-        rootNode["triage"] = triageNode;
+            var normalizedStatus = NormalizeReviewStatus(review.ReviewStatus);
+            var reviewed = IsReviewed(review);
+            if (normalizedStatus == TriageReview.UnreviewedStatus && reviewed)
+            {
+                normalizedStatus = "reviewed";
+            }
 
-        var normalizedStatus = NormalizeReviewStatus(review.ReviewStatus);
-        var reviewed = IsReviewed(review);
-        if (normalizedStatus == TriageReview.UnreviewedStatus && reviewed)
-        {
-            normalizedStatus = "reviewed";
-        }
+            var verdict = review.Verdict.Trim();
+            var actualCause = review.ActualCause.Trim();
+            var groundTruthMod = review.GroundTruthMod.Trim();
+            var notes = review.Notes.Trim();
+            var reviewedAtUtc = reviewed
+                ? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+                : string.Empty;
 
-        triageNode["review_status"] = normalizedStatus;
-        triageNode["reviewed"] = reviewed;
-        triageNode["verdict"] = review.Verdict.Trim();
-        triageNode["actual_cause"] = review.ActualCause.Trim();
-        triageNode["ground_truth_mod"] = review.GroundTruthMod.Trim();
-        triageNode["notes"] = review.Notes.Trim();
-        triageNode["reviewed_at_utc"] = reviewed
-            ? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-            : string.Empty;
+            triageNode["review_status"] = normalizedStatus;
+            triageNode["reviewed"] = reviewed;
+            triageNode["verdict"] = verdict;
+            triageNode["actual_cause"] = actualCause;
+            triageNode["ground_truth_mod"] = groundTruthMod;
+            triageNode["notes"] = notes;
+            triageNode["reviewed_at_utc"] = reviewedAtUtc;
 
-        // The default encoder writes every non-ASCII character (and '+') as
-        // \uXXXX, which turned the Korean text of a summary the analyzer wrote
-        // as UTF-8 into escapes when a review was saved. The file is read as
-        // JSON only, never put into HTML, so the relaxed encoder is safe.
-        var options = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        };
-        var stateNode = new JsonObject
-        {
-            ["schema"] = "skydiag.triage_state.v1",
-            ["dump_identity"] = identity.ToJsonObject(),
-            ["triage"] = triageNode.DeepClone(),
-        };
-        var statePath = identity.ResolveTriageStatePath(outDir);
-        var previousStateExists = File.Exists(statePath);
-        var previousStateText = previousStateExists
-            ? await File.ReadAllTextAsync(statePath, cancellationToken)
-            : null;
-        var stateText = stateNode.ToJsonString(options) + Environment.NewLine;
+            var savedReview = new TriageReview
+            {
+                ReviewStatus = normalizedStatus,
+                Reviewed = reviewed,
+                Verdict = verdict,
+                ActualCause = actualCause,
+                GroundTruthCause = ReadOptionalString(triageNode, "ground_truth_cause"),
+                GroundTruthMod = groundTruthMod,
+                SignatureMatched = ReadOptionalBool(triageNode, "signature_matched"),
+                Reviewer = ReadOptionalString(triageNode, "reviewer"),
+                ReviewedAtUtc = reviewedAtUtc,
+                Notes = notes,
+            };
 
-        // The identity-bound state remains the analyzer's load authority. The
-        // UI reports the operation as successful only after its summary mirror
-        // is refreshed, so compensate the authoritative write if that mirror
-        // fails instead of leaving a save that the UI reports as rejected.
-        await AtomicFile.WriteAllTextAsync(
-            statePath,
-            stateText,
-            cancellationToken);
-        try
-        {
-            await writeSummaryMirrorAsync(
-                summaryPath,
-                rootNode.ToJsonString(options) + Environment.NewLine,
-                cancellationToken);
-        }
-        catch (Exception mirrorException)
-        {
+            // The default encoder writes every non-ASCII character (and '+') as
+            // \uXXXX, which turned the Korean text of a summary the analyzer wrote
+            // as UTF-8 into escapes when a review was saved. The file is read as
+            // JSON only, never put into HTML, so the relaxed encoder is safe.
+            var options = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            };
+            var stateNode = new JsonObject
+            {
+                ["schema"] = "skydiag.triage_state.v1",
+                ["dump_identity"] = identity.ToJsonObject(),
+                ["triage"] = triageNode.DeepClone(),
+            };
+            var statePath = identity.ResolveTriageStatePath(outDir);
+            var previousStateExists = File.Exists(statePath);
+            var previousStateText = previousStateExists
+                ? await File.ReadAllTextAsync(statePath, cancellationToken).ConfigureAwait(false)
+                : null;
+            var stateText = stateNode.ToJsonString(options) + Environment.NewLine;
+            var summaryMirrorText = rootNode.ToJsonString(options) + Environment.NewLine;
+
+            // Cancel cleanly before the commit boundary; once the authoritative
+            // state write begins, complete the commit pair and best-effort stem
+            // mirror without reporting a post-commit cancellation as failure.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // The identity-bound state remains the analyzer's load authority. The
+            // UI reports the operation as successful only after its summary mirror
+            // is refreshed, so compensate the authoritative write if that mirror
+            // fails instead of leaving a save that the UI reports as rejected.
+            await AtomicFile.WriteAllTextAsync(
+                statePath,
+                stateText,
+                CancellationToken.None).ConfigureAwait(false);
             try
             {
-                await RestoreAuthoritativeStateAsync(
-                    statePath,
-                    stateText,
-                    previousStateExists,
-                    previousStateText);
+                await writeSummaryMirrorAsync(
+                    summaryPath,
+                    summaryMirrorText,
+                    CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception rollbackException)
+            catch (Exception mirrorException)
             {
-                throw new IOException(
-                    "The summary JSON mirror could not be updated, and the authoritative " +
-                    "triage state could not be rolled back. The review may already be saved; " +
-                    "reanalyze the dump before editing review feedback again.",
-                    new AggregateException(mirrorException, rollbackException));
+                try
+                {
+                    await RestoreAuthoritativeStateAsync(
+                        statePath,
+                        stateText,
+                        previousStateExists,
+                        previousStateText).ConfigureAwait(false);
+                }
+                catch (Exception rollbackException)
+                {
+                    throw new IOException(
+                        "The summary JSON mirror could not be updated, and the authoritative " +
+                        "triage state could not be rolled back. The review may already be saved; " +
+                        "reanalyze the dump before editing review feedback again.",
+                        new AggregateException(mirrorException, rollbackException));
+                }
+                throw;
             }
-            throw;
-        }
 
-        await MirrorToStemSummaryAsync(
-            summaryPath,
-            dumpPath,
-            outDir,
-            identity,
-            triageNode,
-            options,
-            cancellationToken);
+            await MirrorToStemSummaryAsync(
+                summaryPath,
+                dumpPath,
+                outDir,
+                identity,
+                triageNode,
+                options,
+                CancellationToken.None).ConfigureAwait(false);
+
+            return savedReview;
+        }, cancellationToken);
     }
 
     // The analyzer also writes <stem>_SkyrimDiagSummary.json in the output
@@ -186,16 +213,12 @@ internal static class SummaryTriageStore
 
         try
         {
-            var stemText = await File.ReadAllTextAsync(stemSummaryPath, cancellationToken);
-            using (var stemDocument = JsonDocument.Parse(stemText))
-            {
-                var stemIdentity = DumpIdentityContract.FromJson(stemDocument.RootElement);
-                if (stemIdentity != identity)
-                {
-                    return;
-                }
-            }
+            var stemText = await File.ReadAllTextAsync(stemSummaryPath, cancellationToken).ConfigureAwait(false);
             if (JsonNode.Parse(stemText) is not JsonObject stemRoot)
+            {
+                return;
+            }
+            if (DumpIdentityContract.FromJson(stemRoot) != identity)
             {
                 return;
             }
@@ -203,12 +226,30 @@ internal static class SummaryTriageStore
             await AtomicFile.WriteAllTextAsync(
                 stemSummaryPath,
                 stemRoot.ToJsonString(options) + Environment.NewLine,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Debug.WriteLine($"Stem summary triage mirror skipped: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private static string ReadOptionalString(JsonObject obj, string key)
+    {
+        if (obj[key] is JsonValue val && val.TryGetValue<string>(out var text))
+        {
+            return text;
+        }
+        return string.Empty;
+    }
+
+    private static bool ReadOptionalBool(JsonObject obj, string key)
+    {
+        if (obj[key] is JsonValue val && val.TryGetValue<bool>(out var flag))
+        {
+            return flag;
+        }
+        return false;
     }
 
     private static async Task RestoreAuthoritativeStateAsync(

@@ -316,6 +316,14 @@ internal sealed partial class MainWindowViewModel
         }
     }
 
+    public void UpdateCurrentTriage(TriageReview triage)
+    {
+        if (CurrentSummary is not null)
+        {
+            CurrentSummary.Triage = triage;
+        }
+    }
+
     public void PopulateAdvancedArtifacts(AdvancedArtifactsData artifacts)
     {
         EventItems.Clear();
@@ -557,12 +565,10 @@ internal sealed partial class MainWindowViewModel
         return null;
     }
 
-    public static AdvancedArtifactsData LoadAdvancedArtifacts(
+    public static AdvancedArtifactsData LoadBlackboxArtifacts(
         string dumpPath,
         string outDir,
         DumpIdentityContract dumpIdentity,
-        string missingReportText,
-        string missingWctText,
         CancellationToken cancellationToken)
     {
         var data = new AdvancedArtifactsData();
@@ -626,6 +632,20 @@ internal sealed partial class MainWindowViewModel
             data.EventCount = totalEvents;
         }
 
+        return data;
+    }
+
+    public static AdvancedArtifactsData LoadRawDataArtifacts(
+        string dumpPath,
+        string outDir,
+        DumpIdentityContract dumpIdentity,
+        string missingReportText,
+        string missingWctText,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var data = new AdvancedArtifactsData();
+
         var reportPath = dumpIdentity.IsValid
             ? NativeAnalyzerBridge.ResolveReportPath(outDir, dumpIdentity)
             : NativeAnalyzerBridge.ResolveReportPath(dumpPath, outDir);
@@ -634,6 +654,7 @@ internal sealed partial class MainWindowViewModel
             ? File.ReadAllText(reportPath)
             : missingReportText;
 
+        cancellationToken.ThrowIfCancellationRequested();
         var wctPath = dumpIdentity.IsValid
             ? NativeAnalyzerBridge.ResolveWctPath(outDir, dumpIdentity)
             : NativeAnalyzerBridge.ResolveWctPath(dumpPath, outDir);
@@ -641,6 +662,7 @@ internal sealed partial class MainWindowViewModel
         if (data.HasWct)
         {
             var raw = File.ReadAllText(wctPath);
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 using var doc = JsonDocument.Parse(raw);
@@ -661,6 +683,24 @@ internal sealed partial class MainWindowViewModel
         {
             data.WctText = missingWctText;
         }
+
+        return data;
+    }
+
+    public static AdvancedArtifactsData LoadAdvancedArtifacts(
+        string dumpPath,
+        string outDir,
+        DumpIdentityContract dumpIdentity,
+        string missingReportText,
+        string missingWctText,
+        CancellationToken cancellationToken)
+    {
+        var data = LoadBlackboxArtifacts(dumpPath, outDir, dumpIdentity, cancellationToken);
+        var rawData = LoadRawDataArtifacts(dumpPath, outDir, dumpIdentity, missingReportText, missingWctText, cancellationToken);
+        data.HasReport = rawData.HasReport;
+        data.ReportText = rawData.ReportText;
+        data.HasWct = rawData.HasWct;
+        data.WctText = rawData.WctText;
         return data;
     }
 }
