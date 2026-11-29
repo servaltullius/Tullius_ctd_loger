@@ -719,6 +719,8 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
   bool currentInSystemNamedMod = false;
   std::uint32_t currentLength = 0;
   std::size_t currentStartDepth = 0;
+  std::size_t prevRow = 0;
+  bool hasPrevRow = false;
   for (std::size_t i = 0; i < out.probable_modules_in_order.size(); ++i) {
     const auto& module = out.probable_modules_in_order[i];
     // A thread-entry hook is no streak (the Analyzer promotes this one), nor
@@ -730,20 +732,26 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
       currentModule.clear();
       currentLength = 0;
       currentStartDepth = 0;
+      hasPrevRow = false;
       continue;
     }
-    // The mod's copy and the Windows DLL of the same name are no one streak.
+    // The mod's copy and the Windows DLL of the same name are no one streak,
+    // and moduleless frames between two plugin rows also break adjacency.
     const bool inMod = out.probable_frame_in_system_named_mod[i];
     const std::string moduleLower = AsciiLower(module);
-    if (moduleLower == currentLower && inMod == currentInSystemNamedMod) {
+    const std::size_t row = moduleRows[i];
+    if (moduleLower == currentLower && inMod == currentInSystemNamedMod &&
+        hasPrevRow && row == prevRow + 1u) {
       currentLength++;
     } else {
       currentLower = moduleLower;
       currentModule = module;
       currentInSystemNamedMod = inMod;
       currentLength = 1;
-      currentStartDepth = moduleRows[i];
+      currentStartDepth = row;
     }
+    prevRow = row;
+    hasPrevRow = true;
 
     if (currentLength > out.probable_streak_length) {
       out.probable_streak_length = currentLength;
@@ -1522,6 +1530,7 @@ std::vector<CrashLoggerObjectRef> AggregateCrashLoggerObjectRefs(
     std::string best_form_id;
     std::uint32_t ref_count = 0;
     std::uint32_t max_score = 0;
+    bool best_is_location = false;
   };
 
   std::unordered_map<std::string, std::size_t> indexByLower;
@@ -1529,6 +1538,7 @@ std::vector<CrashLoggerObjectRef> AggregateCrashLoggerObjectRefs(
 
   for (const auto& ref : refs) {
     const std::string lower = AsciiLower(ref.esp_name);
+    const bool refIsLocation = IsLocationObjectTypeAscii(ref.object_type);
     auto it = indexByLower.find(lower);
     if (it == indexByLower.end()) {
       indexByLower[lower] = groups.size();
@@ -1540,14 +1550,24 @@ std::vector<CrashLoggerObjectRef> AggregateCrashLoggerObjectRefs(
       g.best_form_id = ref.form_id;
       g.ref_count = 1;
       g.max_score = ref.relevance_score;
+      g.best_is_location = refIsLocation;
       groups.push_back(std::move(g));
     } else {
       auto& g = groups[it->second];
       g.ref_count++;
-      if (ref.relevance_score > g.max_score) {
+      // Never let a location-context ref (TESObjectCELL/TESWorldSpace/BGSLocation/TESRegion)
+      // hide a real non-location object ref (e.g. Character*, TESObjectREFR*) from the same ESP.
+      const bool replaceBest =
+        (g.best_is_location && !refIsLocation) ||
+        (g.best_is_location == refIsLocation && ref.relevance_score > g.max_score);
+      if (replaceBest) {
         g.max_score = ref.relevance_score;
         g.best_object_type = ref.object_type;
         g.best_location = ref.location;
+        g.best_is_location = refIsLocation;
+        if (!ref.object_name.empty() || g.object_name.empty()) {
+          g.object_name = ref.object_name;
+        }
         if (!ref.form_id.empty()) g.best_form_id = ref.form_id;
       }
       if (g.object_name.empty() && !ref.object_name.empty()) {
@@ -1560,6 +1580,9 @@ std::vector<CrashLoggerObjectRef> AggregateCrashLoggerObjectRefs(
   }
 
   std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
+    if (a.best_is_location != b.best_is_location) {
+      return !a.best_is_location;
+    }
     return a.max_score > b.max_score;
   });
 

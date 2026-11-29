@@ -469,6 +469,83 @@ void TestCrashLoggerProbableStreakAndPassiveHookRescan()
   std::filesystem::remove(logPath, ec);
 }
 
+void TestCrashLoggerDepthWeightedTopModulesAndHookFrameworkRescan()
+{
+  const std::filesystem::path logPath =
+    std::filesystem::temp_directory_path() / L"skydiag_evidence_depth_and_hook_rescan_test.log";
+  const std::vector<skydiag::dump_tool::minidump::ModuleInfo> modules = {
+    LoadedModule(L"SkyrimSE.exe", kGameDir, 0x7FF600000000ull),
+    LoadedModule(L"ucrtbase.dll", L"C:\\Windows\\System32\\", 0x7FFA10000000ull),
+    LoadedModule(L"hdtsmp64.dll", L"G:\\MO2\\mods\\FSMP\\SKSE\\Plugins\\", 0x7FF810000000ull),
+    LoadedModule(L"OtherMod.dll", L"G:\\MO2\\mods\\OtherMod\\SKSE\\Plugins\\", 0x7FF820000000ull),
+    LoadedModule(L"DirectFault.dll", L"G:\\MO2\\mods\\DirectFault\\SKSE\\Plugins\\", 0x7FF830000000ull),
+    LoadedModule(L"DeepCaller.dll", L"G:\\MO2\\mods\\DeepCaller\\SKSE\\Plugins\\", 0x7FF840000000ull),
+  };
+
+  // 1) A leading known hook framework (hdtsmp64.dll) must be skipped by the
+  //    first_actionable_probable rescan so a single-frame mod DLL behind it is
+  //    preserved instead of losing the first actionable signal altogether.
+  {
+    std::ofstream log(logPath, std::ios::binary | std::ios::trunc);
+    log << "Skyrim SSE v1.6.1170\n"
+           "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFA10001234 ucrtbase.dll+0001234\n\n"
+           "PROBABLE CALL STACK:\n"
+           "\t[ 0] 0x7FFA10001234 ucrtbase.dll+0001234\n"
+           "\t[ 1] 0x7FF810002345 hdtsmp64.dll+0002345\n"
+           "\t[ 2] 0x7FF820003456 OtherMod.dll+0003456\n"
+           "\t[ 3] 0x7FF600004567 SkyrimSE.exe+0004567\n";
+  }
+  AnalysisResult hookSkip = MakeCrashIn(L"ucrtbase.dll", L"C:\\Windows\\System32\\ucrtbase.dll");
+  hookSkip.crash_logger_log_path = logPath.wstring();
+  skydiag::dump_tool::IntegrateCrashLoggerFrameSignals(modules, &hookSkip);
+  Require(hookSkip.crash_logger_first_actionable_probable_module == L"OtherMod.dll" &&
+            hookSkip.crash_logger_first_actionable_probable_eligible &&
+            hookSkip.crash_logger_first_actionable_probable_depth == 2u,
+          "first_actionable_probable rescan must skip known hook frameworks to find OtherMod.dll");
+
+  // 2) Production ParseCrashLoggerTopModules must weight frames by callstack
+  //    depth (depth 0 = 16 > 5 frames at depth 7..11 = 9), and deep streak
+  //    signal strength must decay compared to a shallow depth-0 signal.
+  const std::string depthLog =
+    "Skyrim SSE v1.6.1170\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FF830001000 DirectFault.dll+0001000\n\n"
+    "PROBABLE CALL STACK:\n"
+    "\t[ 0] 0x7FF830001000 DirectFault.dll+0001000\n"
+    "\t[ 1] 0x7FF600000001 SkyrimSE.exe+0000001\n"
+    "\t[ 2] 0x7FF600000002 SkyrimSE.exe+0000002\n"
+    "\t[ 3] 0x7FF600000003 SkyrimSE.exe+0000003\n"
+    "\t[ 4] 0x7FF600000004 SkyrimSE.exe+0000004\n"
+    "\t[ 5] 0x7FF600000005 SkyrimSE.exe+0000005\n"
+    "\t[ 6] 0x7FF600000006 SkyrimSE.exe+0000006\n"
+    "\t[ 7] 0x7FF840000007 DeepCaller.dll+0000007\n"
+    "\t[ 8] 0x7FF840000008 DeepCaller.dll+0000008\n"
+    "\t[ 9] 0x7FF840000009 DeepCaller.dll+0000009\n"
+    "\t[10] 0x7FF84000000A DeepCaller.dll+000000A\n"
+    "\t[11] 0x7FF84000000B DeepCaller.dll+000000B\n";
+  const std::unordered_map<std::wstring, std::wstring> canonical = {
+    { L"directfault.dll", L"DirectFault.dll" },
+    { L"deepcaller.dll", L"DeepCaller.dll" },
+  };
+  const auto topModules = skydiag::dump_tool::ParseCrashLoggerTopModules(depthLog, canonical, {});
+  Require(topModules.size() == 2u && topModules[0] == L"DirectFault.dll" && topModules[1] == L"DeepCaller.dll",
+          "ParseCrashLoggerTopModules must rank depth-0 DirectFault.dll ahead of depth-7..11 DeepCaller.dll");
+
+  {
+    std::ofstream log(logPath, std::ios::binary | std::ios::trunc);
+    log << depthLog;
+  }
+  AnalysisResult deepStreak = MakeCrashIn(L"DirectFault.dll", L"G:\\MO2\\mods\\DirectFault\\SKSE\\Plugins\\DirectFault.dll");
+  deepStreak.crash_logger_log_path = logPath.wstring();
+  skydiag::dump_tool::IntegrateCrashLoggerFrameSignals(modules, &deepStreak);
+  Require(deepStreak.crash_logger_probable_streak_module == L"DeepCaller.dll" &&
+            deepStreak.crash_logger_probable_streak_start_depth == 7u &&
+            deepStreak.crash_logger_frame_signal_strength == 32u + 20u + 4u,
+          "depth-7 probable streak promotion must decay to 4 instead of 14");
+
+  std::error_code ec;
+  std::filesystem::remove(logPath, ec);
+}
+
 AnalysisResult MakePointerScanHang(std::wstring topModule, std::wstring topPath)
 {
   AnalysisResult r{};
@@ -946,6 +1023,7 @@ int main()
     TestEnbD3d11CrashLoggerFramesAreAMod();
     TestGameFolderProxyWinmmCrashLoggerFramesAreAMod();
     TestCrashLoggerProbableStreakAndPassiveHookRescan();
+    TestCrashLoggerDepthWeightedTopModulesAndHookFrameworkRescan();
     TestPassiveHookDoesNotOwnAFreeze();
     TestFrameOnlyFaultLocationDoesNotClaimTheStack();
     TestCrashLoggerFrameDoesNotWeakenAFaultDllLead();

@@ -1,4 +1,5 @@
 #include "CrashLogger.h"
+#include "AnalyzerScoringPolicy.h"
 #include "CrashLoggerParseCore.h"
 #include "MinidumpUtil.h"
 #include "Mo2Index.h"
@@ -48,6 +49,7 @@ struct NormalizedCrashLoggerFrameSignals
   std::wstring probable_streak_module;
   std::uint32_t probable_streak_length = 0;
   std::vector<std::wstring> probable_modules_in_order;
+  std::vector<std::size_t> probable_frame_depths;
   std::vector<bool> probable_frame_is_thread_entry_hook;  // ThreadEntryHooks.h
   std::vector<bool> probable_frame_in_system_named_mod;   // ENB/ReShade d3d11.dll, dxgi.dll
 };
@@ -122,6 +124,10 @@ NormalizedCrashLoggerFrameSignals BuildNormalizedCrashLoggerFrameSignals(
   }
 
   normalized.probable_modules_in_order.reserve(raw.probable_modules_in_order.size());
+  normalized.probable_frame_depths = raw.probable_frame_depths;
+  while (normalized.probable_frame_depths.size() < raw.probable_modules_in_order.size()) {
+    normalized.probable_frame_depths.push_back(normalized.probable_frame_depths.size());
+  }
   normalized.probable_frame_is_thread_entry_hook = raw.probable_frame_is_thread_entry_hook;
   normalized.probable_frame_is_thread_entry_hook.resize(raw.probable_modules_in_order.size(), false);
   normalized.probable_frame_in_system_named_mod = raw.probable_frame_in_system_named_mod;
@@ -129,6 +135,8 @@ NormalizedCrashLoggerFrameSignals BuildNormalizedCrashLoggerFrameSignals(
   std::wstring currentLower;
   std::wstring currentModule;
   std::uint32_t currentLength = 0;
+  std::size_t prevDepth = 0;
+  bool hasPrevDepth = false;
   for (std::size_t i = 0; i < raw.probable_modules_in_order.size(); ++i) {
     std::wstring module = CanonicalizeCrashLoggerModule(raw.probable_modules_in_order[i], canonicalByFilenameLower);
     normalized.probable_modules_in_order.push_back(module);
@@ -150,17 +158,21 @@ NormalizedCrashLoggerFrameSignals BuildNormalizedCrashLoggerFrameSignals(
       currentLower.clear();
       currentModule.clear();
       currentLength = 0;
+      hasPrevDepth = false;
       continue;
     }
 
     const std::wstring moduleLower = WideLower(module);
-    if (moduleLower == currentLower) {
+    const std::size_t depth = normalized.probable_frame_depths[i];
+    if (moduleLower == currentLower && hasPrevDepth && depth == prevDepth + 1u) {
       currentLength++;
     } else {
       currentLower = moduleLower;
       currentModule = module;
       currentLength = 1;
     }
+    prevDepth = depth;
+    hasPrevDepth = true;
 
     if (currentLength > normalized.probable_streak_length) {
       normalized.probable_streak_length = currentLength;
@@ -760,7 +772,9 @@ std::vector<std::wstring> ParseCrashLoggerTopModules(
       entry.display_name = module;
       entry.first = freqByLower.size();
     }
-    entry.count += 1;
+    const std::size_t depth =
+      i < normalizedSignals.probable_frame_depths.size() ? normalizedSignals.probable_frame_depths[i] : i;
+    entry.count += internal::policy::CallstackFrameWeight(depth);
   }
 
   if (freqByLower.empty()) {

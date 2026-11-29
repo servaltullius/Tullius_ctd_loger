@@ -745,6 +745,44 @@ bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view f
          candidate.supporting_families.end();
 }
 
+const ActionableCandidate* FindConflictPeer(const std::vector<ActionableCandidate>& candidates)
+{
+  if (candidates.size() < 2u) {
+    return nullptr;
+  }
+  const auto& top = candidates[0];
+  if (top.status_id != "conflicting") {
+    return &candidates[1];
+  }
+  // Prefer a candidate that was itself marked conflicting.
+  for (std::size_t i = 1u; i < candidates.size(); ++i) {
+    if (candidates[i].has_conflict) {
+      return &candidates[i];
+    }
+  }
+  // When only candidates[0] was marked conflicting (e.g. the peer kept
+  // "related" via corroborated stack+frame support), find the peer that
+  // actually owns the conflicting signal family.
+  for (const auto& family : top.conflicting_families) {
+    const ActionableCandidate* best = nullptr;
+    for (std::size_t i = 1u; i < candidates.size(); ++i) {
+      const auto& cand = candidates[i];
+      if (!CandidateHasFamily(cand, family)) {
+        continue;
+      }
+      if (!best) {
+        best = &cand;
+      } else if (family == "actionable_stack" && cand.stack_weight > best->stack_weight) {
+        best = &cand;
+      }
+    }
+    if (best) {
+      return best;
+    }
+  }
+  return &candidates[1];
+}
+
 std::wstring DescribeCandidateFamily(std::string_view familyId, bool en)
 {
   if (familyId == "crash_logger_frame") {

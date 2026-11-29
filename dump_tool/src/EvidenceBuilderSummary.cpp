@@ -578,7 +578,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
   const bool topSuspectIsSystem = (topSuspect != nullptr) &&
     minidump::IsSystemishModuleAt(topSuspect->module_filename, topSuspect->module_path);
   const ActionableCandidate* topCandidate = !r.actionable_candidates.empty() ? &r.actionable_candidates[0] : nullptr;
-  const ActionableCandidate* secondCandidate = (r.actionable_candidates.size() > 1u) ? &r.actionable_candidates[1] : nullptr;
+  const ActionableCandidate* secondCandidate = FindConflictPeer(r.actionable_candidates);
   const std::wstring topCandidateConf = topCandidate && !topCandidate->confidence.empty()
     ? topCandidate->confidence
     : ConfidenceText(lang, topCandidate ? topCandidate->confidence_level : i18n::ConfidenceLevel::kUnknown);

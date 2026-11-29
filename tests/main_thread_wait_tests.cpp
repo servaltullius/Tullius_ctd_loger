@@ -903,6 +903,27 @@ void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
   skydiag::dump_tool::ApplyEngineLockDeadlockVerdict(deadlockWait);
   assert(!deadlockWait.blocked_thread_wct_running);
   assert(!IsBlockedGameThreadActivelyRunning(deadlockWait));
+
+  // A WCT-running plugin worker (priority 2+3 = 5) at pluginIndex 6 must still
+  // outrank an engine_call_path thread (priority 6) at pluginIndex 5.
+  auto deepRunningWorker = Thread(55010u, {
+    System(L"ntdll.dll", L"NtWriteFile", 0x14),
+    System(L"ucrtbase.dll", L"fwrite", 0x40),
+    System(L"ucrtbase.dll", L"fflush", 0x20),
+    System(L"ucrtbase.dll", L"fflush", 0x20),
+    System(L"ucrtbase.dll", L"fflush", 0x20),
+    System(L"ucrtbase.dll", L"fflush", 0x20),
+    Plugin(L"ActiveWorker.dll", L"Active Worker"),
+    GameExe(),
+  });
+  deepRunningWorker.wct_actively_running = true;
+  auto callPathThread = EngineAboveUpscaler(55011u);  // pluginIndex == 5
+  auto wait4 = EngineSyncWait();
+  FindBlockedGameThread(wait4, { callPathThread, deepRunningWorker });
+  assert(wait4.blocked_thread_tid == 55010u);
+  assert(wait4.blocked_module == L"ActiveWorker.dll");
+  assert(wait4.blocked_state == "running_in_plugin");
+  assert(wait4.blocked_thread_wct_running);
 }
 
 }  // namespace
