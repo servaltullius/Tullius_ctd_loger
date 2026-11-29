@@ -2,6 +2,48 @@
 
 > **버전 갭 안내:** v0.2.7, v0.2.24, v0.2.38은 RC(Release Candidate)만 배포 후 정식 릴리즈 없이 다음 버전으로 넘어간 번호입니다.
 
+## v0.2.81 (미배포)
+
+`v0.2.81-rc1\~rc2`를 정식으로 내는 릴리즈입니다. rc2 이후에는 배포되는 파일의 코드가 바뀌지 않았습니다(CHANGELOG와 문서만). `v0.2.80`에서 올리면 플러그인, Helper, 분석기, 뷰어가 모두 바뀝니다(SharedLayout protocol v4 그대로, 새 설정 없음). ZIP 전체를 설치해 주세요. MO2에서 새 모드로 설치했다면 이전 버전 모드는 꺼 주세요.
+
+버전 번호가 0.2.81로 올라서, `v0.2.80` 이전 버전이 분석해 둔 덤프는 뷰어에서 열 때 한 번 다시 분석합니다. `rc1\~rc2`로 분석해 둔 덤프는 버전 번호가 같아서 자동으로 다시 분석하지 않으며, 분석 결과도 같습니다.
+
+### 한눈에 보기
+- **다른 예외를 처리하던 중 난 크래시를 알아봅니다(ADR-0039).** 크래시 스레드의 스택에서 `KiUserExceptionDispatcher`가 남긴 처리 중이던 예외의 CONTEXT·EXCEPTION_RECORD를 읽어 그 모듈을 먼저 의심하고(가능성 최대 중간), 처리기 쪽에만 있는 모듈은 뒤에 낮음으로 둡니다.
+- **스택 오버플로를 다른 모드의 예외 처리기보다 먼저 기록합니다(ADR-0037).** 스택 오버플로 전용 앞단 가드(`StackOverflowFrontGuard`)를 두고 SKSE 로드·세이브 로드 단계마다 맨 앞으로 다시 올려, 앞자리 처리기가 남은 스택을 다 쓰기 전에 덤프를 남깁니다(실게임 F9 확인).
+- **기록된 크래시 없이 끝난 게임은, Windows가 적은 오류 위치를 Helper 로그에 남깁니다(ADR-0038).** Application 로그 이벤트 1000에서 이 게임 프로세스(PID·생성 시각 일치)의 예외 코드·모듈·버전·오프셋을 찾아 `SkyrimDiagHelper.log`에 한 줄 적습니다.
+- **뷰어 사용성과 안정성을 다듬었습니다(PR #363).** 분석 중 창 닫기 시 백그라운드 분석 프로세스 즉시 취소 및 닫힌 창 갱신 방지, 보조 덤프·세션 Helper 로그 바로 열기 버튼과 헤더 2줄 분리, 불변 덤프 해시 재사용 및 파일 공유 모드 통일, Crash Logger 로그 읽기 64 MiB 상한을 더했습니다.
+
+### 수정
+**플러그인**
+- 스택 오버플로 전용 벡터 예외 처리기(`StackOverflowFrontGuard`) 추가, `CrashHookMode` 1·2에서 기록 시 `min(UnhandledCrashHoldMs, 5000)`ms 동안 Helper 덤프 완료 대기, `kPostLoad`·`kPostPostLoad`·`kInputLoaded`·`kDataLoaded`·`kPostLoadGame`·`kNewGame` 때 맨 앞 재승격(ADR-0037).
+
+**Helper**
+- 크래시 기록 없는 비정상 종료(종료 중 멈춤, 응답 없음 종료 `0xCFFFFFFF` 제외, 미기록 비정상 종료)에서 Windows 이벤트 1000을 조회해 `SkyrimDiagHelper.log`에 한 줄 추가(ADR-0038).
+
+**분석기**
+- `ntdll!KiUserExceptionDispatcher` 프레임의 스택 포인터에서 처리 중이던 예외를 읽어 용의자·빠른 답·결론(`[예외 처리 중 크래시]`)·근거·리포트·요약 JSON(`exception.earlier_exception`)에 반영하고 처리기 쪽에만 있는 모듈의 Crash Logger 프레임 신호는 배제(ADR-0039).
+- `ReadWholeFileUtf8`에 기본 64 MiB 상한 추가(PR #363).
+
+**뷰어(WinUI)**
+- 창 닫힘(`Closed`) 시 진행 중인 분석 취소 및 닫힌 창 컨트롤 접근 차단, `incident.second_fault.dump_filename` 기반 **보조 덤프 열기** 버튼과 `<덤프 이름>_HelperLog.txt` 기반 **Helper 로그 열기** 버튼 추가(조건부 3버튼 헤더 2줄 분리), 크기·수정 시각 불변 시 해시 재사용 및 `FileShare.ReadWrite | FileShare.Delete` 통일(PR #363).
+
+**문서(내부)**
+- ADR-0037(2026-11-29 F9 실게임 확인 포함)·0038·0039, `README.md`·`docs/README_KO.md`, `docs/DEVELOPMENT.md:4` 오기 수정, 넥서스 설명 v0.2.80 반영.
+
+### 노트 정정
+- `rc2` 노트에서 F9 실게임 확인을 `"Helper는 0xC00000FD(CrashTester.dll+0x6af38)로 기록했고"`로 축약했으나, Helper 로그에는 원시 주소(`0x00007FFBDB91AF38`, `tid=36360`)가 남고 `CrashTester.dll+0x6af38`은 분석기 리포트가 해석한 값입니다.
+
+### 실게임에서 확인한 것
+- **`v0.2.81-rc2` 공개 패키지(2026-11-29)**: 공식 ZIP MO2 설치 후 뷰어 새 기능 및 2026-11-28 실제 CTD 덤프 재분석 정상 확인.
+- **`v0.2.81-rc1` 공개 패키지(2026-11-29)**: 프레임 생성 DLL(`nvngx_dlssg.dll`) 로드 상태에서 `Ctrl+Shift+F9` 실게임 덤프(`SkyrimDiag_Crash_20261129_084536_675.dmp`, 76.7 MB, `0xC00000FD`, `CrashTester.dll!Recurse`) 정상 생성 확인 및 일반 플레이 `exit_code=0` 확인.
+- **시험 빌드(2026-11-28)**: 10:02 실제 CTD(`Precision.dll` → `nvngx_dlssg.dll` 힙 손상) 정상 기록 및 `v0.2.81` 분석기 `[예외 처리 중 크래시]` 재분석 확인.
+- 실게임 미확인: 새로 생긴 미기록 종료에서의 WER 1000 줄 및 Win10 위치 기반 형식(ADR-0038), 새로 생긴 크래시에서의 `[예외 처리 중 크래시]` 실게임 판정(ADR-0039), 및 `v0.2.80` 누적 미확인 목록.
+
+### 검증
+- 배포 코드는 `v0.2.81-rc2`(`3eed069`)와 동일. Windows `133/133`, WSL Linux `91/91`, PR #358\~#360 및 #363 필수 CI 통과, 보관 덤프 51개 + 2026-11-28 덤프 재분석 검증, 독립 적대적 검수 완료.
+- 로컬 패키징: `Tullius_ctd_loger_v0.2.81.zip` (`--no-pdb`, `90,203,029` bytes, 525 entries, PDB 0개, `97f8a24`), Release hard gate(clean provenance 강제): `[gate] OK`.
+
 ## v0.2.81-rc2 (2026-11-29)
 
 `v0.2.81-rc1` 이후의 뷰어 개선과 작은 정리(PR #363)를 더한 테스트용 프리릴리즈입니다. `v0.2.81-rc1`에서 플러그인과 Helper 코드는 바뀌지 않았고, 뷰어와 분석기(Crash Logger 로그 읽기 상한)가 바뀌었습니다(SharedLayout protocol v4 그대로, 새 설정 없음). `v0.2.80`에서 올리면 rc1의 변경(PR #358, #359, #360)까지 모두 포함됩니다. ZIP 전체를 설치해 주세요. MO2에서 새 모드로 설치했다면 이전 버전 모드는 꺼 주세요.
