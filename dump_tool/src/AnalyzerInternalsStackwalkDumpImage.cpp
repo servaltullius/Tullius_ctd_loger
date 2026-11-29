@@ -63,24 +63,23 @@ bool LocalFileMatchesModule(const minidump::ModuleInfo& module)
 }
 
 DumpImageData::DumpImageData(const MinidumpMemoryView& memory, const std::vector<minidump::ModuleInfo>& modules)
-  : memory_(memory), modules_(&modules)
+  : memory_(&memory), modules_(&modules)
 {
-  memory_.image_fallback = nullptr;
-  memory_.dump_images = nullptr;
 }
 
 bool DumpImageData::Read(std::uint64_t addr, void* dst, std::size_t n) const
 {
   std::size_t got = 0;
-  return memory_.Read(addr, dst, n, got) && got == n;
+  return memory_ && memory_->ReadDump(addr, dst, n, got) && got == n;
 }
 
 const minidump::ModuleInfo* DumpImageData::ModuleFor(std::uint64_t addr) const
 {
-  for (const auto& module : *modules_) {
-    if (addr >= module.base && addr < module.end) {
-      return &module;
-    }
+  if (!modules_ || modules_->empty()) {
+    return nullptr;
+  }
+  if (const auto idx = minidump::FindModuleIndexForAddress(*modules_, addr)) {
+    return &(*modules_)[*idx];
   }
   return nullptr;
 }
@@ -236,6 +235,39 @@ void AddDumpExportSymbols(const SymSession& session, const DumpImageData& images
     return;
   }
   for (const auto* module : session.virtualModules) {
+    for (const auto& item : images.ReadExports(*module)) {
+      std::wstring name(item.name.begin(), item.name.end());
+      SymAddSymbolW(session.process, module->base, name.c_str(), module->base + item.rva, item.size, 0);
+    }
+  }
+}
+
+void EnsureDumpExportSymbolsForAddresses(
+  const SymSession& session,
+  const DumpImageData& images,
+  const std::vector<minidump::ModuleInfo>& modules,
+  const std::vector<std::uint64_t>& pcs,
+  std::unordered_set<std::uint64_t>& loadedVirtualBases,
+  std::size_t maxFrames)
+{
+  if (!session.ok || !session.process || session.virtualModulesByBase.empty()) {
+    return;
+  }
+  const std::size_t limit = maxFrames == 0 ? pcs.size() : std::min(pcs.size(), maxFrames);
+  for (std::size_t i = 0; i < limit; ++i) {
+    const auto idx = minidump::FindModuleIndexForAddress(modules, pcs[i]);
+    if (!idx) {
+      continue;
+    }
+    const std::uint64_t base = modules[*idx].base;
+    if (!loadedVirtualBases.insert(base).second) {
+      continue;
+    }
+    const auto it = session.virtualModulesByBase.find(base);
+    if (it == session.virtualModulesByBase.end() || !it->second) {
+      continue;
+    }
+    const auto* module = it->second;
     for (const auto& item : images.ReadExports(*module)) {
       std::wstring name(item.name.begin(), item.name.end());
       SymAddSymbolW(session.process, module->base, name.c_str(), module->base + item.rva, item.size, 0);

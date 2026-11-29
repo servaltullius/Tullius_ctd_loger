@@ -320,17 +320,25 @@ std::vector<DumpObject> ReadDumpObjects(
   std::uint64_t dumpSize,
   const std::vector<minidump::ThreadRecord>& threads,
   const std::vector<minidump::ModuleInfo>& modules,
-  const CONTEXT& context)
+  const CONTEXT& context,
+  const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory)
 {
-  internal::stackwalk_internal::MinidumpMemoryView memory;
-  if (!memory.Init(dumpBase, dumpSize, &threads)) {
+  internal::stackwalk_internal::MinidumpMemoryView ownedMemory;
+  const internal::stackwalk_internal::MinidumpMemoryView* memoryPtr = sharedDumpMemory;
+  if (!memoryPtr) {
+    if (!ownedMemory.Init(dumpBase, dumpSize, &threads)) {
+      return {};
+    }
+    memoryPtr = &ownedMemory;
+  } else if (memoryPtr->ActiveRanges().empty()) {
     return {};
   }
+  const auto& memory = *memoryPtr;
   // Dump memory only: the local module files must not stand in for what the
   // game held at the crash.
   const auto read = [&memory](std::uint64_t address, void* destination, std::size_t size) {
     std::size_t got = 0;
-    return memory.Read(address, destination, size, got) && got == size;
+    return memory.ReadDump(address, destination, size, got) && got == size;
   };
 
   std::vector<DumpObject> objects;
@@ -371,16 +379,27 @@ std::optional<DumpObject> ReadDumpFormById(
   const std::vector<minidump::ThreadRecord>& threads,
   const std::vector<minidump::ModuleInfo>& modules,
   std::uint64_t allFormsSlot,
-  std::uint32_t formId)
+  std::uint32_t formId,
+  const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory)
 {
-  internal::stackwalk_internal::MinidumpMemoryView memory;
-  if (allFormsSlot == 0u || !memory.Init(dumpBase, dumpSize, &threads)) {
+  if (allFormsSlot == 0u) {
     return std::nullopt;
   }
+  internal::stackwalk_internal::MinidumpMemoryView ownedMemory;
+  const internal::stackwalk_internal::MinidumpMemoryView* memoryPtr = sharedDumpMemory;
+  if (!memoryPtr) {
+    if (!ownedMemory.Init(dumpBase, dumpSize, &threads)) {
+      return std::nullopt;
+    }
+    memoryPtr = &ownedMemory;
+  } else if (memoryPtr->ActiveRanges().empty()) {
+    return std::nullopt;
+  }
+  const auto& memory = *memoryPtr;
   // Dump memory only, as ReadDumpObjects.
   const auto read = [&memory](std::uint64_t address, void* destination, std::size_t size) {
     std::size_t got = 0;
-    return memory.Read(address, destination, size, got) && got == size;
+    return memory.ReadDump(address, destination, size, got) && got == size;
   };
   const auto form = skydiag::form_map::FindForm(read, allFormsSlot, formId);
   if (!form) {

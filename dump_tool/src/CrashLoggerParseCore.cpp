@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <sstream>
 #include <unordered_map>
 
 namespace skydiag::dump_tool {
@@ -66,34 +65,86 @@ bool IsBetterCrashLoggerPairCandidate(
   return candidateStablePath < bestStablePath;
 }
 
+namespace {
+
+inline char ToLowerAsciiChar(char c) noexcept
+{
+  const unsigned char uc = static_cast<unsigned char>(c);
+  return (uc >= 'A' && uc <= 'Z') ? static_cast<char>(uc + ('a' - 'A')) : c;
+}
+
+std::size_t FindCaseInsensitiveAscii(std::string_view haystack, std::string_view needle, std::size_t startPos = 0) noexcept
+{
+  if (startPos > haystack.size()) {
+    return std::string_view::npos;
+  }
+  if (needle.empty()) {
+    return startPos;
+  }
+  if (needle.size() > haystack.size() - startPos) {
+    return std::string_view::npos;
+  }
+  const char firstLower = ToLowerAsciiChar(needle[0]);
+  const std::size_t limit = haystack.size() - needle.size();
+  for (std::size_t i = startPos; i <= limit; ++i) {
+    if (ToLowerAsciiChar(haystack[i]) != firstLower) {
+      continue;
+    }
+    std::size_t j = 1;
+    while (j < needle.size() && ToLowerAsciiChar(haystack[i + j]) == ToLowerAsciiChar(needle[j])) {
+      ++j;
+    }
+    if (j == needle.size()) {
+      return i;
+    }
+  }
+  return std::string_view::npos;
+}
+
+bool NextLineAscii(std::string_view& remaining, std::string_view& line) noexcept
+{
+  if (remaining.empty()) {
+    return false;
+  }
+  const std::size_t eol = remaining.find('\n');
+  if (eol == std::string_view::npos) {
+    line = remaining;
+    remaining = {};
+  } else {
+    line = remaining.substr(0, eol);
+    remaining.remove_prefix(eol + 1);
+  }
+  if (!line.empty() && line.back() == '\r') {
+    line.remove_suffix(1);
+  }
+  return true;
+}
+
+}  // namespace
+
 std::optional<std::string> ParseCrashLoggerVersionAscii(std::string_view logUtf8)
 {
-  std::istringstream iss{ std::string(logUtf8) };
-  std::string line;
+  std::string_view remaining = logUtf8;
+  std::string_view line;
 
   // The first line is typically: "CrashLoggerSSE vX.Y.Z"
-  for (int i = 0; i < 32 && std::getline(iss, line); i++) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
-
-    const std::string lower = AsciiLower(line);
-    const auto clPos = lower.find("crashloggersse");
-    if (clPos == std::string::npos) {
+  for (int i = 0; i < 32 && NextLineAscii(remaining, line); i++) {
+    const auto clPos = FindCaseInsensitiveAscii(line, "crashloggersse");
+    if (clPos == std::string_view::npos) {
       continue;
     }
 
-    const auto vPos = lower.find('v', clPos);
-    if (vPos == std::string::npos || vPos + 1 >= lower.size()) {
+    const auto vPos = FindCaseInsensitiveAscii(line, "v", clPos);
+    if (vPos == std::string_view::npos || vPos + 1 >= line.size()) {
       continue;
     }
-    if (!std::isdigit(static_cast<unsigned char>(lower[vPos + 1]))) {
+    if (!std::isdigit(static_cast<unsigned char>(line[vPos + 1]))) {
       continue;
     }
 
     std::size_t end = vPos + 1;
-    while (end < lower.size()) {
-      const unsigned char c = static_cast<unsigned char>(lower[end]);
+    while (end < line.size()) {
+      const unsigned char c = static_cast<unsigned char>(line[end]);
       if (!(std::isdigit(c) || c == '.' || c == '-' || std::isalpha(c))) {
         break;
       }
@@ -103,7 +154,7 @@ std::optional<std::string> ParseCrashLoggerVersionAscii(std::string_view logUtf8
     if (end <= vPos + 1) {
       continue;
     }
-    return line.substr(vPos, end - vPos);
+    return std::string(line.substr(vPos, end - vPos));
   }
 
   return std::nullopt;
@@ -142,12 +193,7 @@ std::string_view TrimAscii(std::string_view s)
 
 bool ContainsCaseInsensitiveAscii(std::string_view haystack, std::string_view needle)
 {
-  if (needle.empty()) {
-    return true;
-  }
-  const std::string h = AsciiLower(haystack);
-  const std::string n = AsciiLower(needle);
-  return h.find(n) != std::string::npos;
+  return FindCaseInsensitiveAscii(haystack, needle) != std::string_view::npos;
 }
 
 bool StartsWithCaseInsensitiveAscii(std::string_view s, std::string_view prefix)
@@ -284,14 +330,12 @@ bool LooksLikeCrashLoggerLogTextCore(std::string_view utf8Prefix)
 
 std::optional<std::string_view> TryExtractModulePlusOffsetTokenAscii(std::string_view line)
 {
-  const auto lower = AsciiLower(line);
-
-  auto pos = lower.find(".dll+");
+  auto pos = FindCaseInsensitiveAscii(line, ".dll+");
   std::size_t plusLen = 5;
-  if (pos == std::string::npos) {
-    pos = lower.find(".exe+");
+  if (pos == std::string_view::npos) {
+    pos = FindCaseInsensitiveAscii(line, ".exe+");
   }
-  if (pos == std::string::npos) {
+  if (pos == std::string_view::npos) {
     return std::nullopt;
   }
 
@@ -478,12 +522,9 @@ bool IsCrashLoggerThreadDumpHeaderLineAscii(std::string_view line)
 
 bool HasCrashLoggerThreadDumpHeaderAscii(std::string_view logUtf8)
 {
-  std::istringstream iss{ std::string(logUtf8) };
-  std::string line;
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  std::string_view remaining = logUtf8;
+  std::string_view line;
+  while (NextLineAscii(remaining, line)) {
     if (IsCrashLoggerThreadDumpHeaderLineAscii(line)) {
       return true;
     }
@@ -546,17 +587,14 @@ CrashLoggerThreadDumpProgress ParseCrashLoggerThreadDumpProgressAscii(std::strin
 
 std::optional<CrashLoggerCppExceptionDetails> ParseCrashLoggerCppExceptionDetailsAscii(std::string_view logUtf8)
 {
-  std::istringstream iss{ std::string(logUtf8) };
-  std::string line;
+  std::string_view remaining = logUtf8;
+  std::string_view line;
 
   bool inBlock = false;
   CrashLoggerCppExceptionDetails out{};
   bool gotAny = false;
 
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  while (NextLineAscii(remaining, line)) {
 
     if (!inBlock) {
       if (ContainsCaseInsensitiveAscii(line, "c++ exception:")) {
@@ -629,18 +667,15 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
            isSystemNamedMod(module, TryExtractFrameAddressAscii(lineText));
   };
 
-  std::istringstream iss{ std::string(logUtf8) };
-  std::string line;
+  std::string_view remaining = logUtf8;
+  std::string_view line;
   bool inProbableCallStack = false;
   bool mixedProbableRows = false;
   bool allowDirectFaultScan = true;
   std::vector<StackFrameKind> rowKinds;  // every probable call-stack row
   std::vector<std::size_t> moduleRows;   // the row of each probable_modules_in_order entry
 
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  while (NextLineAscii(remaining, line)) {
 
     if (allowDirectFaultScan &&
         out.direct_fault_module.empty() &&
@@ -821,15 +856,12 @@ std::vector<std::string> ParseCrashLoggerTopModulesAsciiLower(std::string_view l
 
   std::unordered_map<std::string, std::uint32_t> freq;
   std::unordered_map<std::string, std::size_t> firstSeen;  // ties keep stack order
-  std::istringstream iss{ std::string(logUtf8) };
-  std::string line;
+  std::string_view remaining = logUtf8;
+  std::string_view line;
 
   bool inThreadCallstack = false;
 
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  while (NextLineAscii(remaining, line)) {
 
     if (!inThreadCallstack) {
       if (EqualsCaseInsensitiveAscii(TrimAscii(line), "CALLSTACK:")) {
@@ -1263,14 +1295,11 @@ std::string ExtractLocation(std::string_view trimmed)
 std::vector<std::string> ParseCrashLoggerObjectTypesAscii(std::string_view logUtf8)
 {
   std::vector<std::string> types;
-  std::istringstream iss{ std::string(logUtf8) };
-  std::string line;
+  std::string_view remaining = logUtf8;
+  std::string_view line;
   enum class Section { kOther, kObjects, kRegisters, kCppException };
   Section section = Section::kOther;
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  while (NextLineAscii(remaining, line)) {
     const bool isHeader = !line.empty() && line.front() != '\t' && line.front() != ' ' && line.back() == ':';
     if (isHeader) {
       section = ContainsCaseInsensitiveAscii(line, "POSSIBLE RELEVANT OBJECTS") ? Section::kObjects
@@ -1370,8 +1399,8 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
   std::vector<CrashLoggerObjectRef> results;
   if (logUtf8.empty()) return results;
 
-  std::istringstream iss{std::string(logUtf8)};
-  std::string line;
+  std::string_view remaining = logUtf8;
+  std::string_view line;
 
   enum class Section { kNone, kPossibleObjects, kRegisters };
   Section section = Section::kNone;
@@ -1382,8 +1411,7 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
   std::string registerFormId;
   std::size_t registerRefStart = 0;
 
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') line.pop_back();
+  while (NextLineAscii(remaining, line)) {
 
     // Section detection
     if (ContainsCaseInsensitiveAscii(line, "POSSIBLE RELEVANT OBJECTS")) {

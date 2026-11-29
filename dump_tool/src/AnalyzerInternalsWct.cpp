@@ -191,6 +191,211 @@ bool IsBlockedWithoutWaitObject(const nlohmann::json& threads, std::uint32_t tid
          JsonValueOr(nodesIt->front(), "objectStatus", 0u) == kWctObjectStatusBlocked;
 }
 
+struct CachedWctEntry
+{
+  std::string raw;
+  bool valid_object = false;
+  nlohmann::json doc;
+  bool summary_computed = false;
+  std::optional<WctFreezeSummary> summary;
+};
+
+constexpr std::size_t kMaxCachedWctBytes = std::size_t{ 4 } * 1024u * 1024u;
+
+CachedWctEntry* GetOrParseCachedWct(std::string_view wctJsonUtf8, CachedWctEntry& uncachedOut)
+{
+  if (wctJsonUtf8.empty()) {
+    return nullptr;
+  }
+  const auto populate = [](CachedWctEntry& entry, std::string_view text, bool storeRaw) {
+    entry.raw.clear();
+    if (storeRaw) {
+      entry.raw.assign(text.data(), text.size());
+    }
+    entry.valid_object = false;
+    entry.summary_computed = false;
+    entry.summary.reset();
+    entry.doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+    if (!entry.doc.is_discarded() && entry.doc.is_object()) {
+      entry.valid_object = true;
+    } else {
+      entry.doc = nlohmann::json{};
+    }
+  };
+  if (wctJsonUtf8.size() > kMaxCachedWctBytes) {
+    populate(uncachedOut, wctJsonUtf8, /*storeRaw=*/false);
+    return uncachedOut.valid_object ? &uncachedOut : nullptr;
+  }
+  thread_local CachedWctEntry tlsCache;
+  if (tlsCache.raw != wctJsonUtf8) {
+    populate(tlsCache, wctJsonUtf8, /*storeRaw=*/true);
+  }
+  return tlsCache.valid_object ? &tlsCache : nullptr;
+}
+
+WctFreezeSummary BuildWctFreezeSummaryFromObject(const nlohmann::json& j)
+{
+  WctFreezeSummary summary{};
+  summary.has = true;
+  summary.capture_passes = JsonValueOr(j, "capture_passes", 0u);
+  summary.cycle_consensus = JsonValueOr(j, "cycle_consensus", false);
+  summary.consistent_loading_signal = JsonValueOr(j, "consistent_loading_signal", false);
+  summary.longest_wait_tid_consensus =
+    LongestWaiterConsensusFromPasses(j).value_or(JsonValueOr(j, "longest_wait_tid_consensus", false));
+
+  const auto repeatedCycleIt = j.find("repeated_cycle_tids");
+  if (repeatedCycleIt != j.end() && repeatedCycleIt->is_array()) {
+    for (const auto& tidValue : *repeatedCycleIt) {
+      if (!tidValue.is_number_unsigned()) {
+        continue;
+      }
+      const auto tid = tidValue.get<std::uint32_t>();
+      if (tid != 0u) {
+        summary.repeated_cycle_tids.push_back(tid);
+      }
+    }
+  }
+
+  const auto threadsIt = j.find("threads");
+  if (threadsIt != j.end() && threadsIt->is_array()) {
+    summary.threads = static_cast<int>(threadsIt->size());
+    for (const auto& t : *threadsIt) {
+      if (!t.is_object()) {
+        continue;
+      }
+      const auto tid = JsonValueOr(t, "tid", 0u);
+      if (JsonValueOr(t, "isCycle", false)) {
+        summary.cycles++;
+        if (tid != 0u) {
+          summary.cycle_thread_ids.push_back(tid);
+        }
+      }
+    }
+    const auto waiter = FindLongestWaiter(*threadsIt);
+    summary.longest_wait_tid = waiter.tid();
+    summary.longest_wait_start_tick = waiter.wait_start_tick();
+  }
+
+  const auto dialogsIt = j.find("modal_dialogs");
+  if (dialogsIt != j.end() && dialogsIt->is_array()) {
+    summary.modal_dialogs_captured = true;
+    for (const auto& d : *dialogsIt) {
+      if (!d.is_object()) {
+        continue;
+      }
+      const auto tidIt = d.find("tid");
+      if (tidIt == d.end() || !tidIt->is_number_unsigned()) {
+        continue;
+      }
+      WctModalDialog dialog{};
+      dialog.tid = tidIt->get<std::uint32_t>();
+      if (dialog.tid == 0u) {
+        continue;
+      }
+      if (const auto it = d.find("title"); it != d.end() && it->is_string()) {
+        dialog.title = it->get<std::string>();
+      }
+      if (const auto it = d.find("text"); it != d.end() && it->is_string()) {
+        dialog.text = it->get<std::string>();
+      }
+      if (const auto it = d.find("has_owner"); it != d.end() && it->is_boolean()) {
+        dialog.has_owner = it->get<bool>();
+      }
+      if (const auto it = d.find("owner_disabled"); it != d.end() && it->is_boolean()) {
+        dialog.owner_disabled = it->get<bool>();
+      }
+      summary.modal_dialogs.push_back(std::move(dialog));
+    }
+  }
+
+  const auto capIt = j.find("capture");
+  if (capIt != j.end() && capIt->is_object()) {
+    summary.has_capture = true;
+    summary.capture_kind = JsonValueOr(*capIt, "kind", std::string{});
+    summary.secondsSinceHeartbeat = JsonValueOr(*capIt, "secondsSinceHeartbeat", 0.0);
+    summary.thresholdSec = JsonValueOr(*capIt, "thresholdSec", 0u);
+    summary.isLoading = JsonValueOr(*capIt, "isLoading", false);
+    summary.gameWindow = ParseWctGameWindowState(*capIt);
+    summary.pss_snapshot_requested = JsonValueOr(*capIt, "pss_snapshot_requested", false);
+    summary.pss_snapshot_used = JsonValueOr(*capIt, "pss_snapshot_used", false);
+    summary.pss_snapshot_capture_ms = JsonValueOr(*capIt, "pss_snapshot_capture_ms", 0u);
+    summary.pss_snapshot_status = JsonValueOr(*capIt, "pss_snapshot_status", std::string{});
+    summary.dump_transport = JsonValueOr(*capIt, "dump_transport", std::string{});
+    summary.suggestsHang =
+      (summary.capture_kind == "hang") ||
+      (summary.thresholdSec > 0u && summary.secondsSinceHeartbeat >= static_cast<double>(summary.thresholdSec)) ||
+      IsManualCaptureOfStalledGame(summary.capture_kind, summary.secondsSinceHeartbeat, summary.gameWindow);
+  }
+
+  return summary;
+}
+
+std::uint32_t CountStableContextSwitchesFromJson(
+  const nlohmann::json& json,
+  const std::vector<std::uint32_t>& targetTids)
+{
+  const auto passesIt = json.find("passes");
+  if (passesIt == json.end() || !passesIt->is_array() || passesIt->size() < 2u) {
+    return 0u;
+  }
+
+  const std::unordered_set<std::uint32_t> targets(targetTids.begin(), targetTids.end());
+  const auto readPass = [&](const nlohmann::json& pass) {
+    std::unordered_map<std::uint32_t, std::uint64_t> switchesByTid;
+    if (!pass.is_object() || !JsonValueOr(pass, "capture_usable", false)) {
+      return switchesByTid;
+    }
+    const auto threadsIt = pass.find("threads");
+    if (threadsIt == pass.end() || !threadsIt->is_array()) {
+      return switchesByTid;
+    }
+    for (const auto& thread : *threadsIt) {
+      if (!thread.is_object()) {
+        continue;
+      }
+      const std::uint32_t tid = JsonValueOr(thread, "tid", 0u);
+      if (tid == 0u || !targets.contains(tid)) {
+        continue;
+      }
+      const auto nodesIt = thread.find("nodes");
+      if (nodesIt == thread.end() || !nodesIt->is_array()) {
+        continue;
+      }
+      for (const auto& node : *nodesIt) {
+        if (!node.is_object()) {
+          continue;
+        }
+        const auto threadIt = node.find("thread");
+        if (threadIt == node.end() || !threadIt->is_object()) {
+          continue;
+        }
+        const auto threadIdIt = threadIt->find("threadId");
+        const auto switchesIt = threadIt->find("contextSwitches");
+        if (threadIdIt == threadIt->end() || !threadIdIt->is_number_unsigned() ||
+            switchesIt == threadIt->end() || !switchesIt->is_number_unsigned() ||
+            threadIdIt->get<std::uint32_t>() != tid) {
+          continue;
+        }
+        switchesByTid[tid] = switchesIt->get<std::uint64_t>();
+        break;
+      }
+    }
+    return switchesByTid;
+  };
+
+  const auto first = readPass(passesIt->front());
+  const auto last = readPass(passesIt->back());
+  std::uint32_t stable = 0u;
+  for (const auto tid : targets) {
+    const auto firstIt = first.find(tid);
+    const auto lastIt = last.find(tid);
+    if (firstIt != first.end() && lastIt != last.end() && firstIt->second == lastIt->second) {
+      ++stable;
+    }
+  }
+  return stable;
+}
+
 }  // namespace
 
 std::optional<WctLockOwner> FindWctLockOwner(std::string_view wctJsonUtf8, std::uint32_t waiterTid)
@@ -199,10 +404,12 @@ std::optional<WctLockOwner> FindWctLockOwner(std::string_view wctJsonUtf8, std::
     return std::nullopt;
   }
   try {
-    const auto j = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
-    if (!j.is_object()) {
+    CachedWctEntry uncached;
+    const auto* entry = GetOrParseCachedWct(wctJsonUtf8, uncached);
+    if (!entry) {
       return std::nullopt;
     }
+    const auto& j = entry->doc;
     const auto threadsIt = j.find("threads");
     if (threadsIt == j.end()) {
       return std::nullopt;
@@ -244,7 +451,7 @@ std::optional<WctLockOwner> FindWctLockOwner(std::string_view wctJsonUtf8, std::
       owner.confirmed = agree;
     }
     owner.owner_context_switches_stable =
-      CountWctThreadsWithStableContextSwitches(wctJsonUtf8, { owner.owner_tid }) == 1u;
+      CountStableContextSwitchesFromJson(j, { owner.owner_tid }) == 1u;
     return owner;
   } catch (...) {
     return std::nullopt;
@@ -258,104 +465,19 @@ std::optional<WctFreezeSummary> TryParseWctFreezeSummary(std::string_view wctJso
   }
 
   try {
-    const auto j = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
-    if (!j.is_object()) {
+    CachedWctEntry uncached;
+    auto* entry = GetOrParseCachedWct(wctJsonUtf8, uncached);
+    if (!entry) {
       return std::nullopt;
     }
-
-    WctFreezeSummary summary{};
-    summary.has = true;
-    summary.capture_passes = JsonValueOr(j, "capture_passes", 0u);
-    summary.cycle_consensus = JsonValueOr(j, "cycle_consensus", false);
-    summary.consistent_loading_signal = JsonValueOr(j, "consistent_loading_signal", false);
-    summary.longest_wait_tid_consensus =
-      LongestWaiterConsensusFromPasses(j).value_or(JsonValueOr(j, "longest_wait_tid_consensus", false));
-
-    const auto repeatedCycleIt = j.find("repeated_cycle_tids");
-    if (repeatedCycleIt != j.end() && repeatedCycleIt->is_array()) {
-      for (const auto& tidValue : *repeatedCycleIt) {
-        if (!tidValue.is_number_unsigned()) {
-          continue;
-        }
-        const auto tid = tidValue.get<std::uint32_t>();
-        if (tid != 0u) {
-          summary.repeated_cycle_tids.push_back(tid);
-        }
+    if (entry != &uncached) {
+      if (!entry->summary_computed) {
+        entry->summary = BuildWctFreezeSummaryFromObject(entry->doc);
+        entry->summary_computed = true;
       }
+      return entry->summary;
     }
-
-    const auto threadsIt = j.find("threads");
-    if (threadsIt != j.end() && threadsIt->is_array()) {
-      summary.threads = static_cast<int>(threadsIt->size());
-      for (const auto& t : *threadsIt) {
-        if (!t.is_object()) {
-          continue;
-        }
-        const auto tid = JsonValueOr(t, "tid", 0u);
-        if (JsonValueOr(t, "isCycle", false)) {
-          summary.cycles++;
-          if (tid != 0u) {
-            summary.cycle_thread_ids.push_back(tid);
-          }
-        }
-      }
-      const auto waiter = FindLongestWaiter(*threadsIt);
-      summary.longest_wait_tid = waiter.tid();
-      summary.longest_wait_start_tick = waiter.wait_start_tick();
-    }
-
-    const auto dialogsIt = j.find("modal_dialogs");
-    if (dialogsIt != j.end() && dialogsIt->is_array()) {
-      summary.modal_dialogs_captured = true;
-      for (const auto& d : *dialogsIt) {
-        if (!d.is_object()) {
-          continue;
-        }
-        const auto tidIt = d.find("tid");
-        if (tidIt == d.end() || !tidIt->is_number_unsigned()) {
-          continue;
-        }
-        WctModalDialog dialog{};
-        dialog.tid = tidIt->get<std::uint32_t>();
-        if (dialog.tid == 0u) {
-          continue;
-        }
-        if (const auto it = d.find("title"); it != d.end() && it->is_string()) {
-          dialog.title = it->get<std::string>();
-        }
-        if (const auto it = d.find("text"); it != d.end() && it->is_string()) {
-          dialog.text = it->get<std::string>();
-        }
-        if (const auto it = d.find("has_owner"); it != d.end() && it->is_boolean()) {
-          dialog.has_owner = it->get<bool>();
-        }
-        if (const auto it = d.find("owner_disabled"); it != d.end() && it->is_boolean()) {
-          dialog.owner_disabled = it->get<bool>();
-        }
-        summary.modal_dialogs.push_back(std::move(dialog));
-      }
-    }
-
-    const auto capIt = j.find("capture");
-    if (capIt != j.end() && capIt->is_object()) {
-      summary.has_capture = true;
-      summary.capture_kind = JsonValueOr(*capIt, "kind", std::string{});
-      summary.secondsSinceHeartbeat = JsonValueOr(*capIt, "secondsSinceHeartbeat", 0.0);
-      summary.thresholdSec = JsonValueOr(*capIt, "thresholdSec", 0u);
-      summary.isLoading = JsonValueOr(*capIt, "isLoading", false);
-      summary.gameWindow = ParseWctGameWindowState(*capIt);
-      summary.pss_snapshot_requested = JsonValueOr(*capIt, "pss_snapshot_requested", false);
-      summary.pss_snapshot_used = JsonValueOr(*capIt, "pss_snapshot_used", false);
-      summary.pss_snapshot_capture_ms = JsonValueOr(*capIt, "pss_snapshot_capture_ms", 0u);
-      summary.pss_snapshot_status = JsonValueOr(*capIt, "pss_snapshot_status", std::string{});
-      summary.dump_transport = JsonValueOr(*capIt, "dump_transport", std::string{});
-      summary.suggestsHang =
-        (summary.capture_kind == "hang") ||
-        (summary.thresholdSec > 0u && summary.secondsSinceHeartbeat >= static_cast<double>(summary.thresholdSec)) ||
-        IsManualCaptureOfStalledGame(summary.capture_kind, summary.secondsSinceHeartbeat, summary.gameWindow);
-    }
-
-    return summary;
+    return BuildWctFreezeSummaryFromObject(entry->doc);
   } catch (...) {
     return std::nullopt;
   }
@@ -377,7 +499,12 @@ std::vector<std::uint32_t> ExtractWctCandidateThreadIds(std::string_view wctJson
       return freeze->cycle_thread_ids;
     }
 
-    const auto j = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
+    CachedWctEntry uncached;
+    const auto* entry = GetOrParseCachedWct(wctJsonUtf8, uncached);
+    if (!entry) {
+      return tids;
+    }
+    const auto& j = entry->doc;
     const auto it = j.find("threads");
     if (it == j.end() || !it->is_array()) {
       return tids;
@@ -451,67 +578,12 @@ std::uint32_t CountWctThreadsWithStableContextSwitches(
   }
 
   try {
-    const auto json = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
-    const auto passesIt = json.find("passes");
-    if (passesIt == json.end() || !passesIt->is_array() || passesIt->size() < 2u) {
+    CachedWctEntry uncached;
+    const auto* entry = GetOrParseCachedWct(wctJsonUtf8, uncached);
+    if (!entry) {
       return 0u;
     }
-
-    const std::unordered_set<std::uint32_t> targets(targetTids.begin(), targetTids.end());
-    const auto readPass = [&](const nlohmann::json& pass) {
-      std::unordered_map<std::uint32_t, std::uint64_t> switchesByTid;
-      if (!pass.is_object() || !JsonValueOr(pass, "capture_usable", false)) {
-        return switchesByTid;
-      }
-      const auto threadsIt = pass.find("threads");
-      if (threadsIt == pass.end() || !threadsIt->is_array()) {
-        return switchesByTid;
-      }
-      for (const auto& thread : *threadsIt) {
-        if (!thread.is_object()) {
-          continue;
-        }
-        const std::uint32_t tid = JsonValueOr(thread, "tid", 0u);
-        if (tid == 0u || !targets.contains(tid)) {
-          continue;
-        }
-        const auto nodesIt = thread.find("nodes");
-        if (nodesIt == thread.end() || !nodesIt->is_array()) {
-          continue;
-        }
-        for (const auto& node : *nodesIt) {
-          if (!node.is_object()) {
-            continue;
-          }
-          const auto threadIt = node.find("thread");
-          if (threadIt == node.end() || !threadIt->is_object()) {
-            continue;
-          }
-          const auto threadIdIt = threadIt->find("threadId");
-          const auto switchesIt = threadIt->find("contextSwitches");
-          if (threadIdIt == threadIt->end() || !threadIdIt->is_number_unsigned() ||
-              switchesIt == threadIt->end() || !switchesIt->is_number_unsigned() ||
-              threadIdIt->get<std::uint32_t>() != tid) {
-            continue;
-          }
-          switchesByTid[tid] = switchesIt->get<std::uint64_t>();
-          break;
-        }
-      }
-      return switchesByTid;
-    };
-
-    const auto first = readPass(passesIt->front());
-    const auto last = readPass(passesIt->back());
-    std::uint32_t stable = 0u;
-    for (const auto tid : targets) {
-      const auto firstIt = first.find(tid);
-      const auto lastIt = last.find(tid);
-      if (firstIt != first.end() && lastIt != last.end() && firstIt->second == lastIt->second) {
-        ++stable;
-      }
-    }
-    return stable;
+    return CountStableContextSwitchesFromJson(entry->doc, targetTids);
   } catch (...) {
     return 0u;
   }
@@ -526,7 +598,12 @@ std::vector<std::uint32_t> FindWctThreadsRunningInBothPasses(
     return running;
   }
   try {
-    const auto json = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
+    CachedWctEntry uncached;
+    const auto* entry = GetOrParseCachedWct(wctJsonUtf8, uncached);
+    if (!entry) {
+      return running;
+    }
+    const auto& json = entry->doc;
     const auto passesIt = json.find("passes");
     if (passesIt == json.end() || !passesIt->is_array() || passesIt->size() < 2u) {
       return running;
@@ -574,7 +651,12 @@ std::vector<std::uint32_t> FindWctActivelyRunningThreads(
     return active;
   }
   try {
-    const auto json = nlohmann::json::parse(wctJsonUtf8, nullptr, /*allow_exceptions=*/true);
+    CachedWctEntry uncached;
+    const auto* entry = GetOrParseCachedWct(wctJsonUtf8, uncached);
+    if (!entry) {
+      return active;
+    }
+    const auto& json = entry->doc;
     const auto passesIt = json.find("passes");
     if (passesIt == json.end() || !passesIt->is_array() || passesIt->size() < 2u) {
       return active;

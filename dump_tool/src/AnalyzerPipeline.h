@@ -10,13 +10,38 @@
 
 #include <exception>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace skydiag::dump_tool {
 
 class AddressResolver;
+
+namespace internal::stackwalk_internal {
+struct MinidumpMemoryView;
+}  // namespace internal::stackwalk_internal
+
+struct SharedSignatureDbCache
+{
+  bool attempted = false;
+  bool loaded = false;
+  SignatureDatabase db;
+
+  const SignatureDatabase* Get(const std::wstring& dataDir)
+  {
+    if (dataDir.empty()) {
+      return nullptr;
+    }
+    if (!attempted) {
+      attempted = true;
+      loaded = db.LoadFromJson(std::filesystem::path(dataDir) / L"crash_signatures.json");
+    }
+    return loaded ? &db : nullptr;
+  }
+};
 
 std::optional<CONTEXT> ParseExceptionInfo(
   void* dumpBase,
@@ -56,7 +81,8 @@ void ParseBlackboxStream(
   std::uint64_t dumpSize,
   const std::optional<Mo2Index>& mo2Index,
   const std::vector<std::wstring>& modulePaths,
-  AnalysisResult& out);
+  AnalysisResult& out,
+  Mo2FolderCache* sharedMo2FolderCache = nullptr);
 
 void IntegratePluginScan(
   const std::wstring& dumpPath,
@@ -70,12 +96,21 @@ bool DetermineHangLike(
   bool nameHang,
   const AnalysisResult& out);
 
+struct PreloadedCrashLoggerData
+{
+  std::string log_utf8;
+  std::unordered_map<std::wstring, std::wstring> canonical_by_lower;
+  std::optional<crashlogger_core::CrashLoggerFrameSignals> raw_signals;
+};
+
 void IntegrateCrashLoggerLog(
   const std::wstring& dumpPath,
   const std::vector<minidump::ModuleInfo>& allModules,
   const std::vector<std::wstring>& modulePaths,
   const std::optional<Mo2Index>& mo2Index,
-  AnalysisResult& out);
+  AnalysisResult& out,
+  PreloadedCrashLoggerData* outPreloaded = nullptr,
+  const Mo2FolderCache* mo2FolderCache = nullptr);
 
 // Tells a Crash Logger frame in a mod named like a Windows DLL (an ENB or
 // ReShade d3d11.dll/dxgi.dll outside Windows, review H4) from one in the
@@ -103,7 +138,8 @@ void ApplyCrashLoggerCorroborationToSuspects(
 // Logger log, and whether each may promote a suspect.
 void IntegrateCrashLoggerFrameSignals(
   const std::vector<minidump::ModuleInfo>& allModules,
-  AnalysisResult* out);
+  AnalysisResult* out,
+  const PreloadedCrashLoggerData* preloaded = nullptr);
 
 void ComputeSuspects(
   void* dumpBase,
@@ -113,7 +149,9 @@ void ComputeSuspects(
   bool hangLike,
   const AnalyzeOptions& opt,
   AnalysisResult& out,
-  const AddressResolver* gameFunctions = nullptr);
+  const AddressResolver* gameFunctions = nullptr,
+  std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>* outSharedDumpMemory = nullptr,
+  SharedSignatureDbCache* sharedSigDb = nullptr);
 
 std::filesystem::path ResolveCrashHistoryPath(
   const std::wstring& dumpPath,

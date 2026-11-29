@@ -147,7 +147,8 @@ void ParseBlackboxStream(
   std::uint64_t dumpSize,
   const std::optional<Mo2Index>& mo2Index,
   const std::vector<std::wstring>& modulePaths,
-  AnalysisResult& out)
+  AnalysisResult& out,
+  Mo2FolderCache* sharedMo2FolderCache)
 {
   void* bbPtr = nullptr;
   ULONG bbSize = 0;
@@ -238,23 +239,6 @@ void ParseBlackboxStream(
 
   out.resources.reserve(static_cast<std::size_t>(std::min<std::uint32_t>(rWrite, rCap)));
 
-  std::unordered_map<std::wstring, std::vector<std::wstring>> mo2ProvidersCache;
-  Mo2FolderCache mo2FolderCache;
-
-  const auto normMo2Key = [](std::wstring_view relPath) {
-    std::wstring key(relPath);
-    while (!key.empty() && (key.front() == L'\\' || key.front() == L'/')) {
-      key.erase(key.begin());
-    }
-    for (auto& ch : key) {
-      if (ch == L'/') {
-        ch = L'\\';
-      }
-      ch = static_cast<wchar_t>(towlower(ch));
-    }
-    return key;
-  };
-
   for (std::uint32_t i = rBegin; i < rWrite; i++) {
     const auto& ent = rl.entries[i % rCap];
     const std::uint32_t seq1 = ent.seq;
@@ -287,7 +271,34 @@ void ParseBlackboxStream(
     // Plugins before v0.2.68 stored the game's ANSI path bytes as they came.
     rr.path = Utf8OrAnsiToWide(std::string_view(tmp.path_utf8, len));
     rr.kind = internal::ResourceKindFromPath(rr.path);
-    if (mo2Index) {
+    out.resources.push_back(std::move(rr));
+  }
+
+  constexpr std::size_t kMaxKeep = 120;
+  if (out.resources.size() > kMaxKeep) {
+    out.resources.erase(out.resources.begin(), out.resources.end() - kMaxKeep);
+  }
+
+  if (mo2Index && !out.resources.empty()) {
+    std::unordered_map<std::wstring, std::vector<std::wstring>> mo2ProvidersCache;
+    Mo2FolderCache localMo2FolderCache;
+    Mo2FolderCache& mo2FolderCache = sharedMo2FolderCache ? *sharedMo2FolderCache : localMo2FolderCache;
+
+    const auto normMo2Key = [](std::wstring_view relPath) {
+      std::wstring key(relPath);
+      while (!key.empty() && (key.front() == L'\\' || key.front() == L'/')) {
+        key.erase(key.begin());
+      }
+      for (auto& ch : key) {
+        if (ch == L'/') {
+          ch = L'\\';
+        }
+        ch = static_cast<wchar_t>(towlower(ch));
+      }
+      return key;
+    };
+
+    for (auto& rr : out.resources) {
       const std::wstring key = normMo2Key(rr.path);
       auto it = mo2ProvidersCache.find(key);
       if (it == mo2ProvidersCache.end()) {
@@ -298,12 +309,6 @@ void ParseBlackboxStream(
       }
       rr.is_conflict = rr.providers.size() >= 2;
     }
-    out.resources.push_back(std::move(rr));
-  }
-
-  constexpr std::size_t kMaxKeep = 120;
-  if (out.resources.size() > kMaxKeep) {
-    out.resources.erase(out.resources.begin(), out.resources.end() - kMaxKeep);
   }
 }
 
@@ -405,7 +410,8 @@ void DetectEngineSpin(
   const std::vector<ModalStackFrame>& mainThreadFrames,
   const std::vector<ThreadTopFrames>& gameThreadFrames,
   const std::vector<ModalStackFrame>& lockOwnerFrames,
-  AnalysisResult& out)
+  AnalysisResult& out,
+  const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory)
 {
   const auto& wait = out.main_thread_wait;
   std::vector<std::uint32_t> tids;
@@ -425,7 +431,7 @@ void DetectEngineSpin(
   tids.push_back(mainTid);
   const auto running = internal::FindWctThreadsRunningInBothPasses(out.wct_json_utf8, tids);
   for (const auto tid : running) {
-    const auto probe = internal::ProbeFloatCompareSpin(dumpBase, dumpSize, allModules, threads, tid);
+    const auto probe = internal::ProbeFloatCompareSpin(dumpBase, dumpSize, allModules, threads, tid, sharedDumpMemory);
     if (!probe.loop_found) {
       continue;
     }
@@ -468,7 +474,7 @@ void DetectEngineSpin(
 // writable data, so no lock is read from them.
 struct DumpGameData
 {
-  std::shared_ptr<internal::stackwalk_internal::MinidumpMemoryView> memory;
+  std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView> memory;
   GameLockImage image;
 };
 
@@ -476,14 +482,22 @@ DumpGameData ReadDumpGameData(
   void* dumpBase,
   std::uint64_t dumpSize,
   const std::vector<ModuleInfo>& allModules,
-  const std::vector<minidump::ThreadRecord>& threads)
+  const std::vector<minidump::ThreadRecord>* threads,
+  const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory = nullptr)
 {
   DumpGameData data;
-  auto memory = std::make_shared<internal::stackwalk_internal::MinidumpMemoryView>();
-  if (!memory->Init(dumpBase, dumpSize, &threads)) {
-    return data;
+  if (sharedDumpMemory) {
+    if (sharedDumpMemory->ActiveRanges().empty()) {
+      return data;
+    }
+    data.memory = sharedDumpMemory;
+  } else {
+    auto memory = std::make_shared<internal::stackwalk_internal::MinidumpMemoryView>();
+    if (!memory->Init(dumpBase, dumpSize, threads)) {
+      return data;
+    }
+    data.memory = std::move(memory);
   }
-  data.memory = memory;
   const auto exe = std::find_if(allModules.begin(), allModules.end(), [](const ModuleInfo& m) { return m.is_game_exe; });
   if (exe == allModules.end()) {
     return data;
@@ -492,7 +506,7 @@ DumpGameData ReadDumpGameData(
   data.image.base = exe->base;
   std::vector<std::uint8_t> header(skydiag::game_locks::kHeaderBytes);
   std::size_t got = 0;
-  if (memory->Read(exe->base, header.data(), header.size(), got) && got == header.size()) {
+  if (data.memory->ReadDump(exe->base, header.data(), header.size(), got) && got == header.size()) {
     data.image.writable = skydiag::game_locks::WritableSections(header.data(), header.size(), exe->base);
     // A section the header puts outside the module is not trusted.
     std::erase_if(data.image.writable, [&](const skydiag::game_locks::AddressRange& r) {
@@ -502,14 +516,14 @@ DumpGameData ReadDumpGameData(
   return data;
 }
 
-DumpMemoryReader DumpOnlyReader(const std::shared_ptr<internal::stackwalk_internal::MinidumpMemoryView>& memory)
+DumpMemoryReader DumpOnlyReader(const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& memory)
 {
   if (!memory) {
     return {};
   }
   return [memory](std::uint64_t address, void* destination, std::size_t size) {
     std::size_t got = 0;
-    return memory->Read(address, destination, size, got) && got == size;
+    return memory->ReadDump(address, destination, size, got) && got == size;
   };
 }
 
@@ -611,9 +625,11 @@ void DetectGameLockWaits(
   const std::vector<ModalStackFrame>& mainThreadFrames,
   const std::vector<ThreadTopFrames>& gameThreadFrames,
   const AnalyzeOptions& opt,
-  AnalysisResult& out)
+  AnalysisResult& out,
+  const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory,
+  SharedSignatureDbCache* sharedSigDb)
 {
-  const auto data = ReadDumpGameData(dumpBase, dumpSize, allModules, threads);
+  const auto data = ReadDumpGameData(dumpBase, dumpSize, allModules, &threads, sharedDumpMemory);
   if (!data.memory || data.image.module.empty()) {
     return;
   }
@@ -660,8 +676,14 @@ void DetectGameLockWaits(
   if (deadlock.detected || out.game_lock_waits.empty() || data.image.writable.empty() || opt.data_dir.empty()) {
     return;
   }
-  SignatureDatabase sigDb;
-  if (!sigDb.LoadFromJson(std::filesystem::path(opt.data_dir) / L"crash_signatures.json")) {
+  SignatureDatabase localSigDb;
+  const SignatureDatabase* sigDb = sharedSigDb ? sharedSigDb->Get(opt.data_dir) : nullptr;
+  if (!sharedSigDb) {
+    if (!localSigDb.LoadFromJson(std::filesystem::path(opt.data_dir) / L"crash_signatures.json")) {
+      return;
+    }
+    sigDb = &localSigDb;
+  } else if (!sigDb) {
     return;
   }
   SignatureMatchInput input{};
@@ -670,7 +692,7 @@ void DetectGameLockWaits(
   FillGameLockSignatureInputFrom(data, out, input);
   // Only a pattern that names the threads and their locks can say there is a
   // deadlock; a signature on the state alone would assume it.
-  const auto match = sigDb.Match(input, /*useKorean=*/false);
+  const auto match = sigDb->Match(input, /*useKorean=*/false);
   if (match && !match->game_lock_tids.empty()) {
     deadlock.detected = true;
     deadlock.known_pattern = match->id;
@@ -689,7 +711,8 @@ void ReadFreezeThreadObjects(
   const std::vector<minidump::ThreadRecord>& threads,
   std::uint32_t mainTid,
   const std::vector<std::uint32_t>& gameThreadTids,
-  AnalysisResult& out)
+  AnalysisResult& out,
+  const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory)
 {
   auto tids = skydiag::hang_objects::SelectThreadIds(mainTid, out.wct_json_utf8, gameThreadTids);
   const auto chain = skydiag::hang_objects::WaitChainThreadIds(mainTid, out.wct_json_utf8);
@@ -707,7 +730,7 @@ void ReadFreezeThreadObjects(
     if (record == threads.end() || !minidump::ReadThreadContextWin64(dumpBase, dumpSize, *record, context)) {
       continue;
     }
-    auto objects = ReadDumpObjects(dumpBase, dumpSize, threads, allModules, context);
+    auto objects = ReadDumpObjects(dumpBase, dumpSize, threads, allModules, context, sharedDumpMemory);
     if (objects.empty()) {
       continue;
     }
@@ -745,11 +768,24 @@ void FillGameLockSignatureInput(
   std::uint64_t dumpSize,
   const std::vector<minidump::ModuleInfo>& modules,
   const AnalysisResult& out,
-  SignatureMatchInput& input)
+  SignatureMatchInput& input,
+  const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory)
 {
-  // The dump is read again only when there are waits to match.
+  // The dump is read again only when there are waits to match and no shared index was built.
+  if (out.game_lock_waits.empty()) {
+    FillGameLockSignatureInputFrom(DumpGameData{}, out, input);
+    return;
+  }
+  if (sharedDumpMemory) {
+    FillGameLockSignatureInputFrom(
+      ReadDumpGameData(dumpBase, dumpSize, modules, nullptr, sharedDumpMemory),
+      out,
+      input);
+    return;
+  }
+  const auto threads = LoadThreads(dumpBase, dumpSize);
   FillGameLockSignatureInputFrom(
-    out.game_lock_waits.empty() ? DumpGameData{} : ReadDumpGameData(dumpBase, dumpSize, modules, LoadThreads(dumpBase, dumpSize)),
+    ReadDumpGameData(dumpBase, dumpSize, modules, &threads, nullptr),
     out,
     input);
 }
@@ -832,6 +868,7 @@ void IntegratePluginScan(
       ctx.game_version = out.game_version;
       ctx.use_korean = (opt.language == i18n::Language::kKorean);
       ctx.missing_masters = out.missing_masters;
+      ctx.missing_masters_computed = true;
       ctx.loaded_module_filenames.reserve(allModules.size());
       for (const auto& m : allModules) {
         if (!m.filename.empty()) {
@@ -901,29 +938,44 @@ bool DetermineHangLike(
 crashlogger_core::CrashLoggerSystemNamedModFn CrashLoggerSystemNamedModTest(
   const std::vector<ModuleInfo>& allModules)
 {
-  return [&allModules](std::string_view moduleUtf8, std::uint64_t address) {
+  struct ModuleCopyFlags
+  {
+    bool has_mod_copy = false;
+    bool has_non_mod_copy = false;
+  };
+  const auto isModCopy = [](const ModuleInfo& m) {
+    return !IsSystemishModuleAt(m.filename, m.path) && m.external_software.empty();
+  };
+  auto byFilenameLower = std::make_shared<std::unordered_map<std::wstring, ModuleCopyFlags>>();
+  byFilenameLower->reserve(allModules.size());
+  for (const auto& m : allModules) {
+    if (m.filename.empty()) {
+      continue;
+    }
+    auto& flags = (*byFilenameLower)[WideLower(m.filename)];
+    if (isModCopy(m)) {
+      flags.has_mod_copy = true;
+    } else {
+      flags.has_non_mod_copy = true;
+    }
+  }
+
+  return [&allModules, byFilenameLower = std::move(byFilenameLower), isModCopy](
+           std::string_view moduleUtf8,
+           std::uint64_t address) {
     const std::wstring module = Utf8ToWide(std::string(moduleUtf8));
     const std::wstring moduleLower = WideLower(module);
     if (moduleLower.empty() || IsGameExeModule(module) || IsKnownHookFramework(module) ||
         IsExternalSoftwareModule(module)) {
       return false;
     }
-    const auto isModCopy = [](const ModuleInfo& m) {
-      return !IsSystemishModuleAt(m.filename, m.path) && m.external_software.empty();
-    };
+    const auto it = byFilenameLower->find(moduleLower);
     // Only modules whose filename would otherwise be treated as a Windows or
     // external DLL (hardcoded system names like d3d11.dll, or any name that
     // also has a system/external copy loaded, like a game-folder winmm.dll
     // proxy alongside System32\winmm.dll).
-    bool sharesSystemOrExternalName = IsSystemishModule(module);
-    if (!sharesSystemOrExternalName) {
-      for (const auto& m : allModules) {
-        if (WideLower(m.filename) == moduleLower && !isModCopy(m)) {
-          sharesSystemOrExternalName = true;
-          break;
-        }
-      }
-    }
+    const bool sharesSystemOrExternalName =
+      IsSystemishModule(module) || (it != byFilenameLower->end() && it->second.has_non_mod_copy);
     if (!sharesSystemOrExternalName) {
       return false;
     }
@@ -936,17 +988,7 @@ crashlogger_core::CrashLoggerSystemNamedModFn CrashLoggerSystemNamedModTest(
       }
     }
     // Without one, only a name no Windows copy shares.
-    bool found = false;
-    for (const auto& m : allModules) {
-      if (WideLower(m.filename) != moduleLower) {
-        continue;
-      }
-      if (!isModCopy(m)) {
-        return false;
-      }
-      found = true;
-    }
-    return found;
+    return it != byFilenameLower->end() && it->second.has_mod_copy && !it->second.has_non_mod_copy;
   };
 }
 
@@ -955,8 +997,13 @@ void IntegrateCrashLoggerLog(
   const std::vector<ModuleInfo>& allModules,
   const std::vector<std::wstring>& modulePaths,
   const std::optional<Mo2Index>& mo2Index,
-  AnalysisResult& out)
+  AnalysisResult& out,
+  PreloadedCrashLoggerData* outPreloaded,
+  const Mo2FolderCache* mo2FolderCache)
 {
+  if (outPreloaded) {
+    *outPreloaded = {};
+  }
   std::wstring clErr;
   const auto dumpFs = std::filesystem::path(dumpPath);
   std::optional<std::filesystem::path> gameRootDir;
@@ -983,7 +1030,8 @@ void IntegrateCrashLoggerLog(
     gameRootDir,
     &clErr,
     &pairing,
-    out.is_second_fault_capture);
+    out.is_second_fault_capture,
+    mo2FolderCache);
   if (!logPath) {
     if (!clErr.empty()) {
       out.diagnostics.push_back(L"[CrashLogger] log not found: " + clErr);
@@ -1034,6 +1082,7 @@ void IntegrateCrashLoggerLog(
   out.crash_logger_log_name_time = pairing.selected_name_time;
   out.crash_logger_log_last_write_time = pairing.selected_last_write_time;
   out.crash_logger_pairing_dump_time = pairing.dump_time;
+  std::optional<crashlogger_core::CrashLoggerFrameSignals> parsedFrameSignals;
   if (pairing.selected_kind == "thread_dump" || crashlogger_core::IsCrashLoggerThreadDumpLogAscii(*logUtf8)) {
     out.diagnostics.push_back(
       L"[CrashLogger] paired log is a thread dump; its call-stack modules are not used as suspects");
@@ -1044,8 +1093,10 @@ void IntegrateCrashLoggerLog(
     out.crash_logger_thread_dump_total_threads = progress.total_threads;
     out.crash_logger_thread_dump_has_current_thread = progress.has_current_thread;
   } else {
+    parsedFrameSignals =
+      crashlogger_core::ParseCrashLoggerFrameSignalsAscii(*logUtf8, CrashLoggerSystemNamedModTest(allModules));
     out.crash_logger_top_modules =
-      ParseCrashLoggerTopModules(*logUtf8, canonicalByLower, CrashLoggerSystemNamedModTest(allModules));
+      ParseCrashLoggerTopModulesFromSignals(*logUtf8, *parsedFrameSignals, canonicalByLower);
   }
 
   if (auto cpp = crashlogger_core::ParseCrashLoggerCppExceptionDetailsAscii(*logUtf8)) {
@@ -1107,6 +1158,12 @@ void IntegrateCrashLoggerLog(
     modRef.relevance_score = agg.relevance_score;
     out.crash_logger_object_refs.push_back(std::move(modRef));
   }
+
+  if (outPreloaded) {
+    outPreloaded->log_utf8 = std::move(*logUtf8);
+    outPreloaded->canonical_by_lower = std::move(canonicalByLower);
+    outPreloaded->raw_signals = std::move(parsedFrameSignals);
+  }
 }
 
 void ComputeSuspects(
@@ -1117,7 +1174,9 @@ void ComputeSuspects(
   bool hangLike,
   const AnalyzeOptions& opt,
   AnalysisResult& out,
-  const AddressResolver* gameFunctions)
+  const AddressResolver* gameFunctions,
+  std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>* outSharedDumpMemory,
+  SharedSignatureDbCache* sharedSigDb)
 {
   const bool shouldAnalyzeStacks = (out.exc_tid != 0) || hangLike;
   if (!shouldAnalyzeStacks) {
@@ -1172,15 +1231,30 @@ void ComputeSuspects(
   }
   tids = std::move(uniqueTids);
   const auto threads = LoadThreads(dumpBase, dumpSize);
+  // Build one immutable dump-only MinidumpMemoryView index per dump and share
+  // it across all dump-only and fallback readers.
+  std::shared_ptr<internal::stackwalk_internal::MinidumpMemoryView> sharedDumpMemory;
+  {
+    auto view = std::make_shared<internal::stackwalk_internal::MinidumpMemoryView>();
+    if (view->Init(dumpBase, dumpSize, &threads)) {
+      sharedDumpMemory = std::move(view);
+    }
+  }
+  if (outSharedDumpMemory) {
+    *outSharedDumpMemory = sharedDumpMemory;
+  }
   if (out.exc_tid != 0u && excCtx) {
-    out.dump_objects = ReadDumpObjects(dumpBase, dumpSize, threads, allModules, *excCtx);
+    out.dump_objects = ReadDumpObjects(dumpBase, dumpSize, threads, allModules, *excCtx, sharedDumpMemory.get());
   }
   if (!hangLike) {
-    out.hook_stub_race = internal::DetectHookStubRace(dumpBase, dumpSize, allModules, threads, out, excCtx);
+    out.hook_stub_race =
+      internal::DetectHookStubRace(dumpBase, dumpSize, allModules, threads, out, excCtx, sharedDumpMemory.get());
   }
-  out.fault_instruction = internal::ProbeFaultInstruction(dumpBase, dumpSize, allModules, threads, out, excCtx);
+  out.fault_instruction =
+    internal::ProbeFaultInstruction(dumpBase, dumpSize, allModules, threads, out, excCtx, sharedDumpMemory.get());
   internal::ResolveFormIdBaseValue(
-    dumpBase, dumpSize, allModules, threads, gameFunctions ? &gameFunctions->Library() : nullptr, out);
+    dumpBase, dumpSize, allModules, threads, gameFunctions ? &gameFunctions->Library() : nullptr, out,
+    sharedDumpMemory.get());
   if (out.fault_instruction.verdict == "bad_jump" && out.fault_instruction.target_state == "freed") {
     // ADR-0024: the freed page is gone from the dump; the helper's record
     // while the game ran says whose hook it was.
@@ -1229,7 +1303,8 @@ void ComputeSuspects(
         &mainThreadFrames,
         sideTids.empty() ? nullptr : &sideTids,
         &gameThreadFrames,
-        gameFunctions)) {
+        gameFunctions,
+        sharedDumpMemory.get())) {
     out.suspects_from_stackwalk = false;
   }
   std::vector<ModalStackFrame> lockOwnerFrames;
@@ -1348,7 +1423,8 @@ void ComputeSuspects(
       DescribeLockOwnerFrames(owner, lockOwnerFrames);
 
       const auto probe =
-        internal::ProbeCrashLoggerThreadDump(dumpBase, dumpSize, allModules, threads, modalProbeTid, lockOwnerTid);
+        internal::ProbeCrashLoggerThreadDump(
+          dumpBase, dumpSize, allModules, threads, modalProbeTid, lockOwnerTid, sharedDumpMemory.get());
       owner.ip_state = probe.owner_ip_state;
       CrashLoggerThreadDumpSignals signals{};
       signals.crash_logger_tid = probe.crash_logger_tid;
@@ -1376,11 +1452,13 @@ void ComputeSuspects(
   }
   if (modalProbeTid != 0u && !out.crash_logger_thread_dump_deadlock.detected) {
     DetectEngineSpin(
-      dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames, lockOwnerFrames, out);
+      dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames, lockOwnerFrames, out,
+      sharedDumpMemory.get());
   }
   if (hangLike && !out.crash_logger_thread_dump_deadlock.detected) {
     DetectGameLockWaits(
-      dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames, opt, out);
+      dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames, opt, out,
+      sharedDumpMemory, sharedSigDb);
   }
   if (out.engine_lock_deadlock.detected) {
     // The game's own threads deadlocked on engine locks: no plugin on the
@@ -1430,7 +1508,8 @@ void ComputeSuspects(
     }
   }
   if (hangLike && out.exc_tid == 0u) {
-    ReadFreezeThreadObjects(dumpBase, dumpSize, allModules, threads, modalProbeTid, gameThreadTids, out);
+    ReadFreezeThreadObjects(
+      dumpBase, dumpSize, allModules, threads, modalProbeTid, gameThreadTids, out, sharedDumpMemory.get());
   }
   if (IsBystanderWait(out.main_thread_wait) && out.suspects_from_main_thread && !out.engine_spin.nan_detected &&
       !out.engine_lock_deadlock.detected) {
