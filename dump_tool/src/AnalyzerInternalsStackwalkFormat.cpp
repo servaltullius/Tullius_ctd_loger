@@ -247,8 +247,17 @@ std::vector<ModalStackFrame> BuildModalProbeFrames(
         sym->MaxNameLen = MAX_SYM_NAME;
         DWORD64 displacement = 0;
         if (SymFromAddrW(process, static_cast<DWORD64>(pcs[i]), &displacement, sym) && sym->NameLen > 0) {
-          frame.symbol.assign(sym->Name, sym->NameLen);
-          frame.displacement = static_cast<std::uint64_t>(displacement);
+          constexpr DWORD64 kMaxExportSymbolDisplacement = 0x1000;
+          IMAGEHLP_MODULEW64 moduleInfo{};
+          moduleInfo.SizeOfStruct = sizeof(moduleInfo);
+          const bool farExportSymbol =
+            displacement > kMaxExportSymbolDisplacement &&
+            SymGetModuleInfoW64(process, static_cast<DWORD64>(pcs[i]), &moduleInfo) &&
+            (moduleInfo.SymType == SymExport || moduleInfo.SymType == SymVirtual);
+          if (!farExportSymbol) {
+            frame.symbol.assign(sym->Name, sym->NameLen);
+            frame.displacement = static_cast<std::uint64_t>(displacement);
+          }
         }
       }
     }
