@@ -40,8 +40,9 @@ enum class Doubt : std::uint8_t {
   kNearbyOnly,       // only seen near the crash or freeze in memory
   kPluginData,       // the game was handling this plugin's data
   kSharedMod,        // a hook framework many mods run through
-  kFreezeRunning,    // this mod's code was on the stuck thread
-  kDeadlock,         // threads waiting on each other
+  kFreezeRunning,         // this mod's code was on the stuck thread
+  kFreezeActivelyRunning, // this mod's thread was still actively running across WCT passes
+  kDeadlock,              // threads waiting on each other
   kProgram,          // the crash was inside external software
   kGpu,              // the game waited on the graphics driver
   kCrashLogger,      // the thread dump deadlock is inferred
@@ -58,8 +59,9 @@ struct Lead
   std::string case_id = "none";
   std::wstring name;  // mod name, program name or readable file name
   std::wstring file;  // file name only
-  bool is_plugin_file = false;     // .esp/.esm/.esl
-  bool is_hook_framework = false;  // update rather than disable
+  bool is_plugin_file = false;      // .esp/.esm/.esl
+  bool is_hook_framework = false;   // update rather than disable
+  bool is_actively_running = false; // WCT observed Running+advancing across passes
   i18n::ConfidenceLevel level = i18n::ConfidenceLevel::kUnknown;
   Doubt doubt = Doubt::kNone;
   std::wstring conflict_name;  // the other mod, for Doubt::kConflict
@@ -212,7 +214,7 @@ void SetDoubtForCrash(const AnalysisResult& r, Lead& lead)
 Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
 {
   const ActionableCandidate* top = r.actionable_candidates.empty() ? nullptr : &r.actionable_candidates[0];
-  const ActionableCandidate* second = r.actionable_candidates.size() > 1u ? &r.actionable_candidates[1] : nullptr;
+  const ActionableCandidate* second = FindConflictPeer(r.actionable_candidates);
   const SuspectItem* topSuspect = r.suspects.empty() ? nullptr : &r.suspects[0];
   const SuspectItem* nonHookSuspect = nullptr;
   for (const auto& s : r.suspects) {
@@ -475,12 +477,14 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
       return GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, en);
     }
     if (HasBlockedGameThread(wait)) {
-      const auto level = IsBlockedGameThreadActivelyRunning(wait)
+      const bool activeRunning = IsBlockedGameThreadActivelyRunning(wait);
+      const auto level = activeRunning
         ? i18n::ConfidenceLevel::kLow
         : i18n::ConfidenceLevel::kMedium;
       lead = ModLead(r, wait.blocked_module, wait.blocked_mod_name, level);
       lead.case_id = "blocked_thread";
-      lead.doubt = Doubt::kFreezeRunning;
+      lead.is_actively_running = activeRunning;
+      lead.doubt = activeRunning ? Doubt::kFreezeActivelyRunning : Doubt::kFreezeRunning;
       return lead;
     }
     if (wait.engine_wait_detail == "gpu_query_poll") {
@@ -566,6 +570,10 @@ std::wstring ActionFor(const Lead& lead, bool en)
 {
   switch (lead.type) {
     case LeadType::kMod:
+      if (lead.is_actively_running) {
+        return en ? (L"Confirm whether " + lead.name + L" appears in the same freeze again before disabling it.")
+                  : (lead.name + L" 모드를 바로 끄지 말고, 같은 프리징이 반복될 때도 이 모드가 다시 나오는지 먼저 확인하세요.");
+      }
       if (lead.is_hook_framework) {
         return en ? (L"Update " + lead.name +
                       L" to its latest version, then play again (many mods rely on it, so disable it only to test).")
@@ -623,6 +631,9 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
     case Doubt::kFreezeRunning:
       return en ? L"This mod was busy when the game froze, but it may only have been waiting for something else."
                 : L"게임이 멈출 때 이 모드가 동작 중이었지만, 다른 무언가를 기다리고 있었을 수도 있습니다.";
+    case Doubt::kFreezeActivelyRunning:
+      return en ? L"This mod was still actively running when the game froze, so it may have been ordinary in-progress work rather than the cause."
+                : L"게임이 멈췄을 때도 이 모드가 계속 실행 중이었기 때문에, 원인이 아니라 진행 중이던 일반 작업일 수 있습니다.";
     case Doubt::kDeadlock:
       return en ? L"Parts of the game were waiting on each other and this mod was one of them, but it may only have "
                   L"been waiting too."

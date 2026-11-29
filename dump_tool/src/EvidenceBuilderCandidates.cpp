@@ -192,8 +192,8 @@ void AddCrashLoggerSignals(const AnalysisResult& r, bool en, std::vector<Candida
     return;
   }
 
-  const std::size_t limit = std::min<std::size_t>(r.crash_logger_object_refs.size(), kMaxObjectRefs);
-  for (std::size_t i = 0; i < limit; ++i) {
+  std::size_t added = 0;
+  for (std::size_t i = 0; i < r.crash_logger_object_refs.size() && added < kMaxObjectRefs; ++i) {
     const auto& ref = r.crash_logger_object_refs[i];
     // A cell or worldspace is where the player was; the plugin that defines
     // it (often a large location overhaul) is not a candidate on that alone.
@@ -211,6 +211,7 @@ void AddCrashLoggerSignals(const AnalysisResult& r, bool en, std::vector<Candida
     signal.weight = CrashLoggerWeight(ref);
     if (!signal.candidate_key.empty()) {
       out->push_back(std::move(signal));
+      ++added;
     }
   }
 }
