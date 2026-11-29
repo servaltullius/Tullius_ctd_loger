@@ -41,6 +41,10 @@ struct CodeImage
 {
   std::uint64_t base = 0;
   std::uint32_t size = 0;
+  std::uint32_t header_bytes = 0;
+  std::uint32_t exports_rva = 0;
+  std::uint32_t exports_size = 0;
+  std::uint32_t pdata_rva = 0;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> executable;
   std::vector<RUNTIME_FUNCTION> functions;
 };

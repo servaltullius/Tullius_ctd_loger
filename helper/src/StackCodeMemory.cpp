@@ -100,6 +100,10 @@ bool ReadCodeImage(HANDLE process, std::uint64_t base, std::uint32_t size, CodeI
   image = CodeImage{};
   image.base = base;
   image.size = size;
+  image.header_bytes = std::min<std::uint32_t>(nt.OptionalHeader.SizeOfHeaders, 0x1000u);
+  const auto& exports = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+  image.exports_rva = exports.VirtualAddress;
+  image.exports_size = exports.Size;
   for (const auto& section : sections) {
     if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u || section.VirtualAddress >= size) {
       continue;
@@ -117,6 +121,7 @@ bool ReadCodeImage(HANDLE process, std::uint64_t base, std::uint32_t size, CodeI
       std::sort(functions.begin(), functions.end(), [](const RUNTIME_FUNCTION& a, const RUNTIME_FUNCTION& b) {
         return a.BeginAddress < b.BeginAddress;
       });
+      image.pdata_rva = pdata.VirtualAddress;
       image.functions = std::move(functions);
     }
   }
@@ -277,6 +282,9 @@ const std::vector<ExtraDumpMemory>& StackCodeMemoryCollector::Collect()
     return address - it->base < it->size ? static_cast<std::size_t>(it - modules_.begin()) : kNone;
   };
 
+  std::vector<CodeImage> images(modules_.size());
+  std::vector<std::uint8_t> imageState(modules_.size(), 0);  // 0 unread, 1 read, 2 unreadable
+
   // Headers, exports and unwind data: the game's first, then each module's
   // as the threads below first point into it. The Windows modules come with
   // ADR-0011's collection already.
@@ -289,7 +297,22 @@ const std::vector<ExtraDumpMemory>& StackCodeMemoryCollector::Collect()
       return;
     }
     std::vector<ExtraDumpMemory> pieces;
-    const std::size_t bytes = AddModuleUnwindMemory(process_, module.base, module.size, pieces);
+    std::size_t bytes = 0;
+    if (imageState[index] == 1) {
+      const auto& img = images[index];
+      bytes = AddModuleUnwindMemoryFromImage(
+        process_,
+        img.base,
+        img.size,
+        img.header_bytes,
+        img.exports_rva,
+        img.exports_size,
+        img.pdata_rva,
+        img.functions,
+        pieces);
+    } else {
+      bytes = AddModuleUnwindMemory(process_, module.base, module.size, pieces);
+    }
     if (bytes == 0) {
       return;
     }
@@ -306,11 +329,12 @@ const std::vector<ExtraDumpMemory>& StackCodeMemoryCollector::Collect()
     game = kNone;
   }
   if (game != kNone) {
+    if (imageState[game] == 0) {
+      imageState[game] = ReadCodeImage(process_, modules_[game].base, modules_[game].size, images[game]) ? 1 : 2;
+    }
     addModuleData(game);
   }
 
-  std::vector<CodeImage> images(modules_.size());
-  std::vector<std::uint8_t> imageState(modules_.size(), 0);  // 0 unread, 1 read, 2 unreadable
   std::vector<std::size_t> pointedInto;
   std::vector<std::uint8_t> isPointedInto(modules_.size(), 0);
   std::unordered_set<std::uint64_t> seenRips;

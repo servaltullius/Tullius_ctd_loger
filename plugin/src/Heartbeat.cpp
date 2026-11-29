@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <stop_token>
 #include <thread>
 #include <unordered_map>
@@ -184,8 +185,18 @@ bool CaptureLoadedModules(std::unordered_map<std::uint64_t, std::string>& out)
 {
   out.clear();
 
+  // Persistent scratch buffers on the single scheduler thread avoid allocating
+  // and zero-filling 64 KiB on every 1 Hz loading poll.
+  static std::vector<HMODULE> modules(256);
+  static std::vector<wchar_t> pathBuf(32768);
+  if (modules.size() < 256u) {
+    modules.resize(256u);
+  }
+  if (pathBuf.size() < 32768u) {
+    pathBuf.resize(32768u);
+  }
+
   DWORD neededBytes = 0;
-  std::vector<HMODULE> modules(256);
   if (!EnumProcessModules(
         GetCurrentProcess(),
         modules.data(),
@@ -208,15 +219,17 @@ bool CaptureLoadedModules(std::unordered_map<std::uint64_t, std::string>& out)
   // More modules can load between the two calls (other SKSE plugins, at
   // startup): the second one then reports more than the array holds.
   const std::size_t moduleCount = std::min<std::size_t>(modules.size(), neededBytes / sizeof(HMODULE));
-  std::vector<wchar_t> pathBuf(32768, L'\0');
+  out.reserve(moduleCount);
   for (std::size_t i = 0; i < moduleCount; ++i) {
     const DWORD len = GetModuleFileNameW(modules[i], pathBuf.data(), static_cast<DWORD>(pathBuf.size()));
     if (len == 0 || len >= pathBuf.size()) {
       continue;
     }
 
-    const std::filesystem::path modulePath(std::wstring(pathBuf.data(), len));
-    const auto moduleName = modulePath.filename().wstring();
+    const std::wstring_view fullPath(pathBuf.data(), len);
+    const std::size_t slashPos = fullPath.find_last_of(L"\\/");
+    const std::wstring_view moduleName =
+      (slashPos != std::wstring_view::npos) ? fullPath.substr(slashPos + 1u) : fullPath;
     if (moduleName.empty()) {
       continue;
     }
