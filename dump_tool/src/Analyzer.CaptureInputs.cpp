@@ -1319,6 +1319,18 @@ void ComputeSuspects(
     const bool hasLockOwner =
       lockOwner.has_value() && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && ownerInDump;
     out.main_thread_wait = ClassifyMainThreadWait(mainThreadFrames);
+    if (!gameThreadFrames.empty() && !out.wct_json_utf8.empty()) {
+      std::vector<std::uint32_t> gameTids;
+      gameTids.reserve(gameThreadFrames.size());
+      for (const auto& thread : gameThreadFrames) {
+        gameTids.push_back(thread.tid);
+      }
+      const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameTids);
+      for (auto& thread : gameThreadFrames) {
+        thread.wct_actively_running =
+          std::find(activeTids.begin(), activeTids.end(), thread.tid) != activeTids.end();
+      }
+    }
     FindBlockedGameThread(out.main_thread_wait, gameThreadFrames, hasLockOwner ? lockOwnerTid : 0u);
     // The pointer-scan fallback reads only the main thread for freezes.
     out.suspects_from_main_thread =
@@ -1442,7 +1454,9 @@ void ComputeSuspects(
     const auto& wait = out.main_thread_wait;
     const bool en = opt.language == i18n::Language::kEnglish;
     SuspectItem lead{};
-    lead.confidence_level = i18n::ConfidenceLevel::kMedium;
+    lead.confidence_level = IsBlockedGameThreadActivelyRunning(wait)
+      ? i18n::ConfidenceLevel::kLow
+      : i18n::ConfidenceLevel::kMedium;
     lead.confidence = i18n::ConfidenceText(opt.language, lead.confidence_level);
     lead.module_filename = wait.blocked_module;
     lead.module_path = wait.blocked_module_path;

@@ -22,7 +22,12 @@ struct CrashLoggerFrameSignals {
   std::string first_actionable_probable_module;
   std::string probable_streak_module;
   std::uint32_t probable_streak_length = 0;
+  std::size_t first_actionable_probable_depth = 0;
+  std::size_t probable_streak_start_depth = 0;
   std::vector<std::string> probable_modules_in_order;
+  // 0-based call-stack row depth (counting moduleless frames) parallel to
+  // probable_modules_in_order.
+  std::vector<std::size_t> probable_frame_depths;
   // Plugins whose probable frames only wrap a game thread's entry
   // (ThreadEntryHooks.h); never the first actionable module or a top module.
   std::vector<std::string> thread_entry_hook_modules;

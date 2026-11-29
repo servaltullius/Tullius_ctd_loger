@@ -1,4 +1,5 @@
 #include "CrashLoggerParseCore.h"
+#include "AnalyzerScoringPolicy.h"
 #include "ThreadEntryHooks.h"
 
 #include <algorithm>
@@ -703,9 +704,11 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
   out.thread_entry_hook_modules =
     ThreadEntryHookOnlyModules(out.probable_modules_in_order, out.probable_frame_is_thread_entry_hook);
 
+  out.probable_frame_depths = moduleRows;
   for (std::size_t i = 0; i < out.probable_modules_in_order.size(); ++i) {
     if (kinds[i] == StackFrameKind::kPlugin && !out.probable_frame_is_thread_entry_hook[i]) {
       out.first_actionable_probable_module = out.probable_modules_in_order[i];
+      out.first_actionable_probable_depth = moduleRows[i];
       out.first_actionable_probable_in_system_named_mod = out.probable_frame_in_system_named_mod[i];
       break;
     }
@@ -715,6 +718,7 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
   std::string currentModule;
   bool currentInSystemNamedMod = false;
   std::uint32_t currentLength = 0;
+  std::size_t currentStartDepth = 0;
   for (std::size_t i = 0; i < out.probable_modules_in_order.size(); ++i) {
     const auto& module = out.probable_modules_in_order[i];
     // A thread-entry hook is no streak (the Analyzer promotes this one), nor
@@ -725,6 +729,7 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
       currentLower.clear();
       currentModule.clear();
       currentLength = 0;
+      currentStartDepth = 0;
       continue;
     }
     // The mod's copy and the Windows DLL of the same name are no one streak.
@@ -737,11 +742,13 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
       currentModule = module;
       currentInSystemNamedMod = inMod;
       currentLength = 1;
+      currentStartDepth = moduleRows[i];
     }
 
     if (currentLength > out.probable_streak_length) {
       out.probable_streak_length = currentLength;
       out.probable_streak_module = currentModule;
+      out.probable_streak_start_depth = currentStartDepth;
       out.probable_streak_in_system_named_mod = currentInSystemNamedMod;
     }
   }
@@ -761,8 +768,9 @@ std::vector<std::string> ParseCrashLoggerFrameTopModulesAsciiLower(std::string_v
         signals.probable_frame_is_thread_entry_hook[i]) {
       continue;
     }
+    const std::size_t depth = i < signals.probable_frame_depths.size() ? signals.probable_frame_depths[i] : i;
     firstSeen.emplace(moduleLower, firstSeen.size());
-    freq[moduleLower] += 1;
+    freq[moduleLower] += internal::policy::CallstackFrameWeight(depth);
   }
 
   struct Row

@@ -50,6 +50,9 @@ struct ThreadTopFrames
   // Every frame the walk found (deeper than frames), for the engine-lock
   // signatures' anchors (ADR-0021).
   std::vector<std::uint64_t> pcs;
+  // True when two usable WCT passes both observed this thread Running with
+  // increasing contextSwitches (actively making progress, not blocked).
+  bool wct_actively_running = false;
 };
 
 // Frames walked on a game thread: the top ones, and the deeper anchors of a
@@ -85,6 +88,11 @@ void FindBlockedGameThread(
 // The main thread waited for another game thread that was inside plugin code
 // (not engine_call_path: that names no plugin).
 bool HasBlockedGameThread(const MainThreadWaitInfo& wait);
+
+// True when the selected blocked game thread was observed actively Running
+// (with increasing contextSwitches) across both WCT passes and was not
+// waiting on a sync object: a weaker lead than a stuck/blocked thread.
+bool IsBlockedGameThreadActivelyRunning(const MainThreadWaitInfo& wait);
 
 // The main thread waited for another game thread that was running engine code,
 // with plugins only further down its stack (engine_call_path).

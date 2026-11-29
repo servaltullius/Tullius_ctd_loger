@@ -827,6 +827,84 @@ void TestBlockedThreadTopDropsFarExportSymbol()
   assert(wait.blocked_top == L"ucrtbase.dll");
 }
 
+void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
+{
+  using skydiag::dump_tool::FindBlockedGameThread;
+  using skydiag::dump_tool::IsBlockedGameThreadActivelyRunning;
+
+  // A worker thread actively Running across both WCT passes while writing logs
+  // (ucrtbase!fwrite -> ntdll!NtWriteFile) must be classified as
+  // running_in_plugin (rank 2) with blocked_thread_wct_running=true, never
+  // waiting_in_plugin (rank 0).
+  auto activeThread = Thread(54240u, {
+    System(L"ntdll.dll", L"NtWriteFile", 0x14),
+    System(L"ucrtbase.dll", L"fwrite", 0x40),
+    Plugin(L"DtryKeyUtil.dll", L"PaulMix's dTry Key Utils extend"),
+    GameExe(),
+  });
+  activeThread.wct_actively_running = true;
+
+  auto wait = EngineSyncWait();
+  FindBlockedGameThread(wait, { activeThread });
+  assert(wait.blocked_thread_tid == 54240u);
+  assert(wait.blocked_module == L"DtryKeyUtil.dll");
+  assert(wait.blocked_state == "running_in_plugin");
+  assert(wait.blocked_top == L"ucrtbase.dll!fwrite");
+  assert(wait.blocked_thread_wct_running);
+  assert(IsBlockedGameThreadActivelyRunning(wait));
+
+  // When a genuinely blocked plugin thread is also present, it outranks the
+  // actively running thread.
+  auto blockedThread = Thread(40400u, {
+    System(L"ntdll.dll", L"ZwDelayExecution", 0x14),
+    System(L"KERNELBASE.dll", L"SleepEx", 0x80),
+    Plugin(L"CrashTester.dll", L"CrashTester"),
+    GameExe(),
+  });
+  auto wait2 = EngineSyncWait();
+  FindBlockedGameThread(wait2, { activeThread, blockedThread });
+  assert(wait2.blocked_thread_tid == 40400u);
+  assert(wait2.blocked_module == L"CrashTester.dll");
+  assert(wait2.blocked_state == "waiting_in_plugin");
+  assert(!wait2.blocked_thread_wct_running);
+  assert(!IsBlockedGameThreadActivelyRunning(wait2));
+
+  // Even a non-running rank-2 thread (running_in_plugin without WCT Running)
+  // must outrank a WCT-actively-running rank-1 thread (engine_call_from_plugin).
+  auto activeRank1 = Thread(55001u, {
+    GameExe(),
+    Plugin(L"BusyCaller.dll", L"Busy Caller"),
+    GameExe(),
+  });
+  activeRank1.wct_actively_running = true;
+  auto nonRunningRank2 = Thread(55002u, {
+    Plugin(L"StuckPlugin.dll", L"Stuck Plugin"),
+    GameExe(),
+  });
+  auto wait3 = EngineSyncWait();
+  FindBlockedGameThread(wait3, { activeRank1, nonRunningRank2 });
+  assert(wait3.blocked_thread_tid == 55002u);
+  assert(wait3.blocked_module == L"StuckPlugin.dll");
+  assert(!wait3.blocked_thread_wct_running);
+  assert(!IsBlockedGameThreadActivelyRunning(wait3));
+
+  // When WCT explicitly confirms the thread as the lock owner (lockOwnerTid != 0),
+  // do not demote it as merely "actively running".
+  auto waitOwner = EngineSyncWait();
+  FindBlockedGameThread(waitOwner, { activeThread }, /*lockOwnerTid=*/54240u);
+  assert(waitOwner.blocked_thread_tid == 54240u);
+  assert(waitOwner.blocked_module == L"DtryKeyUtil.dll");
+  assert(!waitOwner.blocked_thread_wct_running);
+  assert(!IsBlockedGameThreadActivelyRunning(waitOwner));
+
+  // Deadlock verdict helpers must clear blocked_thread_wct_running.
+  auto deadlockWait = wait;
+  assert(deadlockWait.blocked_thread_wct_running);
+  skydiag::dump_tool::ApplyEngineLockDeadlockVerdict(deadlockWait);
+  assert(!deadlockWait.blocked_thread_wct_running);
+  assert(!IsBlockedGameThreadActivelyRunning(deadlockWait));
+}
+
 }  // namespace
 
 int main()
@@ -850,5 +928,6 @@ int main()
   TestLockOwnerFramesNameTheFirstNonWindowsModule();
   TestGameFolderDirectXProxyIsNotGraphicsStack();
   TestBlockedThreadTopDropsFarExportSymbol();
+  TestActivelyRunningPluginThreadIsNotWaitingInPlugin();
   return 0;
 }

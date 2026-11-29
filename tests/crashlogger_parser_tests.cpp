@@ -2112,5 +2112,69 @@ int main()
     assert(refs[0].esp_name == "RealMod.esp");
   }
 
+  // Depth tracking and depth-weighted top_modules: a depth-0 direct fault
+  // (weight 16) must outrank a deep 5-frame caller streak at depth 7..11
+  // (weight 2+2+2+2+1 = 9).
+  {
+    const std::string log =
+      "CrashLoggerSSE v1-27-0-0\n"
+      "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FF8C4893E2C DirectFault.dll+0053E2C\n"
+      "PROBABLE CALL STACK:\n"
+      "\t[ 0] 0x7FF8C4893E2C DirectFault.dll+0053E2C\n"
+      "\t[ 1] 0x7FF600000001 SkyrimSE.exe+0000001\n"
+      "\t[ 2] 0x7FF600000002 SkyrimSE.exe+0000002\n"
+      "\t[ 3] 0x7FF600000003 SkyrimSE.exe+0000003\n"
+      "\t[ 4] 0x7FF600000004 SkyrimSE.exe+0000004\n"
+      "\t[ 5] 0x7FF600000005 SkyrimSE.exe+0000005\n"
+      "\t[ 6] 0x7FF600000006 SkyrimSE.exe+0000006\n"
+      "\t[ 7] 0x7FF800000007 DeepCaller.dll+0000007\n"
+      "\t[ 8] 0x7FF800000008 DeepCaller.dll+0000008\n"
+      "\t[ 9] 0x7FF800000009 DeepCaller.dll+0000009\n"
+      "\t[10] 0x7FF80000000A DeepCaller.dll+000000A\n"
+      "\t[11] 0x7FF80000000B DeepCaller.dll+000000B\n"
+      "\n";
+    const auto signals = ParseCrashLoggerFrameSignalsAscii(log);
+    assert(signals.first_actionable_probable_module == "DirectFault.dll");
+    assert(signals.first_actionable_probable_depth == 0u);
+    assert(signals.probable_streak_module == "DeepCaller.dll");
+    assert(signals.probable_streak_length == 5u);
+    assert(signals.probable_streak_start_depth == 7u);
+
+    const auto topMods = ParseCrashLoggerFrameTopModulesAsciiLower(log);
+    assert(topMods.size() == 2u);
+    assert(topMods[0] == "directfault.dll");
+    assert(topMods[1] == "deepcaller.dll");
+  }
+
+  // Moduleless probable frames (e.g. raw addresses without module+offset) must
+  // still advance frame depth so later modules are not shifted to depth 0.
+  // Here rows [0]..[2] have no module: FirstMod.dll is at depth 3 (weight 6),
+  // while TwoFrames.dll is at depths 4 and 5 (weight 4+4 = 8 > 6). If depth
+  // shifted to 0, FirstMod.dll would wrongly receive weight 16 and outrank it.
+  {
+    const std::string log =
+      "CrashLoggerSSE v1-27-0-0\n"
+      "PROBABLE CALL STACK:\n"
+      "\t[ 0] 0x0000012345670000\n"
+      "\t[ 1] 0x0000012345670001\n"
+      "\t[ 2] 0x0000012345670002\n"
+      "\t[ 3] 0x7FF800000003 FirstMod.dll+0000003\n"
+      "\t[ 4] 0x7FF800000004 TwoFrames.dll+0000004\n"
+      "\t[ 5] 0x7FF800000005 TwoFrames.dll+0000005\n"
+      "\n";
+    const auto signals = ParseCrashLoggerFrameSignalsAscii(log);
+    assert(signals.first_actionable_probable_module == "FirstMod.dll");
+    assert(signals.first_actionable_probable_depth == 3u);
+    assert(signals.probable_streak_module == "TwoFrames.dll");
+    assert(signals.probable_streak_length == 2u);
+    assert(signals.probable_streak_start_depth == 4u);
+    assert((signals.probable_frame_depths == std::vector<std::size_t>{ 3u, 4u, 5u }));
+
+    const auto topMods = ParseCrashLoggerFrameTopModulesAsciiLower(log);
+    assert(topMods.size() == 2u);
+    assert(topMods[0] == "twoframes.dll");
+    assert(topMods[1] == "firstmod.dll");
+  }
+
   return 0;
 }
