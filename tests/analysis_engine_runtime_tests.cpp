@@ -1849,7 +1849,7 @@ void TestCrashLoggerFrameConsensusContracts()
   AssertOrdered(
     analyzerSrc,
     "DowngradeCrashLoggerLogForOtherLocation(&out);",
-    "IntegrateCrashLoggerFrameSignals(allModules, &out);",
+    "IntegrateCrashLoggerFrameSignals(allModules, &out",
     "A log naming another exception location must be downgraded before its frame signals are used.");
   AssertOrdered(
     analyzerSrc,

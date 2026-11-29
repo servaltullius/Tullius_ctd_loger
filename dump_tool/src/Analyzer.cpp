@@ -146,21 +146,10 @@ bool CanPromoteCrashLoggerFrameModule(std::wstring_view module)
 
 bool IsCrashLoggerFrameModuleLoadedFromSystemPath(
   std::wstring_view module,
-  const std::vector<ModuleInfo>& allModules)
+  const std::unordered_set<std::wstring>& systemOrExternalLower)
 {
   const std::wstring key = WideLower(NormalizeCrashLoggerModuleFilename(module));
-  if (key.empty()) {
-    return false;
-  }
-
-  for (const auto& loaded : allModules) {
-    // A GPU vendor tool or overlay is no more a mod than a Windows DLL.
-    if (WideLower(loaded.filename) == key &&
-        (IsLikelyWindowsSystemModulePath(loaded.path) || !loaded.external_software.empty())) {
-      return true;
-    }
-  }
-  return false;
+  return !key.empty() && systemOrExternalLower.contains(key);
 }
 
 // The paired Crash Logger log is about this crash: not an ambiguous time
@@ -335,32 +324,68 @@ bool internal::CrashLoggerShowsLaterCrash(const AnalysisResult& r, bool nameHang
 
 void IntegrateCrashLoggerFrameSignals(
   const std::vector<ModuleInfo>& allModules,
-  AnalysisResult* out)
+  AnalysisResult* out,
+  const PreloadedCrashLoggerData* preloaded)
 {
   if (!out || out->crash_logger_log_path.empty()) {
     return;
   }
 
-  std::wstring readErr;
-  const auto logUtf8 = ReadWholeFileUtf8(std::filesystem::path(out->crash_logger_log_path), &readErr);
-  if (!logUtf8) {
-    if (!readErr.empty()) {
-      out->diagnostics.push_back(L"[CrashLogger] failed to re-read log for frame signals: " + readErr);
+  std::optional<std::string> ownedLogUtf8;
+  std::string_view logView;
+  if (preloaded && !preloaded->log_utf8.empty()) {
+    logView = preloaded->log_utf8;
+  } else {
+    std::wstring readErr;
+    ownedLogUtf8 = ReadWholeFileUtf8(std::filesystem::path(out->crash_logger_log_path), &readErr);
+    if (!ownedLogUtf8) {
+      if (!readErr.empty()) {
+        out->diagnostics.push_back(L"[CrashLogger] failed to re-read log for frame signals: " + readErr);
+      }
+      return;
     }
-    return;
+    logView = *ownedLogUtf8;
   }
 
-  std::unordered_map<std::wstring, std::wstring> canonicalByFilenameLower;
-  canonicalByFilenameLower.reserve(allModules.size());
-  for (const auto& module : allModules) {
-    if (!module.filename.empty()) {
-      canonicalByFilenameLower.emplace(WideLower(module.filename), module.filename);
+  std::unordered_map<std::wstring, std::wstring> ownedCanonicalByFilenameLower;
+  const std::unordered_map<std::wstring, std::wstring>* canonicalMapPtr = nullptr;
+  if (preloaded && !preloaded->canonical_by_lower.empty()) {
+    canonicalMapPtr = &preloaded->canonical_by_lower;
+  } else {
+    ownedCanonicalByFilenameLower.reserve(allModules.size());
+    for (const auto& module : allModules) {
+      if (!module.filename.empty()) {
+        ownedCanonicalByFilenameLower.emplace(WideLower(module.filename), module.filename);
+      }
+    }
+    canonicalMapPtr = &ownedCanonicalByFilenameLower;
+  }
+  const auto& canonicalByFilenameLower = *canonicalMapPtr;
+
+  std::unordered_set<std::wstring> systemOrExternalLower;
+  systemOrExternalLower.reserve(allModules.size());
+  for (const auto& loaded : allModules) {
+    // A GPU vendor tool or overlay is no more a mod than a Windows DLL.
+    if (!loaded.filename.empty() &&
+        (IsLikelyWindowsSystemModulePath(loaded.path) || !loaded.external_software.empty())) {
+      systemOrExternalLower.insert(WideLower(loaded.filename));
     }
   }
+  const auto isLoadedFromSystemPath = [&](std::wstring_view module) {
+    return IsCrashLoggerFrameModuleLoadedFromSystemPath(module, systemOrExternalLower);
+  };
 
   // An ENB/ReShade d3d11.dll or dxgi.dll outside Windows is a mod (review H4).
-  const auto rawSignals =
-    crashlogger_core::ParseCrashLoggerFrameSignalsAscii(*logUtf8, CrashLoggerSystemNamedModTest(allModules));
+  std::optional<crashlogger_core::CrashLoggerFrameSignals> ownedRawSignals;
+  const crashlogger_core::CrashLoggerFrameSignals* rawSignalsPtr = nullptr;
+  if (preloaded && preloaded->raw_signals) {
+    rawSignalsPtr = &*preloaded->raw_signals;
+  } else {
+    ownedRawSignals =
+      crashlogger_core::ParseCrashLoggerFrameSignalsAscii(logView, CrashLoggerSystemNamedModTest(allModules));
+    rawSignalsPtr = &*ownedRawSignals;
+  }
+  const auto& rawSignals = *rawSignalsPtr;
   if (!rawSignals.direct_fault_module.empty()) {
     out->crash_logger_direct_fault_module =
       CanonicalizeCrashLoggerFrameModule(rawSignals.direct_fault_module, canonicalByFilenameLower);
@@ -383,7 +408,7 @@ void IntegrateCrashLoggerFrameSignals(
   // loaded-path and hook-framework knowledge.
   bool firstActionableInSystemNamedMod = rawSignals.first_actionable_probable_in_system_named_mod;
   if (!firstActionableInSystemNamedMod && !out->crash_logger_first_actionable_probable_module.empty() &&
-      (IsCrashLoggerFrameModuleLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module, allModules) ||
+      (isLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module) ||
        !CanPromoteCrashLoggerFrameModule(out->crash_logger_first_actionable_probable_module))) {
     out->crash_logger_first_actionable_probable_module.clear();
     out->crash_logger_first_actionable_probable_depth = 0u;
@@ -399,7 +424,7 @@ void IntegrateCrashLoggerFrameSignals(
       }
       const bool pluginFrame = inSystemNamedMod ||
         (CanPromoteCrashLoggerFrameModule(module) &&
-         !IsCrashLoggerFrameModuleLoadedFromSystemPath(module, allModules));
+         !isLoadedFromSystemPath(module));
       if (pluginFrame) {
         out->crash_logger_first_actionable_probable_module = module;
         out->crash_logger_first_actionable_probable_depth =
@@ -411,7 +436,7 @@ void IntegrateCrashLoggerFrameSignals(
   }
   bool probableStreakInSystemNamedMod = rawSignals.probable_streak_in_system_named_mod;
   if (!probableStreakInSystemNamedMod && !out->crash_logger_probable_streak_module.empty() &&
-      (IsCrashLoggerFrameModuleLoadedFromSystemPath(out->crash_logger_probable_streak_module, allModules) ||
+      (isLoadedFromSystemPath(out->crash_logger_probable_streak_module) ||
        !CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module))) {
     out->crash_logger_probable_streak_module.clear();
     out->crash_logger_probable_streak_length = 0u;
@@ -433,7 +458,7 @@ void IntegrateCrashLoggerFrameSignals(
       const bool promotableFrame = !threadEntryHook && !module.empty() &&
         (inSystemNamedMod ||
          (CanPromoteCrashLoggerFrameModule(module) &&
-          !IsCrashLoggerFrameModuleLoadedFromSystemPath(module, allModules)));
+          !isLoadedFromSystemPath(module)));
       if (!promotableFrame) {
         currentLower.clear();
         currentModule.clear();
@@ -483,20 +508,16 @@ void IntegrateCrashLoggerFrameSignals(
   out->crash_logger_direct_fault_eligible =
     rawSignals.direct_fault_in_system_named_mod ||
     (CanPromoteCrashLoggerFrameModule(out->crash_logger_direct_fault_module) &&
-     !IsCrashLoggerFrameModuleLoadedFromSystemPath(out->crash_logger_direct_fault_module, allModules));
+     !isLoadedFromSystemPath(out->crash_logger_direct_fault_module));
   out->crash_logger_first_actionable_probable_eligible =
     firstActionableInSystemNamedMod ||
     (CanPromoteCrashLoggerFrameModule(out->crash_logger_first_actionable_probable_module) &&
-     !IsCrashLoggerFrameModuleLoadedFromSystemPath(
-       out->crash_logger_first_actionable_probable_module,
-       allModules));
+     !isLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module));
   out->crash_logger_probable_streak_eligible =
     (out->crash_logger_probable_streak_length >= 2u) &&
     (probableStreakInSystemNamedMod ||
      (CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module) &&
-      !IsCrashLoggerFrameModuleLoadedFromSystemPath(
-        out->crash_logger_probable_streak_module,
-        allModules)));
+      !isLoadedFromSystemPath(out->crash_logger_probable_streak_module)));
 
   const auto scalePromotionByDepth = [](std::uint32_t base, std::size_t depth) -> std::uint32_t {
     if (depth <= 2u) {
@@ -862,7 +883,8 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   }
 
   // SkyrimDiag blackbox (optional)
-  ParseBlackboxStream(dumpBase, dumpSize, mo2Index, modulePaths, out);
+  Mo2FolderCache sharedMo2FolderCache;
+  ParseBlackboxStream(dumpBase, dumpSize, mo2Index, modulePaths, out, &sharedMo2FolderCache);
   if (!out.is_second_fault_capture) {
     TryConsumeCleanExitEvidence(dumpPath, out);
   }
@@ -915,12 +937,14 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       ((out.exc_code != 0) || nameCrash || hangLike);
     if (shouldSearchCrashLogger) {
       RunOptionalStep(L"Crash Logger log", out, [&] {
-        IntegrateCrashLoggerLog(dumpPath, allModules, modulePaths, mo2Index, out);
+        PreloadedCrashLoggerData preloadedCrashLogger;
+        IntegrateCrashLoggerLog(
+          dumpPath, allModules, modulePaths, mo2Index, out, &preloadedCrashLogger, &sharedMo2FolderCache);
         DowngradeCrashLoggerLogForOtherLocation(&out);
         out.crash_logger_exception_module_is_mod =
           CrashLoggerExceptionModuleIsMod(out.crash_logger_exception_location,
                                          out.crash_logger_exception_address, allModules);
-        IntegrateCrashLoggerFrameSignals(allModules, &out);
+        IntegrateCrashLoggerFrameSignals(allModules, &out, &preloadedCrashLogger);
       });
     }
   }
@@ -972,7 +996,13 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   }
 
   // Suspects (prefer callstack/stackwalk; fallback to stack scan)
-  ComputeSuspects(dumpBase, dumpSize, allModules, excCtx, hangLike, opt, out, gameFunctionsLoaded ? &gameFunctions : nullptr);
+  std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView> sharedDumpMemory;
+  SharedSignatureDbCache sharedSigDb;
+  ComputeSuspects(
+    dumpBase, dumpSize, allModules, excCtx, hangLike, opt, out,
+    gameFunctionsLoaded ? &gameFunctions : nullptr,
+    &sharedDumpMemory,
+    &sharedSigDb);
   SetAsideCrashLoggerHandlerFrames(&out);
   if (out.symbol_runtime_degraded) {
     out.diagnostics.push_back(L"[Symbols] degraded runtime environment detected; stackwalk/source lookup may be limited");
@@ -1040,9 +1070,8 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
 
   // Signature matching from external pattern DB.
   if (!out.is_filtered_clean_exit && !opt.data_dir.empty()) {
-    SignatureDatabase sigDb;
-    const auto sigPath = std::filesystem::path(opt.data_dir) / L"crash_signatures.json";
-    if (!sigDb.LoadFromJson(sigPath)) {
+    const SignatureDatabase* sigDb = sharedSigDb.Get(opt.data_dir);
+    if (!sigDb) {
       out.diagnostics.push_back(L"[Data] failed to load crash_signatures.json");
     } else {
       SignatureMatchInput input{};
@@ -1091,7 +1120,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       for (const auto& m : allModules) {
         input.loaded_modules.push_back(m.filename);
       }
-      out.signature_match = sigDb.Match(input, opt.language == i18n::Language::kKorean);
+      out.signature_match = sigDb->Match(input, opt.language == i18n::Language::kKorean);
       // "may be a caught throw" does not fit a throw Crash Logger saw crash
       // the game (crash test, 2026-10-12).
       if (out.signature_match && out.signature_match->id == "CPP_EXCEPTION_HANDLED" &&
@@ -1233,8 +1262,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   // (the summary below is rebuilt with it).
   if (!out.signature_match && out.freeze_analysis.has_analysis && !out.freeze_analysis.state_id.empty() &&
       !out.is_filtered_clean_exit && !opt.data_dir.empty()) {
-    SignatureDatabase sigDb;
-    if (sigDb.LoadFromJson(std::filesystem::path(opt.data_dir) / L"crash_signatures.json")) {
+    if (const SignatureDatabase* sigDb = sharedSigDb.Get(opt.data_dir)) {
       SignatureMatchInput input{};
       input.game_version = out.game_version;
       input.freeze_state = out.freeze_analysis.state_id;
@@ -1242,12 +1270,12 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
         input.freeze_loop_module = out.engine_spin.rip_module;
         input.freeze_loop_offset = out.engine_spin.rip_offset;
       }
-      internal::FillGameLockSignatureInput(dumpBase, dumpSize, allModules, out, input);
+      internal::FillGameLockSignatureInput(dumpBase, dumpSize, allModules, out, input, sharedDumpMemory);
       input.loaded_modules.reserve(allModules.size());
       for (const auto& m : allModules) {
         input.loaded_modules.push_back(m.filename);
       }
-      out.signature_match = sigDb.Match(input, opt.language == i18n::Language::kKorean);
+      out.signature_match = sigDb->Match(input, opt.language == i18n::Language::kKorean);
     }
   }
   if (out.freeze_analysis.state_id == "crash_logger_thread_dump_deadlock") {

@@ -78,6 +78,7 @@ struct PluginRulesContext
   std::vector<std::wstring> loaded_module_filenames;
   std::string game_version;
   std::vector<std::wstring> missing_masters;
+  bool missing_masters_computed = false;
   bool use_korean = false;
 };
 

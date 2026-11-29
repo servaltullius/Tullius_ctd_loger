@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace skydiag::dump_tool::internal::stackwalk_internal {
@@ -70,12 +71,29 @@ bool LocalFileMatchesModule(const minidump::ModuleInfo& module);
 struct MinidumpMemoryView
 {
   std::vector<MinidumpMemoryRange> ranges;
+  // Optional borrowed view of an immutable dump-only MinidumpMemoryView's
+  // ranges so multiple analysis passes share one parsed/sorted index without
+  // copying ranges or mixing image_fallback into dump-only readers.
+  const std::vector<MinidumpMemoryRange>* shared_ranges = nullptr;
   const LocalImageMemory* image_fallback = nullptr;
   // Unwind entries from the dump's own .pdata, for modules whose local file
   // does not match (ADR-0011).
   const DumpImageData* dump_images = nullptr;
 
   bool Init(void* dumpBase, std::uint64_t dumpSize, const std::vector<minidump::ThreadRecord>* threads);
+
+  const std::vector<MinidumpMemoryRange>& ActiveRanges() const noexcept
+  {
+    return shared_ranges ? *shared_ranges : ranges;
+  }
+
+  void InitFromShared(const MinidumpMemoryView& dumpOnly) noexcept
+  {
+    ranges.clear();
+    shared_ranges = &dumpOnly.ActiveRanges();
+    image_fallback = nullptr;
+    dump_images = nullptr;
+  }
 
   // The dump's memory, and for an address the dump does not have, the
   // matching local module file (image_fallback): a request the dump covers
@@ -124,7 +142,7 @@ private:
   const minidump::ModuleInfo* ModuleFor(std::uint64_t addr) const;
   const Directories& DirectoriesFor(const minidump::ModuleInfo& module) const;
 
-  MinidumpMemoryView memory_;  // dump ranges only
+  const MinidumpMemoryView* memory_ = nullptr;  // read via ReadDump (dump ranges only)
   const std::vector<minidump::ModuleInfo>* modules_ = nullptr;
   mutable std::unordered_map<std::uint64_t, Directories> directories_;
   mutable std::array<RUNTIME_FUNCTION, 16> entries_{};
@@ -149,6 +167,7 @@ struct SymSession
   // Modules loaded without their local file (it was missing or a different
   // build); AddDumpExportSymbols names them from the dump (ADR-0011).
   std::vector<const minidump::ModuleInfo*> virtualModules;
+  std::unordered_map<std::uint64_t, const minidump::ModuleInfo*> virtualModulesByBase;
   std::unique_lock<std::mutex> dbghelp_lock;
 
   explicit SymSession(const std::vector<minidump::ModuleInfo>& modules, bool allowOnlineSymbols);
@@ -163,6 +182,15 @@ std::optional<std::uint64_t> FindFunctionStart(const MinidumpMemoryView& mem, st
 
 // Adds the dump's export names for the session's virtual modules.
 void AddDumpExportSymbols(const SymSession& session, const DumpImageData& images);
+
+// Lazily adds the dump's export names only for virtual modules hit by pcs.
+void EnsureDumpExportSymbolsForAddresses(
+  const SymSession& session,
+  const DumpImageData& images,
+  const std::vector<minidump::ModuleInfo>& modules,
+  const std::vector<std::uint64_t>& pcs,
+  std::unordered_set<std::uint64_t>& loadedVirtualBases,
+  std::size_t maxFrames = 0);
 
 // Why a walk stopped. kWalkEnded and kNoProgress are DbgHelp's own end
 // (normally the thread start); the others cut the stack short.

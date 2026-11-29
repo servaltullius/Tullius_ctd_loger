@@ -393,7 +393,10 @@ std::vector<std::filesystem::path> BuildCrashLoggerCandidateDirs(const std::opti
   return dirs;
 }
 
-std::optional<std::filesystem::path> TryFindCrashLoggerIniPath(const Mo2Index* mo2Index, const std::optional<std::filesystem::path>& gameRootDir)
+std::optional<std::filesystem::path> TryFindCrashLoggerIniPath(
+  const Mo2Index* mo2Index,
+  const std::optional<std::filesystem::path>& gameRootDir,
+  const Mo2FolderCache* mo2FolderCache)
 {
   std::error_code ec;
 
@@ -419,9 +422,35 @@ std::optional<std::filesystem::path> TryFindCrashLoggerIniPath(const Mo2Index* m
         return p;
       }
     }
-    for (const auto& modDir : mo2Index->modDirs) {
-      for (const auto& rel : relVariants) {
-        if (auto p = tryPath(modDir / rel)) {
+    const auto findPresence = [&](const wchar_t* key) -> const std::vector<std::uint8_t>* {
+      if (!mo2FolderCache) {
+        return nullptr;
+      }
+      const auto it = mo2FolderCache->presence.find(key);
+      if (it == mo2FolderCache->presence.end() || it->second.size() != mo2Index->modDirs.size()) {
+        return nullptr;
+      }
+      return &it->second;
+    };
+    const auto* sksePresence = findPresence(L"skse");
+    const auto* sksePluginsPresence = findPresence(L"skse\\plugins");
+    const auto* dataPresence = findPresence(L"data");
+    const auto* dataSksePresence = findPresence(L"data\\skse");
+    const auto* dataSksePluginsPresence = findPresence(L"data\\skse\\plugins");
+    const auto knownAbsent = [](const std::vector<std::uint8_t>* presence, std::size_t idx) {
+      return presence && (*presence)[idx] == 2u;
+    };
+
+    for (std::size_t i = 0; i < mo2Index->modDirs.size(); ++i) {
+      const auto& modDir = mo2Index->modDirs[i];
+      if (!knownAbsent(sksePresence, i) && !knownAbsent(sksePluginsPresence, i)) {
+        if (auto p = tryPath(modDir / relVariants[0])) {
+          return p;
+        }
+      }
+      if (!knownAbsent(dataPresence, i) && !knownAbsent(dataSksePresence, i) &&
+          !knownAbsent(dataSksePluginsPresence, i)) {
+        if (auto p = tryPath(modDir / relVariants[1])) {
           return p;
         }
       }
@@ -440,9 +469,10 @@ std::optional<std::filesystem::path> TryFindCrashLoggerIniPath(const Mo2Index* m
 
 std::optional<std::filesystem::path> TryReadCrashLoggerCrashlogDirFromIni(
   const Mo2Index* mo2Index,
-  const std::optional<std::filesystem::path>& gameRootDir)
+  const std::optional<std::filesystem::path>& gameRootDir,
+  const Mo2FolderCache* mo2FolderCache)
 {
-  const auto iniPath = TryFindCrashLoggerIniPath(mo2Index, gameRootDir);
+  const auto iniPath = TryFindCrashLoggerIniPath(mo2Index, gameRootDir, mo2FolderCache);
   if (!iniPath) {
     return std::nullopt;
   }
@@ -497,7 +527,8 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   const std::optional<std::filesystem::path>& gameRootDir,
   std::wstring* err,
   CrashLoggerPairingMetadata* pairingMetadata,
-  bool crashCapture)
+  bool crashCapture,
+  const Mo2FolderCache* mo2FolderCache)
 {
   if (pairingMetadata) {
     *pairingMetadata = {};
@@ -517,7 +548,7 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   }
 
   // If the user configured CrashLogger.ini Crashlog Directory, also search there.
-  if (auto customDir = TryReadCrashLoggerCrashlogDirFromIni(mo2Index, gameRootDir)) {
+  if (auto customDir = TryReadCrashLoggerCrashlogDirFromIni(mo2Index, gameRootDir, mo2FolderCache)) {
     std::error_code ec;
     if (std::filesystem::is_directory(*customDir, ec)) {
       const std::wstring key = CrashLoggerDirectoryKey(*customDir);
@@ -739,15 +770,13 @@ std::optional<std::string> ReadWholeFileUtf8(
   return out;
 }
 
-std::vector<std::wstring> ParseCrashLoggerTopModules(
+std::vector<std::wstring> ParseCrashLoggerTopModulesFromSignals(
   std::string_view logUtf8,
-  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower,
-  const crashlogger_core::CrashLoggerSystemNamedModFn& isSystemNamedMod)
+  const crashlogger_core::CrashLoggerFrameSignals& rawSignals,
+  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower)
 {
   const auto normalizedSignals =
-    BuildNormalizedCrashLoggerFrameSignals(
-      crashlogger_core::ParseCrashLoggerFrameSignalsAscii(logUtf8, isSystemNamedMod),
-      canonicalByFilenameLower);
+    BuildNormalizedCrashLoggerFrameSignals(rawSignals, canonicalByFilenameLower);
 
   struct ModuleCount
   {
@@ -825,6 +854,17 @@ std::vector<std::wstring> ParseCrashLoggerTopModules(
   }
 
   return out;
+}
+
+std::vector<std::wstring> ParseCrashLoggerTopModules(
+  std::string_view logUtf8,
+  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower,
+  const crashlogger_core::CrashLoggerSystemNamedModFn& isSystemNamedMod)
+{
+  return ParseCrashLoggerTopModulesFromSignals(
+    logUtf8,
+    crashlogger_core::ParseCrashLoggerFrameSignalsAscii(logUtf8, isSystemNamedMod),
+    canonicalByFilenameLower);
 }
 
 }  // namespace skydiag::dump_tool

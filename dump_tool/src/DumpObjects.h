@@ -12,6 +12,10 @@
 
 namespace skydiag::dump_tool {
 
+namespace internal::stackwalk_internal {
+struct MinidumpMemoryView;
+}  // namespace internal::stackwalk_internal
+
 // ADR-0010: the objects that the crash registers and the top of the crash
 // stack point at, read back from the memory the helper added to the dump
 // (shared/SkyrimDiagRtti.h). Dumps written before that, and memory the helper
@@ -22,7 +26,8 @@ std::vector<DumpObject> ReadDumpObjects(
   std::uint64_t dumpSize,
   const std::vector<minidump::ThreadRecord>& threads,
   const std::vector<minidump::ModuleInfo>& modules,
-  const CONTEXT& context);
+  const CONTEXT& context,
+  const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 inline constexpr std::size_t kMaxDumpObjects = 24;
 
@@ -36,7 +41,8 @@ std::optional<DumpObject> ReadDumpFormById(
   const std::vector<minidump::ThreadRecord>& threads,
   const std::vector<minidump::ModuleInfo>& modules,
   std::uint64_t allFormsSlot,
-  std::uint32_t formId);
+  std::uint32_t formId,
+  const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
 
 // RBX: Character "Lydia" [0xFEAD081B] Skyrim.esm -> MyMod.esp (base TESNPC
 // [0x000A2C94] Skyrim.esm), or for other objects

@@ -69,17 +69,25 @@ FaultInstructionInfo ProbeFaultInstruction(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   const AnalysisResult& out,
-  const std::optional<CONTEXT>& excCtx)
+  const std::optional<CONTEXT>& excCtx,
+  const MinidumpMemoryView* sharedDumpMemory)
 {
   if (out.exc_code != kExceptionAccessViolation || out.exc_info.size() < 2u || IsCrashLoggerModuleName(out.fault_module_filename)) {
     return {};
   }
   // The dump's own memory only: a local SkyrimSE.exe has its code encrypted
   // on disk, and a guess from other bytes would be worse than nothing.
-  MinidumpMemoryView mem;
-  if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  MinidumpMemoryView ownedMem;
+  const MinidumpMemoryView* memPtr = sharedDumpMemory;
+  if (!memPtr) {
+    if (!ownedMem.Init(dumpBase, dumpSize, &threads)) {
+      return {};
+    }
+    memPtr = &ownedMem;
+  } else if (memPtr->ActiveRanges().empty()) {
     return {};
   }
+  const MinidumpMemoryView& mem = *memPtr;
 
   FaultRecord fault{};
   fault.exception_address = out.exc_addr;
@@ -146,7 +154,8 @@ void ResolveFormIdBaseValue(
   const std::vector<minidump::ModuleInfo>& modules,
   const std::vector<minidump::ThreadRecord>& threads,
   const AddressLibrary* library,
-  AnalysisResult& out)
+  AnalysisResult& out,
+  const MinidumpMemoryView* sharedDumpMemory)
 {
   auto& fi = out.fault_instruction;
   if (fi.verdict != "bad_pointer" || !fi.address_matches || fi.base_register.empty() ||
@@ -159,7 +168,8 @@ void ResolveFormIdBaseValue(
     return;
   }
   if (const auto form = ReadDumpFormById(
-        dumpBase, dumpSize, threads, modules, game->base + *offset, static_cast<std::uint32_t>(fi.base_value))) {
+        dumpBase, dumpSize, threads, modules, game->base + *offset, static_cast<std::uint32_t>(fi.base_value),
+        sharedDumpMemory)) {
     fi.base_value_form = DescribeDumpObjectTarget(*form);
   }
 }

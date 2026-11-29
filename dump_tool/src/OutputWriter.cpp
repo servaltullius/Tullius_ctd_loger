@@ -7,12 +7,14 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 namespace skydiag::dump_tool {
@@ -99,6 +101,78 @@ private:
   HANDLE handle_ = nullptr;
 };
 
+void AppendJsonUnsigned(std::string& out, std::uint64_t value)
+{
+  char buf[32]{};
+  const auto res = std::to_chars(buf, buf + sizeof(buf), value);
+  if (res.ec == std::errc{}) {
+    out.append(buf, static_cast<std::size_t>(res.ptr - buf));
+  } else {
+    out.push_back('0');
+  }
+}
+
+void AppendJsonDouble(std::string& out, double value)
+{
+  if (!std::isfinite(value)) {
+    out.append("null");
+    return;
+  }
+  char buf[64]{};
+  const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::general);
+  if (res.ec != std::errc{}) {
+    out.append("0.0");
+    return;
+  }
+  const std::string_view sv(buf, static_cast<std::size_t>(res.ptr - buf));
+  out.append(sv);
+  if (sv.find('.') == std::string_view::npos && sv.find('e') == std::string_view::npos &&
+      sv.find('E') == std::string_view::npos) {
+    out.append(".0");
+  }
+}
+
+void AppendJsonEscapedString(std::string& out, std::string_view text)
+{
+  out.push_back('"');
+  for (const unsigned char c : text) {
+    switch (c) {
+    case '"':
+      out.append("\\\"");
+      break;
+    case '\\':
+      out.append("\\\\");
+      break;
+    case '\b':
+      out.append("\\b");
+      break;
+    case '\f':
+      out.append("\\f");
+      break;
+    case '\n':
+      out.append("\\n");
+      break;
+    case '\r':
+      out.append("\\r");
+      break;
+    case '\t':
+      out.append("\\t");
+      break;
+    default:
+      if (c < 0x20u) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        out.append("\\u00");
+        out.push_back(kHex[(c >> 4u) & 0x0Fu]);
+        out.push_back(kHex[c & 0x0Fu]);
+      } else {
+        out.push_back(static_cast<char>(c));
+      }
+      break;
+    }
+  }
+  out.push_back('"');
+}
+
 }  // namespace
 
 bool WriteOutputs(const AnalysisResult& r, std::wstring* err)
@@ -137,24 +211,34 @@ bool WriteOutputs(const AnalysisResult& r, std::wstring* err)
 
   std::string blackboxText;
   if (r.has_blackbox) {
-    std::ostringstream bb;
+    // Direct JSONL serialization matching nlohmann::json alphabetical key order
+    // (a, b, c, d, [detail], i, t_ms, tid, type, type_name).
+    blackboxText.reserve(r.events.size() * 144u);
     for (const auto& ev : r.events) {
-      nlohmann::json j = nlohmann::json::object();
-      j["i"] = ev.i;
-      j["t_ms"] = ev.t_ms;
-      j["tid"] = ev.tid;
-      j["type"] = static_cast<std::uint32_t>(ev.type);
-      j["type_name"] = WideToUtf8(ev.type_name);
-      j["a"] = ev.a;
-      j["b"] = ev.b;
-      j["c"] = ev.c;
-      j["d"] = ev.d;
+      blackboxText.append("{\"a\":");
+      AppendJsonUnsigned(blackboxText, ev.a);
+      blackboxText.append(",\"b\":");
+      AppendJsonUnsigned(blackboxText, ev.b);
+      blackboxText.append(",\"c\":");
+      AppendJsonUnsigned(blackboxText, ev.c);
+      blackboxText.append(",\"d\":");
+      AppendJsonUnsigned(blackboxText, ev.d);
       if (!ev.detail.empty()) {
-        j["detail"] = WideToUtf8(ev.detail);
+        blackboxText.append(",\"" "detail" "\":");
+        AppendJsonEscapedString(blackboxText, WideToUtf8(ev.detail));
       }
-      bb << j.dump() << "\n";
+      blackboxText.append(",\"i\":");
+      AppendJsonUnsigned(blackboxText, ev.i);
+      blackboxText.append(",\"t_ms\":");
+      AppendJsonDouble(blackboxText, ev.t_ms);
+      blackboxText.append(",\"tid\":");
+      AppendJsonUnsigned(blackboxText, ev.tid);
+      blackboxText.append(",\"type\":");
+      AppendJsonUnsigned(blackboxText, static_cast<std::uint32_t>(ev.type));
+      blackboxText.append(",\"type_name\":");
+      AppendJsonEscapedString(blackboxText, WideToUtf8(ev.type_name));
+      blackboxText.append("}\n");
     }
-    blackboxText = bb.str();
   }
 
   // The WCT companion is the helper's capture as is, unless paths are
