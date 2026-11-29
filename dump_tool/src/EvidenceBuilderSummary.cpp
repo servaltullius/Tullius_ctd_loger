@@ -160,6 +160,14 @@ std::wstring DescribeCandidate(const ActionableCandidate& candidate)
   return L"(unknown)";
 }
 
+std::wstring DescribeDllCandidate(const ActionableCandidate& candidate)
+{
+  if (!candidate.module_filename.empty()) {
+    return candidate.module_filename;
+  }
+  return DescribeCandidate(candidate);
+}
+
 bool CandidateHasFrameSupport(const ActionableCandidate& candidate)
 {
   return CandidateHasFamily(candidate, "crash_logger_frame");
@@ -658,8 +666,22 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     const std::wstring frameworkLabel = faultIsCrashLogger
       ? (en ? L"Crash Logger itself" : L"Crash Logger 자체")
       : (en ? L"known hook framework" : L"알려진 훅 프레임워크");
-    if (topCandidateIsActionableNonHookDll && topCandidateBackedByFrame) {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+    if (topCandidate && topCandidate->status_id == "conflicting" && secondCandidate) {
+      const auto firstName = DescribeCandidate(*topCandidate);
+      const auto secondName = DescribeCandidate(*secondCandidate);
+      const auto firstFamilies = JoinCandidateFamilies(*topCandidate, en);
+      const auto secondFamilies = JoinCandidateFamilies(*secondCandidate, en);
+      summary = en
+        ? (L"Crash is reported in " + who + L" (" + frameworkLabel + L"), and signals disagree between " + firstName +
+            L" (" + firstFamilies + L") and " + secondName + L" (" + secondFamilies +
+            L"), so treat them as conflicting candidates rather than a single root cause. (Confidence: " +
+            topCandidateConf + L")")
+        : (L"크래시 위치가 " + who + L"(" + frameworkLabel + L")로 보고되었으며, " + firstName + L" (" +
+            firstFamilies + L") 과(와) " + secondName + L" (" + secondFamilies +
+            L") 사이에 강한 신호 충돌이 있습니다. 단일 원인으로 확정하지 말고 복수 후보로 보세요. (신뢰도: " +
+            topCandidateConf + L")");
+    } else if (topCandidateIsActionableNonHookDll && topCandidateBackedByFrame) {
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       summary = en
         ? (L"Crash is reported in " + who + L" (" + frameworkLabel + L"), but the paired CrashLogger log's " +
@@ -786,7 +808,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
                 L"이 이 DLL 내부를 가리키지만 이를 뒷받침하는 다른 독립 신호는 아직 없습니다. 여전히 피해 위치일 수 있습니다. (신뢰도: " + topCandidateConf + L")");
         }
       } else {
-        const auto candidateName = DescribeCandidate(*topCandidate);
+        const auto candidateName = DescribeDllCandidate(*topCandidate);
         const auto families = JoinCandidateFamilies(*topCandidate, en);
         summary = en
           ? (L"Crash is reported in " + who + L", and partial actionable support still points to this DLL candidate " + candidateName +
@@ -795,7 +817,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
               L"을(를) 가리킵니다. (" + families + L", 우선 후보로 보되 확정 원인으로 단정하지 마세요. 신뢰도: " + topCandidateConf + L")");
       }
     } else if (topCandidateMatchesFaultModule && topCandidate->status_id == "reference_clue") {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       if (topCandidateBackedByFrame) {
         const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
         summary = en
@@ -819,7 +841,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         : (L"크래시 위치가 " + who + L"로 보고되었지만, 가장 강한 실행 우선 후보는 " + candidateName +
             L" 입니다. (" + families + L", 예외가 난 DLL은 피해 위치일 수 있습니다. 신뢰도: " + topCandidateConf + L")");
     } else if (topCandidate && topCandidate->status_id == "related") {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto families = JoinCandidateFamilies(*topCandidate, en);
       if (topCandidateHasStandaloneCallstack) {
         summary = en
@@ -835,10 +857,13 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
           : (L"크래시 위치가 " + who + L"로 보고되었지만, " + frameSupport + L"이 DLL 후보 " + candidateName +
               L"을(를) 가리킵니다. (" + families + L", 예외가 난 DLL은 피해 위치일 수 있습니다. 신뢰도: " + topCandidateConf + L")");
       } else {
+        const bool isDll = !topCandidate->module_filename.empty();
         summary = en
-          ? (L"Crash is reported in " + who + L", but partial actionable support points to DLL candidate " + candidateName +
+          ? (L"Crash is reported in " + who + L", but partial actionable support points to " +
+              (isDll ? L"DLL candidate " : L"candidate ") + candidateName +
               L" (" + families + L"). The faulting DLL can still be a victim location. (Confidence: " + topCandidateConf + L")")
-          : (L"크래시 위치가 " + who + L"로 보고되었지만, 부분적인 실행 우선 신호가 DLL 후보 " + candidateName +
+          : (L"크래시 위치가 " + who + L"로 보고되었지만, 부분적인 실행 우선 신호가 " +
+              (isDll ? L"DLL 후보 " : L"후보 ") + candidateName +
               L"을(를) 가리킵니다. (" + families + L", 예외가 난 DLL은 피해 위치일 수 있습니다. 신뢰도: " + topCandidateConf + L")");
       }
     } else {
@@ -850,7 +875,21 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     }
   } else if (hasModule && isSystem) {
     const std::wstring place = FaultPlace(r, ctx);
-    if (topCandidate && topCandidate->status_id == "cross_validated") {
+    if (topCandidate && topCandidate->status_id == "conflicting" && secondCandidate) {
+      const auto firstName = DescribeCandidate(*topCandidate);
+      const auto secondName = DescribeCandidate(*secondCandidate);
+      const auto firstFamilies = JoinCandidateFamilies(*topCandidate, en);
+      const auto secondFamilies = JoinCandidateFamilies(*secondCandidate, en);
+      summary = en
+        ? (L"Crash is reported in " + place + L", and signals disagree between " + firstName + L" (" + firstFamilies +
+            L") and " + secondName + L" (" + secondFamilies +
+            L"), so treat them as conflicting candidates rather than a single root cause. (Confidence: " +
+            topCandidateConf + L")")
+        : (L"크래시가 " + place + L"에서 보고되었으며, " + firstName + L" (" + firstFamilies + L") 과(와) " + secondName +
+            L" (" + secondFamilies +
+            L") 사이에 강한 신호 충돌이 있습니다. 단일 원인으로 확정하지 말고 복수 후보로 보세요. (신뢰도: " +
+            topCandidateConf + L")");
+    } else if (topCandidate && topCandidate->status_id == "cross_validated") {
       const auto candidateName = DescribeCandidate(*topCandidate);
       const auto families = JoinCandidateFamilies(*topCandidate, en);
       summary = en
@@ -859,7 +898,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         : (L"크래시가 " + place + L"에서 보고되었지만, 가장 강한 실행 우선 후보는 " + candidateName +
             L" 입니다. (" + families + L", 신뢰도: " + topCandidateConf + L")");
     } else if (topCandidate && topCandidateHasFrame && topCandidateBackedByFrame) {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       const bool hasFirstChanceSupport = CandidateHasScorableFirstChanceSupport(r, *topCandidate);
       const bool hasHistorySupport = CandidateHasScorableHistorySupport(r, *topCandidate);
@@ -878,7 +917,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             (hasResourceSupport ? L" 근처 리소스를 제공한 모드도 이 후보와 맞습니다." : L"") +
             L" (신뢰도: " + topCandidateConf + L")");
     } else if (topCandidate && topCandidate->status_id == "related" && topCandidate->standalone_callstack) {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       summary = en
         ? (L"Crash is reported in " + place + L", but Tullius callstack first points to DLL candidate " + candidateName +
             L" (actionable stack). This is stronger than stack scan only. (Confidence: " + topCandidateConf + L")")
@@ -953,7 +992,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         : (L"크래시 위치가 게임 본체(EXE)이며, 교차검증된 실행 우선 후보는 " + candidateName +
             L" 입니다. (" + families + L", 신뢰도: " + topCandidateConf + L")");
     } else if (topCandidate && topCandidateHasFrame && topCandidateBackedByFrame) {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto families = JoinCandidateFamilies(*topCandidate, en);
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       const bool hasFirstChanceSupport = CandidateHasScorableFirstChanceSupport(r, *topCandidate);
@@ -974,12 +1013,13 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             L", 신뢰도: " + topCandidateConf + L")");
     } else if (topCandidate && topCandidate->status_id == "related") {
       const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto dllCandidateName = DescribeDllCandidate(*topCandidate);
       const auto families = JoinCandidateFamilies(*topCandidate, en);
       if (topCandidate->standalone_callstack) {
         summary = en
-          ? (L"Crash is reported in the game executable. Tullius callstack first points to DLL candidate " + candidateName +
+          ? (L"Crash is reported in the game executable. Tullius callstack first points to DLL candidate " + dllCandidateName +
               L" (actionable stack). This is stronger than stack scan only. (Confidence: " + topCandidateConf + L")")
-          : (L"크래시 위치가 게임 본체(EXE)이며, Tullius 콜스택이 DLL 후보 " + candidateName +
+          : (L"크래시 위치가 게임 본체(EXE)이며, Tullius 콜스택이 DLL 후보 " + dllCandidateName +
               L"을(를) 가리킵니다. 이는 스택 스캔만으로 얻은 단서보다 강한 신호입니다. (신뢰도: " + topCandidateConf + L")");
       } else {
         summary = en
@@ -989,7 +1029,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
               L" 입니다. (" + families + L", 신뢰도: " + topCandidateConf + L")");
       }
     } else if (topCandidate && topCandidate->status_id == "reference_clue" && topCandidateHasFrame) {
-      const auto candidateName = DescribeCandidate(*topCandidate);
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       summary = en
         ? (L"Crash is reported in the game executable, and " + frameSupport + L" points to DLL candidate " + candidateName +

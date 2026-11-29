@@ -1774,8 +1774,14 @@ bool CrashLoggerLocationIs(
 
 bool IsLocationObjectTypeAscii(std::string_view objType)
 {
-  const std::string lower = AsciiLower(objType);
-  return lower.find("tesobjectcell") != std::string::npos || lower.find("tesworldspace") != std::string::npos;
+  std::string lower = AsciiLower(TrimAscii(objType));
+  while (!lower.empty() && (lower.back() == '*' || lower.back() == ' ')) {
+    lower.pop_back();
+  }
+  return lower.find("tesobjectcell") != std::string::npos ||
+         lower.find("tesworldspace") != std::string::npos ||
+         lower == "bgslocation" ||
+         lower == "tesregion";
 }
 
 std::vector<CrashLoggerObjectRef> ParseCrashLoggerUnattributedObjectsAscii(std::string_view logUtf8)

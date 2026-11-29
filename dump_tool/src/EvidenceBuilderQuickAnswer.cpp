@@ -244,7 +244,9 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     const bool topIsActionableDll = top && !top->module_filename.empty() &&
       !minidump::IsKnownHookFramework(top->module_filename) && !DumpModuleIsSystemish(r, top->module_filename) &&
       !minidump::IsGameExeModule(top->module_filename);
-    if (topIsActionableDll && topBackedByFrame) {
+    if (top && top->status_id == "conflicting" && second) {
+      lead = conflictLead();
+    } else if (topIsActionableDll && topBackedByFrame) {
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
@@ -273,7 +275,9 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead.case_id = "fault_module";
     }
   } else if (ctx.hasModule && ctx.isSystem) {
-    if (top && top->status_id == "cross_validated") {
+    if (top && top->status_id == "conflicting" && second) {
+      lead = conflictLead();
+    } else if (top && top->status_id == "cross_validated") {
       lead = CandidateLead(r, *top);
     } else if (top && topHasFrame && topBackedByFrame) {
       lead = CandidateLead(r, *top);
