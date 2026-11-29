@@ -2731,6 +2731,16 @@ void TestActivelyRunningBlockedGameThreadIsLow()
     BuildEvidenceAndSummary(r, lang);
     Require(r.quick_answer.case_id == "blocked_thread", "actively running worker still reports blocked_thread case");
     Require(r.quick_answer.likelihood == "low", "actively running worker must be Low, not Medium");
+    Require(!Contains(r.quick_answer.action, L"Disable or update") &&
+              !Contains(r.quick_answer.action, L"끄거나 업데이트"),
+            "actively running Quick Answer action must not tell user to disable/update immediately");
+    Require(Contains(r.quick_answer.action, L"appears in the same freeze again") ||
+              Contains(r.quick_answer.action, L"같은 프리징이 반복될 때도"),
+            "actively running Quick Answer action must advise confirming repetition first");
+    Require(Contains(r.quick_answer.why_not_certain, L"still actively running") ||
+              Contains(r.quick_answer.why_not_certain, L"계속 실행 중이었기 때문에"),
+            "actively running Quick Answer doubt line must mention still actively running");
+    RequirePlainWords(r.quick_answer, "actively running blocked thread");
     Require(!r.actionable_candidates.empty() &&
               r.actionable_candidates[0].confidence_level == i18n::ConfidenceLevel::kLow,
             "actively running worker candidate must be Low");
@@ -2880,6 +2890,110 @@ void TestDeepProbableStreakDoesNotBeatDirectFault()
           "Quick Answer must lead with the depth-0 direct fault DLL");
 }
 
+void TestAsymmetricConflictSelectsActualConflictingPeer()
+{
+  // When A.esp (object ref) conflicts with B.dll (top actionable_stack,
+  // corroborated by a deep Crash Logger frame so B keeps "related" instead of
+  // "conflicting"), and a third candidate C.dll ("related") outscores B overall
+  // (e.g. C score 8 vs B score 7, so sorted order is [A, C, B]), Quick Answer,
+  // summary and [Conflict] recommendation must name B.dll (the actual stack
+  // conflict peer with higher stack_weight), not C.dll.
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261129_140000_000.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"ucrtbase.dll";
+    r.fault_module_plus_offset = L"ucrtbase.dll+0x1234";
+    r.suspects_from_stackwalk = true;
+
+    // B.dll is first visible suspect -> stack weight 5; deep streak -> frame weight 2 (total 7).
+    SuspectItem suspectB{};
+    suspectB.module_filename = L"RealPeerB.dll";
+    suspectB.confidence_level = i18n::ConfidenceLevel::kMedium;
+    suspectB.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kMedium);
+    suspectB.score = 16u;
+    r.suspects.push_back(std::move(suspectB));
+
+    // C.dll is second visible suspect -> stack weight 4; depth-3 first frame -> frame weight 4 (total 8 > 7).
+    SuspectItem suspectC{};
+    suspectC.module_filename = L"BystanderC.dll";
+    suspectC.confidence_level = i18n::ConfidenceLevel::kMedium;
+    suspectC.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kMedium);
+    suspectC.score = 14u;
+    r.suspects.push_back(std::move(suspectC));
+
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.crash_logger_first_actionable_probable_module = L"BystanderC.dll";
+    r.crash_logger_first_actionable_probable_depth = 3u;
+    r.crash_logger_probable_streak_eligible = true;
+    r.crash_logger_probable_streak_module = L"RealPeerB.dll";
+    r.crash_logger_probable_streak_length = 2u;
+    r.crash_logger_probable_streak_start_depth = 6u;
+
+    AnalysisResult::CrashLoggerModReference refA{};
+    refA.esp_name = L"ConflictA.esp";
+    refA.best_object_type = L"Character*";
+    refA.best_location = L"RCX";
+    refA.relevance_score = 14u;
+    r.crash_logger_object_refs.push_back(std::move(refA));
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.actionable_candidates.size() == 3u, "all three candidates should be present");
+    Require(r.actionable_candidates[0].plugin_name == L"ConflictA.esp" &&
+              r.actionable_candidates[0].status_id == "conflicting",
+            "ConflictA.esp must be the conflicting top candidate");
+    Require(r.actionable_candidates[1].module_filename == L"BystanderC.dll" &&
+              r.actionable_candidates[2].module_filename == L"RealPeerB.dll",
+            "sorted order puts BystanderC.dll at [1] and RealPeerB.dll at [2]");
+    Require(Contains(r.quick_answer.why_not_certain, L"RealPeerB.dll") &&
+              !Contains(r.quick_answer.why_not_certain, L"BystanderC.dll"),
+            "Quick Answer conflict must name RealPeerB.dll, not BystanderC.dll");
+    Require(Contains(r.summary_sentence, L"RealPeerB.dll") &&
+              !Contains(r.summary_sentence, L"BystanderC.dll"),
+            "summary sentence conflict must name RealPeerB.dll, not BystanderC.dll");
+    bool sawConflictRecWithB = false;
+    for (const auto& rec : r.recommendations) {
+      if (Contains(rec, L"[Conflict]") || Contains(rec, L"[충돌]")) {
+        Require(!Contains(rec, L"BystanderC.dll"), "conflict recommendation must not name BystanderC.dll");
+        if (Contains(rec, L"RealPeerB.dll")) {
+          sawConflictRecWithB = true;
+        }
+      }
+    }
+    Require(sawConflictRecWithB, "conflict recommendation must name RealPeerB.dll");
+  }
+}
+
+void TestLocationRefsDoNotExhaustMaxObjectRefSlots()
+{
+  // Three location-context refs in slots 0..2 must not prevent a real
+  // non-location object ref at index 3 from becoming an actionable candidate.
+  AnalysisResult r{};
+  r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261129_141000_000.dmp";
+  r.exc_code = 0xC0000005u;
+  r.fault_module_filename = L"SkyrimSE.exe";
+  r.fault_module_plus_offset = L"SkyrimSE.exe+0x1234";
+
+  for (const auto& pair : std::vector<std::pair<std::wstring, std::wstring>>{
+         { L"Loc1.esp", L"BGSLocation*" },
+         { L"Loc2.esp", L"TESObjectCELL*" },
+         { L"Loc3.esp", L"TESRegion*" },
+         { L"FourthMod.esp", L"Character*" },
+       }) {
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = pair.first;
+    ref.best_object_type = pair.second;
+    ref.best_location = L"RCX";
+    ref.relevance_score = 13u;
+    r.crash_logger_object_refs.push_back(std::move(ref));
+  }
+
+  BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+  Require(r.actionable_candidates.size() == 1u &&
+            r.actionable_candidates[0].plugin_name == L"FourthMod.esp",
+          "non-location ref at index 3 must still enter actionable_candidates");
+}
+
 }  // namespace
 
 int main()
@@ -2925,6 +3039,8 @@ int main()
     TestActivelyRunningBlockedGameThreadIsLow();
     TestDeepFirstActionableProbableDecaysWeight();
     TestDeepProbableStreakDoesNotBeatDirectFault();
+    TestAsymmetricConflictSelectsActualConflictingPeer();
+    TestLocationRefsDoNotExhaustMaxObjectRefSlots();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());
     return 1;
