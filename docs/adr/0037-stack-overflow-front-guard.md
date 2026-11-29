@@ -73,7 +73,7 @@ Accepted (2026-11-27, 2판). 사용자가 방향(가드와 ADR-0038의 WER 줄, 
 ## 실게임 확인 (2026-11-29, v0.2.81-rc1, MO2 1.6.1170 + Crash Logger v1.27 + `nvngx_dlssg.dll`)
 - `SkyrimDiag.log`에서 데이터 로드 시 `SkyrimDiag: stack overflow front guard moved to front` 기록을 확인했습니다.
 - 프레임 생성 DLL(`nvngx_dlssg.dll`)이 로드된 상태에서 `Ctrl+Shift+F9`(무한 재귀 스택 오버플로)를 실행하자, v0.2.80-rc3에서 덤프도 리포트도 남지 않던 동일 환경에서 `SkyrimDiag_Crash_20261129_084536_675.dmp`(76.7 MB)와 리포트·사고 기록·세션 Helper 로그 사본이 정상 생성됐고 뷰어도 자동으로 열렸습니다.
-- Helper는 `0xC00000FD`(`CrashTester.dll+0x6af38`, `tid=36360`)로 크래시를 기록했고, 가드가 스레드를 풀어 준 뒤 게임은 `exit_code=3221225477`(`0xC0000005`)로 종료됐으며 Crash Logger 로그는 남지 않았습니다(설계상 예상 동작과 일치).
+- Helper는 `0xC00000FD`(원시 주소 `0x00007FFBDB91AF38`, 분석기 해석 `CrashTester.dll+0x6af38`, `tid=36360`)로 크래시를 기록했고, 가드가 스레드를 풀어 준 뒤 게임은 `exit_code=3221225477`(`0xC0000005`)로 종료됐으며 Crash Logger 로그는 남지 않았습니다(설계상 예상 동작과 일치).
 - 리포트는 빠른 답으로 `CrashTester (dev test) (CrashTester.dll)`(가능성 중간)을, 결론으로 `[STACK_OVERFLOW]`를, 콜스택으로 `CrashTester.dll!Recurse` 재귀 프레임을 정확히 보고했습니다.
 
 ## 한계
