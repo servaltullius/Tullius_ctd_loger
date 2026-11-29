@@ -119,6 +119,7 @@ struct SuspectItem
   std::wstring module_path;
   std::wstring inferred_mod_name;  // best-effort (MO2 mods\<modname>\...)
   std::uint32_t score = 0;  // weighted callstack/pointer score (heuristic; not a hit count)
+  std::optional<std::size_t> first_depth;  // shallowest frame depth on stackwalk (unset for pointer scans)
   std::wstring reason;
 };
 

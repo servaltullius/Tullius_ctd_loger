@@ -334,6 +334,28 @@ void TestKnownCrashSiteSignaturesRuntime()
   const auto notGuarded = db.Match(otherPointer, /*useKorean=*/false);
   assert(notGuarded && notGuarded->id == "ACCESS_VIOLATION_NULL");
 
+  // 1.6.1170 BSParabolicCullingProcess fixed alpha-group pool (4,096) overflow:
+  // SkyrimSE.exe+0xE28936 (mov [rax], rsi) with AV address 0x0.
+  SignatureMatchInput alphaOverflow{};
+  alphaOverflow.exc_code = 0xC0000005u;
+  alphaOverflow.game_version = "1.6.1170.0";
+  alphaOverflow.fault_module = L"SkyrimSE.exe";
+  alphaOverflow.fault_offset = 0xE28936ull;
+  alphaOverflow.access_violation_address = 0x0ull;
+  const auto alphaHitKo = db.Match(alphaOverflow, /*useKorean=*/true);
+  assert(alphaHitKo && alphaHitKo->id == "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170");
+  assert(alphaHitKo->cause.find(L"4,096") != std::wstring::npos);
+  const auto alphaHitEn = db.Match(alphaOverflow, /*useKorean=*/false);
+  assert(alphaHitEn && alphaHitEn->id == "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170");
+  auto alphaOtherVer = alphaOverflow;
+  alphaOtherVer.game_version = "1.5.97.0";
+  const auto alphaNoVer = db.Match(alphaOtherVer, /*useKorean=*/false);
+  assert(!alphaNoVer || alphaNoVer->id != "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170");
+  auto alphaNonZeroAv = alphaOverflow;
+  alphaNonZeroAv.access_violation_address = 0x18ull;
+  const auto alphaNoAv = db.Match(alphaNonZeroAv, /*useKorean=*/false);
+  assert(!alphaNoAv || alphaNoAv->id != "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170");
+
   SignatureMatchInput shadow{};
   shadow.exc_code = 0xC0000005u;
   shadow.game_version = "1.6.1170.0";

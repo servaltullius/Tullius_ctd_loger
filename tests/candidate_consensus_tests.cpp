@@ -867,11 +867,44 @@ void TestWeakFaultLocationPostprocessingResortsCandidates()
   assert(resortPos != std::string::npos && resortPos > downgradePos);
 }
 
+void TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium()
+{
+  const std::vector<CandidateSignal> signals = {
+    MakeSignal("crash_logger_frame", L"outerhook", L"OuterHook.dll", 2, L"", L"Outer Hook", L"OuterHook.dll"),
+    MakeSignal("actionable_stack", L"outerhook", L"Outer Hook", 3, L"", L"Outer Hook", L"OuterHook.dll"),
+  };
+
+  const auto candidates = BuildCandidateConsensus(signals, Language::kEnglish);
+  assert(candidates.size() == 1u);
+  AssertStatus(candidates[0], "related");
+  assert(candidates[0].confidence_level == skydiag::dump_tool::i18n::ConfidenceLevel::kLow);
+  assert(!candidates[0].cross_validated);
+}
+
+void TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef()
+{
+  const std::vector<CandidateSignal> signals = {
+    MakeSignal("crash_logger_object_ref", L"vfxmod", L"VfxMod.esp", 5, L"VfxMod.esp"),
+    MakeSignal("actionable_stack", L"outerloop", L"OuterLoop", 1, L"", L"OuterLoop", L"OuterLoop.dll"),
+  };
+
+  const auto candidates = BuildCandidateConsensus(signals, Language::kEnglish);
+  assert(candidates.size() == 2u);
+  assert(candidates[0].display_name == L"VfxMod.esp");
+  AssertStatus(candidates[0], "reference_clue");
+  assert(candidates[0].confidence_level == skydiag::dump_tool::i18n::ConfidenceLevel::kLow);
+  assert(candidates[1].display_name == L"OuterLoop.dll");
+  AssertStatus(candidates[1], "reference_clue");
+  assert(candidates[1].confidence_level == skydiag::dump_tool::i18n::ConfidenceLevel::kLow);
+}
+
 }  // namespace
 
 int main()
 {
   TestCrossValidatedObjectRefAndStackAgreement();
+  TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium();
+  TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef();
   TestObjectRefOnlyStaysReferenceClue();
   TestObjectRefAndStackConflictStayConflicting();
   TestSecondaryObjectRefCanStillCrossValidate();
