@@ -3039,6 +3039,54 @@ void TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef()
   }
 }
 
+void TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem()
+{
+  // Mirrors a real MagicCaster::FinishCast crash in SkyrimSE.exe above a chain
+  // of input-event pass-through hooks (depth 7, 8, 9; Low confidence) while
+  // RSI directly holds the crashing SpellItem* from a plugin.
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261130_084648_716.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"SkyrimSE.exe";
+    r.fault_module_plus_offset = L"SkyrimSE.exe+0x146110";
+    r.suspects_from_stackwalk = true;
+
+    const auto makeHook = [&](std::wstring dll, std::size_t depth) {
+      SuspectItem s{};
+      s.module_filename = std::move(dll);
+      s.confidence_level = i18n::ConfidenceLevel::kLow;
+      s.confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
+      s.score = 2u;
+      s.first_depth = depth;
+      return s;
+    };
+    r.suspects.push_back(makeHook(L"AltTabFix.dll", 7u));
+    r.suspects.push_back(makeHook(L"BetterGrabbing.dll", 8u));
+    r.suspects.push_back(makeHook(L"ImmersiveEquipmentDisplays.dll", 9u));
+
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.crash_logger_first_actionable_probable_module = L"AltTabFix.dll";
+    r.crash_logger_first_actionable_probable_depth = 7u;
+
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"SpellMod.esp";
+    ref.best_object_type = L"SpellItem*";
+    ref.best_location = L"RSI";
+    ref.relevance_score = 14u;
+    r.crash_logger_object_refs.push_back(std::move(ref));
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(!r.actionable_candidates.empty(), "candidates present");
+    Require(r.actionable_candidates[0].plugin_name == L"SpellMod.esp",
+            "direct-register SpellItem* must outrank depth-7..9 Low input-hook chain");
+    Require(r.quick_answer.suspect_file == L"SpellMod.esp",
+            "Quick Answer must name SpellMod.esp, not depth-7 AltTabFix.dll");
+    Require(r.quick_answer.likelihood == "low",
+            "isolated object ref keeps Low likelihood");
+  }
+}
+
 }  // namespace
 
 int main()
@@ -3046,6 +3094,7 @@ int main()
   try {
     TestCrashWithHighCandidate();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
+    TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();
     TestCrashWithMediumCandidateElsewhere();
     TestCrashWithLowFaultModuleOnly();
     TestConflictingCandidatesNameBoth();
