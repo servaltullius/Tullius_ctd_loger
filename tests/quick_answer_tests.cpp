@@ -3085,6 +3085,41 @@ void TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem()
     Require(r.quick_answer.likelihood == "low",
             "isolated object ref keeps Low likelihood");
   }
+
+  // Stack-only reference_clue alignment: Quick Answer, Summary and Recommendations
+  // must all name the same #1 candidate even when a deeper raw suspect had higher raw score.
+  {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Crash_20261130_090000_000.dmp";
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"SkyrimSE.exe";
+    r.fault_module_plus_offset = L"SkyrimSE.exe+0x1234";
+    r.suspects_from_stackwalk = true;
+
+    SuspectItem deepMulti{};
+    deepMulti.module_filename = L"DeepMulti.dll";
+    deepMulti.confidence_level = i18n::ConfidenceLevel::kLow;
+    deepMulti.confidence = L"Low";
+    deepMulti.score = 4u;
+    deepMulti.first_depth = 12u;
+    r.suspects.push_back(std::move(deepMulti));
+
+    SuspectItem midSingle{};
+    midSingle.module_filename = L"MidSingle.dll";
+    midSingle.confidence_level = i18n::ConfidenceLevel::kLow;
+    midSingle.confidence = L"Low";
+    midSingle.score = 2u;
+    midSingle.first_depth = 7u;
+    r.suspects.push_back(std::move(midSingle));
+
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    Require(!r.actionable_candidates.empty() && r.actionable_candidates[0].module_filename == L"MidSingle.dll",
+            "MidSingle.dll (weight 2) outranks DeepMulti.dll (weight 1)");
+    Require(r.quick_answer.suspect_file == L"MidSingle.dll",
+            "Quick Answer must match #1 stack-only reference_clue candidate");
+    Require(Contains(r.summary_sentence, L"MidSingle.dll"),
+            "Summary must match #1 stack-only reference_clue candidate");
+  }
 }
 
 }  // namespace

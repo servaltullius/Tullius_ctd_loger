@@ -310,7 +310,8 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     } else if (top &&
                (top->status_id == "cross_validated" || (topHasFrame && topBackedByFrame) || top->status_id == "related" ||
                 (top->status_id == "reference_clue" &&
-                 (topHasFrame || CandidateHasFamily(*top, "crash_logger_object_ref"))))) {
+                 (topHasFrame || CandidateHasFamily(*top, "crash_logger_object_ref") ||
+                  CandidateHasFamily(*top, "actionable_stack"))))) {
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect && r.suspects_from_stackwalk) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
