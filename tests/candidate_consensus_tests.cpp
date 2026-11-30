@@ -933,7 +933,7 @@ void TestWeakStackOverlapPreservesFrameConfidence()
   }
 }
 
-void TestWeakFrameOverlapPreservesStackHistoryStatusAndFrameConfidence()
+void TestWeakFrameOverlapKeepsStackHistoryGrade()
 {
   using skydiag::dump_tool::i18n::ConfidenceLevel;
   const auto stack = MakeSignal("actionable_stack", L"hook", L"Hook.dll", 3u, L"", L"", L"Hook.dll");
@@ -951,8 +951,10 @@ void TestWeakFrameOverlapPreservesStackHistoryStatusAndFrameConfidence()
 
     const auto overlap = BuildCandidateConsensus({ stack, history, frame }, Language::kEnglish);
     assert(overlap.size() == 1u);
+    // The weak duplicate frame neither drops the stack + history grade nor
+    // lifts it to a Medium the stack + history alone did not earn.
     assert(overlap.front().status_id == stackWithHistory.front().status_id);
-    assert(overlap.front().confidence_level == frameWithHistory.front().confidence_level);
+    assert(overlap.front().confidence_level == stackWithHistory.front().confidence_level);
     assert(overlap.front().score == stackWithHistory.front().score);
   }
 }
@@ -981,7 +983,7 @@ int main()
   TestCrossValidatedObjectRefAndStackAgreement();
   TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium();
   TestWeakStackOverlapPreservesFrameConfidence();
-  TestWeakFrameOverlapPreservesStackHistoryStatusAndFrameConfidence();
+  TestWeakFrameOverlapKeepsStackHistoryGrade();
   TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef();
   TestObjectRefOnlyStaysReferenceClue();
   TestObjectRefAndStackConflictStayConflicting();

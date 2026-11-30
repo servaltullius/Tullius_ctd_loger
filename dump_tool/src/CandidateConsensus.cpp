@@ -306,8 +306,9 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.cross_validated = false;
   } else if (objectRefWithHistory || stackWithHistory) {
     candidate.status_id = "related";
-    // History decides the status here; keep any confidence the overlapping frame already earned.
-    candidate.confidence_level = frameOnly ? frameConfidence : i18n::ConfidenceLevel::kLow;
+    // A weak duplicate frame read of the same stack adds nothing here: the
+    // stack + history grade stands (no Medium the stack alone did not earn).
+    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
   } else if (hasStack && stackWeight >= kQualifiedStackWeightThreshold) {
     // A formal Medium/High secondary stackwalk suspect (weight >= 4) stays

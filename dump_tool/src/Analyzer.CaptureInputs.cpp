@@ -1388,12 +1388,6 @@ void ComputeSuspects(
     return;
   }
 
-  if (!gameThreadFrames.empty()) {
-    // A running pool peer can be missing from the side walk.
-    const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameThreadTids);
-    SetGameThreadWctActivity(gameThreadFrames, gameThreadStarts, activeTids);
-  }
-
   if (modalProbeTid != 0u) {
     // WCT can name a thread the dump does not hold (one in another process,
     // or one that exited between the WCT pass and the dump): no owner then.
@@ -1402,6 +1396,12 @@ void ComputeSuspects(
     const bool hasLockOwner =
       lockOwner.has_value() && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && ownerInDump;
     out.main_thread_wait = ClassifyMainThreadWait(mainThreadFrames);
+    if (!gameThreadFrames.empty()) {
+      // Pool membership reads every game-started thread: a running pool peer
+      // can be missing from the side walk.
+      const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameThreadTids);
+      SetGameThreadWctActivity(gameThreadFrames, gameThreadStarts, activeTids);
+    }
     FindBlockedGameThread(out.main_thread_wait, gameThreadFrames, hasLockOwner ? lockOwnerTid : 0u);
     // The pointer-scan fallback reads only the main thread for freezes.
     out.suspects_from_main_thread =

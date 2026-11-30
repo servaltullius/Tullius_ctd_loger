@@ -226,7 +226,7 @@ void TestCrashWithNoSuspect()
   }
 }
 
-void TestSystemCrashFrameClueDefersToSameStackSuspectAsSummary()
+void TestSystemCrashFrameClueLeadsQuickAnswerAndSummary()
 {
   for (const auto lang : kLanguages) {
     AnalysisResult r{};
@@ -255,11 +255,12 @@ void TestSystemCrashFrameClueDefersToSameStackSuspectAsSummary()
     Require(stack.module_filename == stackSuspect.module_filename && stack.score == 3u &&
               stack.confidence_level == i18n::ConfidenceLevel::kLow,
       "the Low stack candidate ranks second");
-    Require(Contains(r.summary_sentence, stackSuspect.module_filename), "the summary names the stack suspect");
-    Require(r.quick_answer.case_id == "suspect" && r.quick_answer.likelihood == "low" &&
-              r.quick_answer.suspect_file == stackSuspect.module_filename &&
-              r.quick_answer.suspect_mod == stackSuspect.inferred_mod_name,
-      "the quick answer names the same Low stack suspect as the summary");
+    // Both follow the top actionable candidate (and the recommendations), as
+    // the game-EXE branch does: the frame clue, not the weaker stack suspect.
+    Require(Contains(r.summary_sentence, frame.module_filename), "the summary names the frame clue");
+    Require(!Contains(r.summary_sentence, stackSuspect.module_filename), "the summary does not lead with the stack suspect");
+    Require(r.quick_answer.case_id == "candidate" && r.quick_answer.suspect_file == frame.module_filename,
+      "the quick answer names the same frame clue as the summary");
   }
 }
 
@@ -3171,7 +3172,7 @@ int main()
     TestCrashWithLowFaultModuleOnly();
     TestConflictingCandidatesNameBoth();
     TestCrashWithNoSuspect();
-    TestSystemCrashFrameClueDefersToSameStackSuspectAsSummary();
+    TestSystemCrashFrameClueLeadsQuickAnswerAndSummary();
     TestExternalSoftware();
     TestKnownIssueUsesItsFix();
     TestHookStubRaceIsLikely();
