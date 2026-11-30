@@ -118,6 +118,10 @@ public sealed partial class MainWindow
         var (title, hint) = _vm.GetRawDataEmptyText(_rawDataStatus.State, _rawDataStatus.ErrorMessage);
         RawDataEmptyTitleText.Text = title;
         RawDataEmptyHintText.Text = hint;
+        RawDataRetryButton.Content = T("Retry", "다시 읽기");
+        RawDataRetryButton.Visibility = _rawDataStatus.State == RawDataLoadState.Failed
+            ? Microsoft.UI.Xaml.Visibility.Visible
+            : Microsoft.UI.Xaml.Visibility.Collapsed;
     }
 
     private string T(string en, string ko) => _vm.T(en, ko);

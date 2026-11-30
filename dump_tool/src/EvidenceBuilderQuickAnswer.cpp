@@ -41,7 +41,7 @@ enum class Doubt : std::uint8_t {
   kPluginData,       // the game was handling this plugin's data
   kSharedMod,        // a hook framework many mods run through
   kFreezeRunning,         // this mod's code was on the stuck thread
-  kFreezeActivelyRunning, // this mod's thread was still actively running across WCT passes
+  kFreezeActivelyRunning, // running across WCT passes, as was another thread of its job pool
   kDeadlock,              // threads waiting on each other
   kProgram,          // the crash was inside external software
   kGpu,              // the game waited on the graphics driver
@@ -61,7 +61,7 @@ struct Lead
   std::wstring file;  // file name only
   bool is_plugin_file = false;      // .esp/.esm/.esl
   bool is_hook_framework = false;   // update rather than disable
-  bool is_actively_running = false; // WCT observed Running+advancing across passes
+  bool is_actively_running = false; // Running+advancing across WCT passes with a running pool peer
   i18n::ConfidenceLevel level = i18n::ConfidenceLevel::kUnknown;
   Doubt doubt = Doubt::kNone;
   std::wstring conflict_name;  // the other mod, for Doubt::kConflict
@@ -252,6 +252,9 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
+      if (!r.suspects_from_stackwalk) {
+        lead.doubt = Doubt::kNearbyOnly;
+      }
     } else {
       const std::wstring fault = minidump::WideLower(r.fault_module_filename);
       if (fault == L"crashlogger.dll" || fault == L"crashloggersse.dll") {
@@ -326,6 +329,9 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead.case_id = "object_ref";
     } else if (topSuspect && minidump::IsKnownHookFramework(topSuspect->module_filename)) {
       lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+      if (!r.suspects_from_stackwalk) {
+        lead.doubt = Doubt::kNearbyOnly;
+      }
     } else if (topSuspect && IsModModule(r, topSuspect->module_filename)) {
       lead = SuspectLead(
         r, *topSuspect, r.suspects_from_stackwalk ? suspectLevel(*topSuspect) : i18n::ConfidenceLevel::kLow);

@@ -1163,6 +1163,14 @@
                            MaxWidth="520" FontSize="13"
                            TextAlignment="Center" TextWrapping="WrapWholeWords"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Button x:Name="RawDataRetryButton"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Center"
+                        Margin="0,4,0,0"
+                        Padding="12,6" FontSize="13"
+                        Click="RawDataRetryButton_Click"
+                        Content="Retry"
+                        AutomationProperties.Name="Read the raw data again" />
               </StackPanel>
             </Border>
 
