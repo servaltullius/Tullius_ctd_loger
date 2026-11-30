@@ -356,6 +356,28 @@ void TestKnownCrashSiteSignaturesRuntime()
   const auto alphaNoAv = db.Match(alphaNonZeroAv, /*useKorean=*/false);
   assert(!alphaNoAv || alphaNoAv->id != "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170");
 
+  // 1.6.1170 MagicCaster::FinishCast -> EffectSetting::GetProjectile NULL deref:
+  // SkyrimSE.exe+0x146110 (mov rax, [rcx+0xC8]) with AV address 0xC8.
+  SignatureMatchInput finishCast{};
+  finishCast.exc_code = 0xC0000005u;
+  finishCast.game_version = "1.6.1170.0";
+  finishCast.fault_module = L"SkyrimSE.exe";
+  finishCast.fault_offset = 0x146110ull;
+  finishCast.access_violation_address = 0xC8ull;
+  const auto finishHitKo = db.Match(finishCast, /*useKorean=*/true);
+  assert(finishHitKo && finishHitKo->id == "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
+  assert(finishHitKo->cause.find(L"0xC8") != std::wstring::npos);
+  const auto finishHitEn = db.Match(finishCast, /*useKorean=*/false);
+  assert(finishHitEn && finishHitEn->id == "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
+  auto finishOtherVer = finishCast;
+  finishOtherVer.game_version = "1.5.97.0";
+  const auto finishNoVer = db.Match(finishOtherVer, /*useKorean=*/false);
+  assert(!finishNoVer || finishNoVer->id != "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
+  auto finishOtherAv = finishCast;
+  finishOtherAv.access_violation_address = 0x0ull;
+  const auto finishNoAv = db.Match(finishOtherAv, /*useKorean=*/false);
+  assert(!finishNoAv || finishNoAv->id != "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
+
   SignatureMatchInput shadow{};
   shadow.exc_code = 0xC0000005u;
   shadow.game_version = "1.6.1170.0";
