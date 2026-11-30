@@ -325,6 +325,23 @@ constexpr int kCallPathRank = 3;
 
 }  // namespace
 
+void SetGameThreadWctActivity(
+  std::vector<ThreadTopFrames>& gameThreads,
+  const std::unordered_map<std::uint32_t, std::uint64_t>& gameThreadStarts,
+  const std::vector<std::uint32_t>& activeTids)
+{
+  for (auto& thread : gameThreads) {
+    const auto start = gameThreadStarts.find(thread.tid);
+    thread.start_address = start == gameThreadStarts.end() ? 0u : start->second;
+    thread.wct_actively_running = std::find(activeTids.begin(), activeTids.end(), thread.tid) != activeTids.end();
+    thread.wct_pool_peer_running = thread.start_address != 0u &&
+      std::any_of(activeTids.begin(), activeTids.end(), [&](std::uint32_t tid) {
+        const auto peer = gameThreadStarts.find(tid);
+        return tid != thread.tid && peer != gameThreadStarts.end() && peer->second == thread.start_address;
+      });
+  }
+}
+
 void FindBlockedGameThread(
   MainThreadWaitInfo& wait,
   const std::vector<ThreadTopFrames>& gameThreads,
@@ -333,6 +350,10 @@ void FindBlockedGameThread(
   if (wait.kind != "engine_wait" || wait.wait_class != "sync") {
     return;
   }
+  // A sole running worker may be the job the main thread is waiting for.
+  const auto runningWithPeer = [lockOwnerTid](const ThreadTopFrames& thread) {
+    return lockOwnerTid == 0u && thread.wct_actively_running && thread.wct_pool_peer_running;
+  };
   std::vector<BlockedCandidate> candidates;
   for (const auto& thread : gameThreads) {
     if (lockOwnerTid != 0u && thread.tid != lockOwnerTid) {
@@ -359,7 +380,7 @@ void FindBlockedGameThread(
                        Contains(kSleepApis, above.symbol) || Contains(kSyncApis, above.symbol) ||
                        IsSystemCallStub(above);
       }
-      const bool activeRunning = (lockOwnerTid == 0u) && thread.wct_actively_running;
+      const bool activeRunning = runningWithPeer(thread);
       int rank = i == 0 ? 2 : (engineAbove ? 1 : (!activeRunning && mayWaitAbove ? 0 : 2));
       if (rank == 1 && i >= kCallPathPluginDepth) {
         rank = kCallPathRank;
@@ -372,14 +393,13 @@ void FindBlockedGameThread(
   if (candidates.empty()) {
     return;
   }
-  // Prefer stuck/non-actively-running threads (Medium leads) ahead of threads
-  // WCT observed actively Running across both passes (Low leads), while keeping
-  // engine_call_path (no plugin lead) last.
-  const auto priority = [lockOwnerTid](const BlockedCandidate& c) {
+  // Prefer stronger plugin leads ahead of workers running alongside a pool
+  // peer (Low leads), while keeping engine_call_path (no plugin lead) last.
+  const auto priority = [&runningWithPeer](const BlockedCandidate& c) {
     if (c.rank == kCallPathRank) {
       return 6;
     }
-    const bool activeRunning = (lockOwnerTid == 0u) && c.thread->wct_actively_running;
+    const bool activeRunning = runningWithPeer(*c.thread);
     return c.rank + (activeRunning ? 3 : 0);
   };
   std::stable_sort(candidates.begin(), candidates.end(), [&](const BlockedCandidate& a, const BlockedCandidate& b) {
@@ -404,7 +424,7 @@ void FindBlockedGameThread(
     : best.thread->frames.front();
   wait.blocked_top = FrameName(topFrame);
   wait.blocked_thread_count = static_cast<std::uint32_t>(candidates.size());
-  wait.blocked_thread_wct_running = (lockOwnerTid == 0u) && best.thread->wct_actively_running;
+  wait.blocked_thread_wct_running = runningWithPeer(*best.thread);
   wait.blocked_path_modules.clear();
   if (best.rank == kCallPathRank) {
     wait.blocked_path_modules = CallPathModules(best.thread->frames);

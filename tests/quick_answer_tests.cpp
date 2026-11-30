@@ -226,6 +226,43 @@ void TestCrashWithNoSuspect()
   }
 }
 
+void TestSystemCrashFrameClueDefersToSameStackSuspectAsSummary()
+{
+  for (const auto lang : kLanguages) {
+    AnalysisResult r{};
+    r.exc_code = 0xC0000005u;
+    r.fault_module_filename = L"ntdll.dll";
+    r.fault_module_path = L"C:\\Windows\\System32\\ntdll.dll";
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.crash_logger_first_actionable_probable_module = L"FrameClue.dll";
+    r.crash_logger_first_actionable_probable_depth = 3u;
+    r.suspects_from_stackwalk = true;
+    SuspectItem stackSuspect{};
+    stackSuspect.module_filename = L"StackSuspect.dll";
+    stackSuspect.inferred_mod_name = L"Stack Suspect";
+    stackSuspect.confidence_level = i18n::ConfidenceLevel::kLow;
+    stackSuspect.confidence = i18n::ConfidenceText(lang, stackSuspect.confidence_level);
+    r.suspects.push_back(stackSuspect);
+
+    BuildEvidenceAndSummary(r, lang);
+
+    Require(r.actionable_candidates.size() == 2u, "frame and stack produce different candidates");
+    const auto& frame = r.actionable_candidates[0];
+    const auto& stack = r.actionable_candidates[1];
+    Require(frame.module_filename == r.crash_logger_first_actionable_probable_module &&
+              frame.status_id == "reference_clue" && frame.score == 4u,
+      "the frame-only reference clue ranks first");
+    Require(stack.module_filename == stackSuspect.module_filename && stack.score == 3u &&
+              stack.confidence_level == i18n::ConfidenceLevel::kLow,
+      "the Low stack candidate ranks second");
+    Require(Contains(r.summary_sentence, stackSuspect.module_filename), "the summary names the stack suspect");
+    Require(r.quick_answer.case_id == "suspect" && r.quick_answer.likelihood == "low" &&
+              r.quick_answer.suspect_file == stackSuspect.module_filename &&
+              r.quick_answer.suspect_mod == stackSuspect.inferred_mod_name,
+      "the quick answer names the same Low stack suspect as the summary");
+  }
+}
+
 void TestExternalSoftware()
 {
   for (const auto lang : kLanguages) {
@@ -3134,6 +3171,7 @@ int main()
     TestCrashWithLowFaultModuleOnly();
     TestConflictingCandidatesNameBoth();
     TestCrashWithNoSuspect();
+    TestSystemCrashFrameClueDefersToSameStackSuspectAsSummary();
     TestExternalSoftware();
     TestKnownIssueUsesItsFix();
     TestHookStubRaceIsLikely();
