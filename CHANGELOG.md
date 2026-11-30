@@ -81,7 +81,9 @@
 - `v0.2.82-rc1`은 정식 `v0.2.82` 전에 확인하기 위한 테스트용 프리릴리즈입니다.
 
 ### 검증
-- Windows test suite: `133/133` 통과
+- Windows test suite: `133/133` 통과 (`d3231a3`)
+- Windows native RelWithDebInfo / WinUI self-contained publish: 성공 (`d3231a3`)
+- 로컬 패키징: `Tullius_ctd_loger_v0.2.82-rc1.zip` (`--no-pdb`, `90,288,687` bytes, 525 entries, PDB 0개, `d3231a3`), Release hard gate(clean provenance 강제): `[gate] OK`
 - GitHub Actions CI(PR #367\~#376): 필수 6개 검사(Linux 단위 테스트, ASan/UBSan, clang-tidy, Fuzz Smoke, Windows 빌드·패키징·게이트) 모두 통과
 - 실제 덤프 재분석(`scripts/compare_analyses.py`, 보관 덤프 74개의 한·영 148건): `v0.2.81-rc2` 분석기와 이 RC의 분석기 코드(PR #376까지, 버전 번호만 0.2.81)를 비교했습니다. 104건은 같고 44건(덤프 22개)이 바뀌었으며, 요약 JSON에 키가 생기거나 없어진 경우는 없습니다.
   - 빠른 답의 모드나 가능성이 바뀐 덤프는 7개입니다. 위 2026-11-30 크래시 2건, `SkyrimDiag_Crash_20261124_054241_586`(`SkyrimUpscaler.dll` 중간 → `SkyrimPoE.dll` 낮음), `SkyrimDiag_Crash_20261125_173032_337`(`SkyrimPoE.dll` 중간 → 크래시가 난 `DynamicMagicModificationFramework.dll` 중간), `LexiconSKSE.dll` 크래시 2건(같은 모드·가능성 낮음을 훅 프레임워크 안내로), 프리징 `SkyrimDiag_Hang_20261123_170707_655`(`ProjectCombatEventFixes.dll` 중간 → 낮음, 같은 풀의 다른 스레드도 실행 중)입니다. 어느 쪽이 실제 원인인지는 확인하지 못했습니다.
