@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "MainThreadWait.h"
@@ -832,10 +833,8 @@ void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
   using skydiag::dump_tool::FindBlockedGameThread;
   using skydiag::dump_tool::IsBlockedGameThreadActivelyRunning;
 
-  // A worker thread actively Running across both WCT passes while writing logs
-  // (ucrtbase!fwrite -> ntdll!NtWriteFile) must be classified as
-  // running_in_plugin (rank 2) with blocked_thread_wct_running=true, never
-  // waiting_in_plugin (rank 0).
+  // A worker writing logs (ucrtbase!fwrite -> ntdll!NtWriteFile) with both it
+  // and a pool peer actively Running is a running_in_plugin lead (rank 2).
   auto activeThread = Thread(54240u, {
     System(L"ntdll.dll", L"NtWriteFile", 0x14),
     System(L"ucrtbase.dll", L"fwrite", 0x40),
@@ -843,6 +842,7 @@ void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
     GameExe(),
   });
   activeThread.wct_actively_running = true;
+  activeThread.wct_pool_peer_running = true;
 
   auto wait = EngineSyncWait();
   FindBlockedGameThread(wait, { activeThread });
@@ -877,6 +877,7 @@ void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
     GameExe(),
   });
   activeRank1.wct_actively_running = true;
+  activeRank1.wct_pool_peer_running = true;
   auto nonRunningRank2 = Thread(55002u, {
     Plugin(L"StuckPlugin.dll", L"Stuck Plugin"),
     GameExe(),
@@ -917,6 +918,7 @@ void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
     GameExe(),
   });
   deepRunningWorker.wct_actively_running = true;
+  deepRunningWorker.wct_pool_peer_running = true;
   auto callPathThread = EngineAboveUpscaler(55011u);  // pluginIndex == 5
   auto wait4 = EngineSyncWait();
   FindBlockedGameThread(wait4, { callPathThread, deepRunningWorker });
@@ -924,6 +926,83 @@ void TestActivelyRunningPluginThreadIsNotWaitingInPlugin()
   assert(wait4.blocked_module == L"ActiveWorker.dll");
   assert(wait4.blocked_state == "running_in_plugin");
   assert(wait4.blocked_thread_wct_running);
+}
+
+void TestWctRunningPluginDemotionRequiresPoolPeer()
+{
+  using skydiag::dump_tool::FindBlockedGameThread;
+  using skydiag::dump_tool::IsBlockedGameThreadActivelyRunning;
+  using skydiag::dump_tool::SetGameThreadWctActivity;
+
+  constexpr std::uint32_t kWorkerTid = 54240u;
+  constexpr std::uint32_t kSamePoolTid = 54241u;
+  constexpr std::uint32_t kOtherPoolTid = 54242u;
+  constexpr std::uint64_t kWorkerStart = 0x140010000u;
+  constexpr std::uint64_t kOtherPoolStart = 0x140020000u;
+  std::vector gameThreads{ Thread(kWorkerTid, {
+    System(L"ntdll.dll", L"NtWriteFile", 0x14),
+    System(L"ucrtbase.dll", L"fwrite", 0x40),
+    Plugin(L"DtryKeyUtil.dll"),
+    GameExe(),
+  }) };
+  const std::unordered_map<std::uint32_t, std::uint64_t> starts{
+    { kWorkerTid, kWorkerStart }, { kSamePoolTid, kWorkerStart }, { kOtherPoolTid, kOtherPoolStart },
+  };
+
+  SetGameThreadWctActivity(gameThreads, starts, { kWorkerTid });
+  assert(gameThreads.front().start_address == kWorkerStart);
+  assert(gameThreads.front().wct_actively_running);
+  assert(!gameThreads.front().wct_pool_peer_running);
+  auto alone = EngineSyncWait();
+  FindBlockedGameThread(alone, gameThreads);
+  assert(alone.blocked_thread_tid == kWorkerTid);
+  // WCT saw it running, so its state says so, but with no running pool peer
+  // it is not demoted (the main thread may be waiting for exactly this job).
+  assert(alone.blocked_state == "running_in_plugin");
+  assert(!alone.blocked_thread_wct_running);
+  assert(!IsBlockedGameThreadActivelyRunning(alone));
+
+  // A pool peer can be observed by WCT without appearing in the side walk.
+  SetGameThreadWctActivity(gameThreads, starts, { kWorkerTid, kSamePoolTid });
+  assert(gameThreads.front().wct_pool_peer_running);
+  auto withPeer = EngineSyncWait();
+  FindBlockedGameThread(withPeer, gameThreads);
+  assert(withPeer.blocked_thread_tid == kWorkerTid);
+  assert(withPeer.blocked_state == "running_in_plugin");
+  assert(withPeer.blocked_thread_wct_running);
+  assert(IsBlockedGameThreadActivelyRunning(withPeer));
+
+  auto lockOwner = EngineSyncWait();
+  FindBlockedGameThread(lockOwner, gameThreads, kWorkerTid);
+  assert(lockOwner.blocked_thread_tid == kWorkerTid);
+  // A WCT lock owner is judged by its frames, as before the WCT rule.
+  assert(lockOwner.blocked_state == "waiting_in_plugin");
+  assert(!lockOwner.blocked_thread_wct_running);
+
+  SetGameThreadWctActivity(gameThreads, starts, { kWorkerTid, kOtherPoolTid });
+  assert(!gameThreads.front().wct_pool_peer_running);
+  auto otherPool = EngineSyncWait();
+  FindBlockedGameThread(otherPool, gameThreads);
+  assert(otherPool.blocked_thread_tid == kWorkerTid);
+  assert(otherPool.blocked_state == "running_in_plugin");
+  assert(!otherPool.blocked_thread_wct_running);
+
+  SetGameThreadWctActivity(gameThreads, { { kWorkerTid, 0u }, { kSamePoolTid, 0u } }, { kWorkerTid, kSamePoolTid });
+  assert(gameThreads.front().start_address == 0u);
+  assert(!gameThreads.front().wct_pool_peer_running);
+
+  // Same rank and plugin depth: the thread WCT did not see running (stuck)
+  // leads the sole running worker, in either input order.
+  auto soleRunner = Thread(kWorkerTid, { Plugin(L"BusyPlugin.dll"), GameExe() });
+  soleRunner.wct_actively_running = true;
+  auto stuck = Thread(kSamePoolTid, { Plugin(L"StuckPlugin.dll"), GameExe() });
+  auto tieA = EngineSyncWait();
+  FindBlockedGameThread(tieA, { soleRunner, stuck });
+  assert(tieA.blocked_thread_tid == kSamePoolTid);
+  assert(!tieA.blocked_thread_wct_running);
+  auto tieB = EngineSyncWait();
+  FindBlockedGameThread(tieB, { stuck, soleRunner });
+  assert(tieB.blocked_thread_tid == kSamePoolTid);
 }
 
 }  // namespace
@@ -949,6 +1028,7 @@ int main()
   TestLockOwnerFramesNameTheFirstNonWindowsModule();
   TestGameFolderDirectXProxyIsNotGraphicsStack();
   TestBlockedThreadTopDropsFarExportSymbol();
+  TestWctRunningPluginDemotionRequiresPoolPeer();
   TestActivelyRunningPluginThreadIsNotWaitingInPlugin();
   return 0;
 }
