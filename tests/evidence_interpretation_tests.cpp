@@ -546,6 +546,86 @@ void TestCrashLoggerDepthWeightedTopModulesAndHookFrameworkRescan()
   std::filesystem::remove(logPath, ec);
 }
 
+void TestDeepStreakDoesNotShadowShallowStreakAndDeepCallerStaysLow()
+{
+  // 1) A longer streak beyond kMaxActionableFrameDepth (depth 12..14) must not
+  //    shadow a valid shallow 2-frame streak at depth 3..4.
+  const std::filesystem::path logPath =
+    std::filesystem::temp_directory_path() / "skydiag_deep_streak_rescan_test.log";
+  {
+    std::ofstream log(logPath, std::ios::binary | std::ios::trunc);
+    log <<
+      "Skyrim SSE v1.6.1170\n"
+      "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FF600001000 SkyrimSE.exe+0001000\n\n"
+      "PROBABLE CALL STACK:\n"
+      "\t[ 0] 0x7FF600000000 SkyrimSE.exe+0000000\n"
+      "\t[ 1] 0x7FF600000001 SkyrimSE.exe+0000001\n"
+      "\t[ 2] 0x7FF600000002 SkyrimSE.exe+0000002\n"
+      "\t[ 3] 0x7FF850000003 RealCaller.dll+0000003\n"
+      "\t[ 4] 0x7FF850000004 RealCaller.dll+0000004\n"
+      "\t[ 5] 0x7FF600000005 SkyrimSE.exe+0000005\n"
+      "\t[ 6] 0x7FF600000006 SkyrimSE.exe+0000006\n"
+      "\t[ 7] 0x7FF600000007 SkyrimSE.exe+0000007\n"
+      "\t[ 8] 0x7FF600000008 SkyrimSE.exe+0000008\n"
+      "\t[ 9] 0x7FF600000009 SkyrimSE.exe+0000009\n"
+      "\t[10] 0x7FF60000000A SkyrimSE.exe+000000A\n"
+      "\t[11] 0x7FF60000000B SkyrimSE.exe+000000B\n"
+      "\t[12] 0x7FF86000000C OuterLoop.dll+000000C\n"
+      "\t[13] 0x7FF86000000D OuterLoop.dll+000000D\n"
+      "\t[14] 0x7FF86000000E OuterLoop.dll+000000E\n";
+  }
+
+  const std::vector<skydiag::dump_tool::minidump::ModuleInfo> modules = {
+    LoadedModule(L"SkyrimSE.exe", kGameDir, 0x7FF600000000ull),
+    LoadedModule(L"RealCaller.dll", L"G:\\MO2\\mods\\RealCaller\\SKSE\\Plugins\\", 0x7FF850000000ull),
+    LoadedModule(L"OuterLoop.dll", L"G:\\MO2\\mods\\OuterLoop\\SKSE\\Plugins\\", 0x7FF860000000ull),
+  };
+  AnalysisResult rescan = MakeCrashIn(L"SkyrimSE.exe", std::wstring(kGameDir) + L"SkyrimSE.exe");
+  rescan.crash_logger_log_path = logPath.wstring();
+  skydiag::dump_tool::IntegrateCrashLoggerFrameSignals(modules, &rescan);
+  Require(rescan.crash_logger_probable_streak_module == L"RealCaller.dll" &&
+            rescan.crash_logger_probable_streak_length == 2u &&
+            rescan.crash_logger_probable_streak_start_depth == 3u &&
+            rescan.crash_logger_probable_streak_eligible,
+          "a deep streak at depth 12..14 must not shadow a valid 2-frame streak at depth 3..4");
+
+  std::error_code ec;
+  std::filesystem::remove(logPath, ec);
+
+  // 2) ApplyCrashLoggerCorroborationToSuspects must NOT upgrade a deep caller
+  //    (first_depth > 5, Low confidence) to Medium based only on top-module
+  //    rank 0 or a deep probable frame signal; a shallow caller (first_depth 3)
+  //    still upgrades to Medium.
+  auto makeCorroborationCase = [&](std::uint32_t firstDepth, std::size_t frameDepth) {
+    AnalysisResult r = MakeCrashIn(L"SkyrimSE.exe", std::wstring(kGameDir) + L"SkyrimSE.exe");
+    r.suspects_from_stackwalk = true;
+    auto s = MakeSuspect(L"DeepHook.dll", L"G:\\MO2\\mods\\DeepHook\\SKSE\\Plugins\\DeepHook.dll",
+                         i18n::ConfidenceLevel::kLow);
+    s.score = 12u;
+    s.first_depth = firstDepth;
+    r.suspects.push_back(std::move(s));
+    r.crash_logger_top_modules.push_back(L"DeepHook.dll");
+    r.crash_logger_first_actionable_probable_module = L"DeepHook.dll";
+    r.crash_logger_first_actionable_probable_depth = frameDepth;
+    r.crash_logger_first_actionable_probable_eligible = true;
+    const std::vector<skydiag::dump_tool::minidump::ModuleInfo> caseModules = {
+      LoadedModule(L"DeepHook.dll", L"G:\\MO2\\mods\\DeepHook\\SKSE\\Plugins\\", 0x7FF870000000ull),
+    };
+    skydiag::dump_tool::ApplyCrashLoggerCorroborationToSuspects(&r, caseModules);
+    return r;
+  };
+
+  const AnalysisResult deepCaller = makeCorroborationCase(8u, 8u);
+  Require(!deepCaller.suspects.empty() &&
+            deepCaller.suspects[0].confidence_level == i18n::ConfidenceLevel::kLow,
+          "a deep caller (first_depth > 5) must stay Low under rank-0 / deep-frame corroboration");
+
+  const AnalysisResult shallowCaller = makeCorroborationCase(3u, 3u);
+  Require(!shallowCaller.suspects.empty() &&
+            shallowCaller.suspects[0].confidence_level == i18n::ConfidenceLevel::kMedium,
+          "a shallow caller (first_depth <= 5) still upgrades from Low to Medium when corroborated");
+}
+
 AnalysisResult MakePointerScanHang(std::wstring topModule, std::wstring topPath)
 {
   AnalysisResult r{};
@@ -1024,6 +1104,7 @@ int main()
     TestGameFolderProxyWinmmCrashLoggerFramesAreAMod();
     TestCrashLoggerProbableStreakAndPassiveHookRescan();
     TestCrashLoggerDepthWeightedTopModulesAndHookFrameworkRescan();
+    TestDeepStreakDoesNotShadowShallowStreakAndDeepCallerStaysLow();
     TestPassiveHookDoesNotOwnAFreeze();
     TestFrameOnlyFaultLocationDoesNotClaimTheStack();
     TestCrashLoggerFrameDoesNotWeakenAFaultDllLead();

@@ -357,18 +357,23 @@ void TestKnownCrashSiteSignaturesRuntime()
   assert(!alphaNoAv || alphaNoAv->id != "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170");
 
   // 1.6.1170 MagicCaster::FinishCast -> EffectSetting::GetProjectile NULL deref:
-  // SkyrimSE.exe+0x146110 (mov rax, [rcx+0xC8]) with AV address 0xC8.
+  // SkyrimSE.exe+0x146110 (mov rax, [rcx+0xC8]) with AV address 0xC8 and caller SkyrimSE.exe+0x5bec0f.
   SignatureMatchInput finishCast{};
   finishCast.exc_code = 0xC0000005u;
   finishCast.game_version = "1.6.1170.0";
   finishCast.fault_module = L"SkyrimSE.exe";
   finishCast.fault_offset = 0x146110ull;
   finishCast.access_violation_address = 0xC8ull;
+  finishCast.callstack_modules = { L"SkyrimSE.exe+0x146110", L"SkyrimSE.exe+0x5bec0f (MagicCaster::FinishCast+0xaf, ID 34435)" };
   const auto finishHitKo = db.Match(finishCast, /*useKorean=*/true);
   assert(finishHitKo && finishHitKo->id == "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
   assert(finishHitKo->cause.find(L"0xC8") != std::wstring::npos);
   const auto finishHitEn = db.Match(finishCast, /*useKorean=*/false);
   assert(finishHitEn && finishHitEn->id == "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
+  auto finishOtherCaller = finishCast;
+  finishOtherCaller.callstack_modules = { L"SkyrimSE.exe+0x146110", L"SkyrimSE.exe+0x123456" };
+  const auto finishNoCaller = db.Match(finishOtherCaller, /*useKorean=*/false);
+  assert(!finishNoCaller || finishNoCaller->id != "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170");
   auto finishOtherVer = finishCast;
   finishOtherVer.game_version = "1.5.97.0";
   const auto finishNoVer = db.Match(finishOtherVer, /*useKorean=*/false);

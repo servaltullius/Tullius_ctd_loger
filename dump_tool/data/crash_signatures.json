@@ -277,7 +277,10 @@
         "game_version": "1.6.1170.0",
         "fault_module": "SkyrimSE.exe",
         "fault_offset": "0x146110",
-        "access_violation_address": "0xC8"
+        "access_violation_address": "0xC8",
+        "callstack_contains": [
+          "SkyrimSE.exe+0x5bec0f"
+        ]
       },
       "diagnosis": {
         "scope": "mechanism",

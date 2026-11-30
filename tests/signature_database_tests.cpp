@@ -65,6 +65,7 @@ static void TestBilingualFieldsPresent()
 static void TestAnalyzerUsesRealCallstackForSignatureInput()
 {
   const auto analyzer = ReadFile("dump_tool/src/Analyzer.cpp");
+  assert(analyzer.find("out.stackwalk_display_frames") != std::string::npos);
   assert(analyzer.find("out.stackwalk_primary_frames") != std::string::npos);
   assert(analyzer.find("input.callstack_modules.push_back(frame)") != std::string::npos);
 }

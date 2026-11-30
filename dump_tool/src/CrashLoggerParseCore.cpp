@@ -1410,7 +1410,9 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
   std::string registerName;
   std::string registerFormId;
   std::size_t registerRefStart = 0;
+  std::size_t registerBlockRefStart = 0;
   bool inRegisterUserData = false;
+  std::unordered_map<std::string, std::size_t> registerRefIndexByEspLower;
 
   const auto appendRegisterRef = [&](const EspRefEntry& entry) {
     const std::string espLower = AsciiLower(entry.esp_name);
@@ -1418,16 +1420,15 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
       return;
     }
     const std::string resolvedFormId = entry.form_id.empty() ? registerFormId : entry.form_id;
-    for (std::size_t i = registerRefStart; i < results.size(); ++i) {
-      if (AsciiLower(results[i].esp_name) == espLower) {
-        if (results[i].form_id.empty() && !resolvedFormId.empty()) {
-          results[i].form_id = resolvedFormId;
-        }
-        if (results[i].object_name.empty() && !registerName.empty()) {
-          results[i].object_name = registerName;
-        }
-        return;
+    if (const auto it = registerRefIndexByEspLower.find(espLower); it != registerRefIndexByEspLower.end()) {
+      auto& existing = results[it->second];
+      if (existing.form_id.empty() && !resolvedFormId.empty()) {
+        existing.form_id = resolvedFormId;
       }
+      if (existing.object_name.empty() && !registerName.empty()) {
+        existing.object_name = registerName;
+      }
+      return;
     }
     CrashLoggerObjectRef ref;
     ref.location = currentRegister;
@@ -1436,6 +1437,7 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
     ref.object_name = registerName;
     ref.form_id = resolvedFormId;
     ref.relevance_score = LocationWeight(currentRegister) + TypeWeight(registerType);
+    registerRefIndexByEspLower.emplace(espLower, results.size());
     results.push_back(std::move(ref));
   };
 
@@ -1518,7 +1520,9 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
         registerName = ExtractObjectName(trimmed);
         registerFormId.clear();
         registerRefStart = results.size();
+        registerBlockRefStart = results.size();
         inRegisterUserData = false;
+        registerRefIndexByEspLower.clear();
         for (const auto& entry : ExtractEspRefsFromLine(trimmed)) {
           appendRegisterRef(entry);
         }
@@ -1531,6 +1535,8 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
         if (StartsWithCaseInsensitiveAscii(trimmed, "Checking User Data:") ||
             StartsWithCaseInsensitiveAscii(trimmed, "Checking TESObjectREFR:")) {
           inRegisterUserData = true;
+          registerFormId.clear();
+          registerBlockRefStart = results.size();
           continue;
         }
         inRegisterUserData = false;
@@ -1542,7 +1548,8 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
       }
       if (StartsWithCaseInsensitiveAscii(trimmed, "FormID:")) {
         registerFormId = std::string(TrimAscii(trimmed.substr(7)));
-        for (std::size_t i = registerRefStart; i < results.size(); ++i) {
+        const std::size_t backfillStart = inRegisterUserData ? registerBlockRefStart : registerRefStart;
+        for (std::size_t i = backfillStart; i < results.size(); ++i) {
           if (results[i].form_id.empty()) {
             results[i].form_id = registerFormId;
           }

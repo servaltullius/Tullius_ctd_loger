@@ -897,6 +897,21 @@ void TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium()
   assert(ranked[0].score == 5u);
   assert(ranked[1].display_name == L"InputHook.dll");
   assert(ranked[1].score == 3u);
+
+  // Weak same-stack overlap (frame=2 + pointer_scan=2) must also be subtracted
+  // from coreScore so adding first_chance(3) yields coreScore=5 (< 7), not 7.
+  const std::vector<CandidateSignal> withFirstChance = {
+    MakeSignal("crash_logger_frame", L"inputhook", L"InputHook.dll", 2, L"", L"Input Hook", L"InputHook.dll"),
+    MakeSignal("actionable_stack", L"inputhook", L"Input Hook", 2, L"", L"Input Hook", L"InputHook.dll"),
+    MakeSignal("first_chance_context", L"inputhook", L"Input Hook", 3, L"", L"Input Hook", L"InputHook.dll"),
+    MakeSignal("crash_logger_object_ref", L"spellmod", L"SpellMod.esp", 6, L"SpellMod.esp"),
+  };
+  const auto fcRanked = BuildCandidateConsensus(withFirstChance, Language::kEnglish);
+  assert(fcRanked.size() == 2u);
+  assert(fcRanked[0].display_name == L"SpellMod.esp");
+  AssertStatus(fcRanked[1], "reference_clue");
+  assert(fcRanked[1].confidence_level == skydiag::dump_tool::i18n::ConfidenceLevel::kLow);
+  assert(fcRanked[1].score == 5u);
 }
 
 void TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef()
