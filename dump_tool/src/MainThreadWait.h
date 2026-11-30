@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "Analyzer.h"
@@ -53,7 +54,17 @@ struct ThreadTopFrames
   // True when two usable WCT passes both observed this thread Running with
   // increasing contextSwitches (actively making progress, not blocked).
   bool wct_actively_running = false;
+  // The dump's thread start address. An unknown address (0) has no pool peers.
+  std::uint64_t start_address = 0;
+  // Another game-started thread at this start address is actively running.
+  bool wct_pool_peer_running = false;
 };
+
+// Use all game-started threads for pool membership, including ones without a walk.
+void SetGameThreadWctActivity(
+  std::vector<ThreadTopFrames>& gameThreads,
+  const std::unordered_map<std::uint32_t, std::uint64_t>& gameThreadStarts,
+  const std::vector<std::uint32_t>& activeTids);
 
 // Frames walked on a game thread: the top ones, and the deeper anchors of a
 // known engine-lock deadlock.
@@ -89,9 +100,8 @@ void FindBlockedGameThread(
 // (not engine_call_path: that names no plugin).
 bool HasBlockedGameThread(const MainThreadWaitInfo& wait);
 
-// True when the selected blocked game thread was observed actively Running
-// (with increasing contextSwitches) across both WCT passes and was not
-// waiting on a sync object: a weaker lead than a stuck/blocked thread.
+// True when the selected plugin lead and a pool peer were both actively
+// Running across the WCT passes, and WCT did not identify a lock owner.
 bool IsBlockedGameThreadActivelyRunning(const MainThreadWaitInfo& wait);
 
 // The main thread waited for another game thread that was running engine code,

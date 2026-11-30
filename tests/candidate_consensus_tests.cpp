@@ -914,6 +914,51 @@ void TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium()
   assert(fcRanked[1].score == 5u);
 }
 
+void TestWeakStackOverlapPreservesFrameConfidence()
+{
+  using skydiag::dump_tool::i18n::ConfidenceLevel;
+  const auto frame = MakeSignal("crash_logger_frame", L"hook", L"Hook.dll", 3u, L"", L"", L"Hook.dll");
+  const auto frameOnly = BuildCandidateConsensus({ frame }, Language::kEnglish);
+  assert(frameOnly.size() == 1u);
+  AssertStatus(frameOnly.front(), "reference_clue");
+  assert(frameOnly.front().confidence_level == ConfidenceLevel::kMedium);
+
+  for (const auto stackWeight : { 2u, 3u }) {
+    const auto stack = MakeSignal("actionable_stack", L"hook", L"Hook.dll", stackWeight, L"", L"", L"Hook.dll");
+    const auto overlap = BuildCandidateConsensus({ frame, stack }, Language::kEnglish);
+    assert(overlap.size() == 1u);
+    assert(overlap.front().status_id == frameOnly.front().status_id);
+    assert(overlap.front().confidence_level == frameOnly.front().confidence_level);
+    assert(overlap.front().score == frameOnly.front().score);
+  }
+}
+
+void TestWeakFrameOverlapKeepsStackHistoryGrade()
+{
+  using skydiag::dump_tool::i18n::ConfidenceLevel;
+  const auto stack = MakeSignal("actionable_stack", L"hook", L"Hook.dll", 3u, L"", L"", L"Hook.dll");
+  const auto history = MakeSignal("history_repeat", L"hook", L"Hook.dll", 2u, L"", L"", L"Hook.dll");
+  const auto stackWithHistory = BuildCandidateConsensus({ stack, history }, Language::kEnglish);
+  assert(stackWithHistory.size() == 1u);
+  AssertStatus(stackWithHistory.front(), "related");
+  assert(stackWithHistory.front().confidence_level == ConfidenceLevel::kLow);
+
+  for (const auto frameWeight : { 2u, 3u }) {
+    const auto frame = MakeSignal("crash_logger_frame", L"hook", L"Hook.dll", frameWeight, L"", L"", L"Hook.dll");
+    const auto frameWithHistory = BuildCandidateConsensus({ frame, history }, Language::kEnglish);
+    assert(frameWithHistory.size() == 1u);
+    AssertStatus(frameWithHistory.front(), "reference_clue");
+
+    const auto overlap = BuildCandidateConsensus({ stack, history, frame }, Language::kEnglish);
+    assert(overlap.size() == 1u);
+    // The weak duplicate frame neither drops the stack + history grade nor
+    // lifts it to a Medium the stack + history alone did not earn.
+    assert(overlap.front().status_id == stackWithHistory.front().status_id);
+    assert(overlap.front().confidence_level == stackWithHistory.front().confidence_level);
+    assert(overlap.front().score == stackWithHistory.front().score);
+  }
+}
+
 void TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef()
 {
   const std::vector<CandidateSignal> signals = {
@@ -937,6 +982,8 @@ int main()
 {
   TestCrossValidatedObjectRefAndStackAgreement();
   TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium();
+  TestWeakStackOverlapPreservesFrameConfidence();
+  TestWeakFrameOverlapKeepsStackHistoryGrade();
   TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef();
   TestObjectRefOnlyStaysReferenceClue();
   TestObjectRefAndStackConflictStayConflicting();
