@@ -928,6 +928,17 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             (hasHistorySupport ? L" 반복 크래시 버킷 이력도 이 후보와 맞습니다." : L"") +
             (hasResourceSupport ? L" 근처 리소스를 제공한 모드도 이 후보와 맞습니다." : L"") +
             L" (신뢰도: " + topCandidateConf + L")");
+    } else if (topCandidate && topCandidate->status_id == "reference_clue" && topCandidateHasFrame &&
+               topCandidateBackedByFrame) {
+      // The quick answer leads with any frame-backed top candidate here (as the
+      // game-EXE branch does); name the same module, as a single frame clue.
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
+      const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
+      summary = en
+        ? (L"Crash is reported in " + place + L", and " + frameSupport + L" points to DLL candidate " + candidateName +
+            L". No second independent signal agrees yet. (Confidence: " + topCandidateConf + L")")
+        : (L"크래시가 " + place + L"에서 보고되었고, " + frameSupport + L"이 DLL 후보 " + candidateName +
+            L"을(를) 가리킵니다. 이를 뒷받침하는 다른 독립 신호는 아직 없습니다. (신뢰도: " + topCandidateConf + L")");
     } else if (topCandidate && topCandidate->status_id == "related" && topCandidate->standalone_callstack) {
       const auto candidateName = DescribeDllCandidate(*topCandidate);
       summary = en

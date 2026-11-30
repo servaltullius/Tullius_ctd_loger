@@ -350,9 +350,16 @@ void FindBlockedGameThread(
   if (wait.kind != "engine_wait" || wait.wait_class != "sync") {
     return;
   }
-  // A sole running worker may be the job the main thread is waiting for.
-  const auto runningWithPeer = [lockOwnerTid](const ThreadTopFrames& thread) {
-    return lockOwnerTid == 0u && thread.wct_actively_running && thread.wct_pool_peer_running;
+  // WCT saw the thread running (not waiting) in both passes: its state is
+  // running_in_plugin whatever its top frames suggest.
+  const auto observedRunning = [lockOwnerTid](const ThreadTopFrames& thread) {
+    return lockOwnerTid == 0u && thread.wct_actively_running;
+  };
+  // Demote only when another thread of the same pool was running too: a worker
+  // that is the only busy one in its pool may be the job the main thread waits
+  // for (ADR-0009 addendum 2026-11-30).
+  const auto runningWithPeer = [&observedRunning](const ThreadTopFrames& thread) {
+    return observedRunning(thread) && thread.wct_pool_peer_running;
   };
   std::vector<BlockedCandidate> candidates;
   for (const auto& thread : gameThreads) {
@@ -380,7 +387,7 @@ void FindBlockedGameThread(
                        Contains(kSleepApis, above.symbol) || Contains(kSyncApis, above.symbol) ||
                        IsSystemCallStub(above);
       }
-      const bool activeRunning = runningWithPeer(thread);
+      const bool activeRunning = observedRunning(thread);
       int rank = i == 0 ? 2 : (engineAbove ? 1 : (!activeRunning && mayWaitAbove ? 0 : 2));
       if (rank == 1 && i >= kCallPathPluginDepth) {
         rank = kCallPathRank;
@@ -405,7 +412,14 @@ void FindBlockedGameThread(
   std::stable_sort(candidates.begin(), candidates.end(), [&](const BlockedCandidate& a, const BlockedCandidate& b) {
     const int pa = priority(a);
     const int pb = priority(b);
-    return pa != pb ? pa < pb : a.pluginIndex < b.pluginIndex;
+    if (pa != pb) {
+      return pa < pb;
+    }
+    // On a tie, a thread WCT did not see running (stuck) leads one it saw
+    // running, as before the pool-peer narrowing.
+    const bool ra = observedRunning(*a.thread);
+    const bool rb = observedRunning(*b.thread);
+    return ra != rb ? rb : a.pluginIndex < b.pluginIndex;
   });
   const auto& best = candidates.front();
   const auto& plugin = best.thread->frames[best.pluginIndex];

@@ -956,7 +956,9 @@ void TestWctRunningPluginDemotionRequiresPoolPeer()
   auto alone = EngineSyncWait();
   FindBlockedGameThread(alone, gameThreads);
   assert(alone.blocked_thread_tid == kWorkerTid);
-  assert(alone.blocked_state == "waiting_in_plugin");
+  // WCT saw it running, so its state says so, but with no running pool peer
+  // it is not demoted (the main thread may be waiting for exactly this job).
+  assert(alone.blocked_state == "running_in_plugin");
   assert(!alone.blocked_thread_wct_running);
   assert(!IsBlockedGameThreadActivelyRunning(alone));
 
@@ -973,7 +975,8 @@ void TestWctRunningPluginDemotionRequiresPoolPeer()
   auto lockOwner = EngineSyncWait();
   FindBlockedGameThread(lockOwner, gameThreads, kWorkerTid);
   assert(lockOwner.blocked_thread_tid == kWorkerTid);
-  assert(lockOwner.blocked_state == alone.blocked_state);
+  // A WCT lock owner is judged by its frames, as before the WCT rule.
+  assert(lockOwner.blocked_state == "waiting_in_plugin");
   assert(!lockOwner.blocked_thread_wct_running);
 
   SetGameThreadWctActivity(gameThreads, starts, { kWorkerTid, kOtherPoolTid });
@@ -981,12 +984,25 @@ void TestWctRunningPluginDemotionRequiresPoolPeer()
   auto otherPool = EngineSyncWait();
   FindBlockedGameThread(otherPool, gameThreads);
   assert(otherPool.blocked_thread_tid == kWorkerTid);
-  assert(otherPool.blocked_state == alone.blocked_state);
+  assert(otherPool.blocked_state == "running_in_plugin");
   assert(!otherPool.blocked_thread_wct_running);
 
   SetGameThreadWctActivity(gameThreads, { { kWorkerTid, 0u }, { kSamePoolTid, 0u } }, { kWorkerTid, kSamePoolTid });
   assert(gameThreads.front().start_address == 0u);
   assert(!gameThreads.front().wct_pool_peer_running);
+
+  // Same rank and plugin depth: the thread WCT did not see running (stuck)
+  // leads the sole running worker, in either input order.
+  auto soleRunner = Thread(kWorkerTid, { Plugin(L"BusyPlugin.dll"), GameExe() });
+  soleRunner.wct_actively_running = true;
+  auto stuck = Thread(kSamePoolTid, { Plugin(L"StuckPlugin.dll"), GameExe() });
+  auto tieA = EngineSyncWait();
+  FindBlockedGameThread(tieA, { soleRunner, stuck });
+  assert(tieA.blocked_thread_tid == kSamePoolTid);
+  assert(!tieA.blocked_thread_wct_running);
+  auto tieB = EngineSyncWait();
+  FindBlockedGameThread(tieB, { stuck, soleRunner });
+  assert(tieB.blocked_thread_tid == kSamePoolTid);
 }
 
 }  // namespace

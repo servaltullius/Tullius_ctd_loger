@@ -281,8 +281,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = conflictLead();
     } else if (top && top->status_id == "cross_validated") {
       lead = CandidateLead(r, *top);
-    } else if (top && top->status_id == "related" && topHasFrame && topBackedByFrame) {
-      // Match the summary's threshold for a frame-backed lead in a system DLL crash.
+    } else if (top && topHasFrame && topBackedByFrame) {
       lead = CandidateLead(r, *top);
     } else if (top && top->status_id == "related" && top->standalone_callstack) {
       lead = CandidateLead(r, *top);
