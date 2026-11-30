@@ -41,7 +41,7 @@ enum class Doubt : std::uint8_t {
   kPluginData,       // the game was handling this plugin's data
   kSharedMod,        // a hook framework many mods run through
   kFreezeRunning,         // this mod's code was on the stuck thread
-  kFreezeActivelyRunning, // this mod's thread was still actively running across WCT passes
+  kFreezeActivelyRunning, // running across WCT passes, as was another thread of its job pool
   kDeadlock,              // threads waiting on each other
   kProgram,          // the crash was inside external software
   kGpu,              // the game waited on the graphics driver
@@ -61,7 +61,7 @@ struct Lead
   std::wstring file;  // file name only
   bool is_plugin_file = false;      // .esp/.esm/.esl
   bool is_hook_framework = false;   // update rather than disable
-  bool is_actively_running = false; // WCT observed Running+advancing across passes
+  bool is_actively_running = false; // Running+advancing across WCT passes with a running pool peer
   i18n::ConfidenceLevel level = i18n::ConfidenceLevel::kUnknown;
   Doubt doubt = Doubt::kNone;
   std::wstring conflict_name;  // the other mod, for Doubt::kConflict
@@ -252,6 +252,9 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
+      if (!r.suspects_from_stackwalk) {
+        lead.doubt = Doubt::kNearbyOnly;
+      }
     } else {
       const std::wstring fault = minidump::WideLower(r.fault_module_filename);
       if (fault == L"crashlogger.dll" || fault == L"crashloggersse.dll") {
@@ -287,10 +290,16 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
+      if (!r.suspects_from_stackwalk) {
+        lead.doubt = Doubt::kNearbyOnly;
+      }
     } else if (topSuspect) {
       // The summary names it at Low; a system DLL is not a mod to disable.
       if (IsModModule(r, topSuspect->module_filename)) {
         lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+        if (!r.suspects_from_stackwalk) {
+          lead.doubt = Doubt::kNearbyOnly;
+        }
       }
     } else if (r.exc_code == 0xE06D7363u) {
       return lead;
@@ -320,6 +329,9 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead.case_id = "object_ref";
     } else if (topSuspect && minidump::IsKnownHookFramework(topSuspect->module_filename)) {
       lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+      if (!r.suspects_from_stackwalk) {
+        lead.doubt = Doubt::kNearbyOnly;
+      }
     } else if (topSuspect && IsModModule(r, topSuspect->module_filename)) {
       lead = SuspectLead(
         r, *topSuspect, r.suspects_from_stackwalk ? suspectLevel(*topSuspect) : i18n::ConfidenceLevel::kLow);
@@ -633,8 +645,10 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
       return en ? L"This mod was busy when the game froze, but it may only have been waiting for something else."
                 : L"게임이 멈출 때 이 모드가 동작 중이었지만, 다른 무언가를 기다리고 있었을 수도 있습니다.";
     case Doubt::kFreezeActivelyRunning:
-      return en ? L"This mod was still actively running when the game froze, so it may have been ordinary in-progress work rather than the cause."
-                : L"게임이 멈췄을 때도 이 모드가 계속 실행 중이었기 때문에, 원인이 아니라 진행 중이던 일반 작업일 수 있습니다.";
+      return en ? L"This mod's thread and another worker of the same kind were still running when the game froze, "
+                  L"so this may have been normal work in progress."
+                : L"게임이 멈췄을 때 이 모드의 스레드와 같은 종류의 다른 작업 스레드도 계속 실행 중이었기 때문에, "
+                  L"평소처럼 진행 중이던 작업일 수 있습니다.";
     case Doubt::kDeadlock:
       return en ? L"Parts of the game were waiting on each other and this mod was one of them, but it may only have "
                   L"been waiting too."

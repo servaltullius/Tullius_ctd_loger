@@ -173,8 +173,9 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
         (en ? L"top: " : L"맨 위: ") + wait.blocked_top,
       };
       if (activeRunning) {
-        details.push_back(en ? L"WCT: Running across passes (context switches advancing)"
-                             : L"WCT: 2회 관측 모두 실행 중(컨텍스트 스위치 증가)");
+        details.push_back(en ? L"WCT: Running across passes (context switches advancing), as was another thread in the "
+                               L"same job pool (same start address)"
+                             : L"WCT: 2회 관측 모두 실행 중(컨텍스트 스위치 증가), 같은 작업 풀(시작 주소가 같음)의 다른 스레드도 실행 중");
       }
       if (wait.blocked_thread_count > 1u) {
         details.push_back((en ? L"game threads in plugin code: " : L"플러그인 코드 안에 있던 게임 스레드: ") +

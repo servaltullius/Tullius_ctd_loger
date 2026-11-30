@@ -1294,6 +1294,95 @@ void TestStackScanOnlyCandidateIsNearby()
   }
 }
 
+void TestSystemDllStackScanSuspectIsNearby()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    for (const bool hookFramework : { false, true }) {
+      AnalysisResult r{};
+      r.exc_code = 0xC0000005u;
+      r.fault_module_filename = L"ucrtbase.dll";
+      r.fault_module_path = L"C:\\Windows\\System32\\ucrtbase.dll";
+      auto ctx = CrashContext(en, r.fault_module_filename);
+      ctx.isSystem = true;
+
+      SuspectItem s{};
+      s.module_filename = hookFramework ? L"skse64_1_6_1170.dll" : L"ExampleMod.dll";
+      s.confidence_level = i18n::ConfidenceLevel::kMedium;
+      r.suspects.push_back(s);
+
+      const auto scan = BuildQuickAnswer(r, lang, ctx);
+      const auto likelihood = hookFramework ? "low" : "medium";
+      Require(scan.suspect_file == s.module_filename && scan.likelihood == likelihood,
+        "the system crash keeps its suspect and likelihood");
+      Require(scan.why_not_certain == (en
+          ? L"This mod was only seen nearby in memory when the game crashed, which is a weak clue."
+          : L"이 모드는 게임이 튕길 때 메모리 근처에서 보였을 뿐이라 약한 단서입니다."),
+        "the system crash names the raw stack scan as a nearby clue");
+
+      r.suspects_from_stackwalk = true;
+      const auto walked = BuildQuickAnswer(r, lang, ctx);
+      Require(walked.suspect_file == s.module_filename && walked.likelihood == likelihood,
+        "the walked suspect has the same likelihood");
+      Require(Contains(walked.why_not_certain,
+          hookFramework ? (en ? L"Many mods run through this one" : L"여러 모드가 이 모드를 거쳐 동작")
+                        : (en ? L"another file" : L"다른 파일")),
+        "the system crash keeps the walked suspect's existing wording");
+    }
+  }
+}
+
+// The hook-framework and game-EXE crash branches name a raw stack-scan
+// suspect as only seen nearby, like the system-DLL and generic branches.
+void TestHookFrameworkAndGameExeStackScanSuspectsAreNearby()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const std::wstring nearby = en
+      ? L"This mod was only seen nearby in memory when the game crashed, which is a weak clue."
+      : L"이 모드는 게임이 튕길 때 메모리 근처에서 보였을 뿐이라 약한 단서입니다.";
+    {
+      AnalysisResult r{};
+      r.exc_code = 0xC0000005u;
+      r.fault_module_filename = L"po3_PapyrusExtender.dll";
+      auto ctx = CrashContext(en, r.fault_module_filename);
+      ctx.isHookFramework = true;
+      SuspectItem s{};
+      s.module_filename = L"ExampleMod.dll";
+      s.confidence_level = i18n::ConfidenceLevel::kLow;
+      r.suspects.push_back(s);
+
+      const auto scan = BuildQuickAnswer(r, lang, ctx);
+      Require(scan.suspect_file == s.module_filename && scan.why_not_certain == nearby,
+        "a hook-framework crash names a stack-scan suspect as a nearby clue");
+      r.suspects_from_stackwalk = true;
+      const auto walked = BuildQuickAnswer(r, lang, ctx);
+      Require(walked.suspect_file == s.module_filename && walked.why_not_certain != nearby,
+        "a hook-framework crash keeps a walked suspect's wording");
+    }
+    {
+      AnalysisResult r{};
+      r.exc_code = 0xC0000005u;
+      r.fault_module_filename = L"SkyrimSE.exe";
+      auto ctx = CrashContext(en, r.fault_module_filename);
+      ctx.isGameExe = true;
+      SuspectItem s{};
+      s.module_filename = L"skse64_1_6_1170.dll";
+      s.confidence_level = i18n::ConfidenceLevel::kLow;
+      r.suspects.push_back(s);
+
+      const auto scan = BuildQuickAnswer(r, lang, ctx);
+      Require(scan.suspect_file == s.module_filename && scan.likelihood == "low" && scan.why_not_certain == nearby,
+        "a game-EXE crash names a stack-scan hook-framework suspect as a nearby clue");
+      r.suspects_from_stackwalk = true;
+      const auto walked = BuildQuickAnswer(r, lang, ctx);
+      Require(walked.suspect_file == s.module_filename &&
+          Contains(walked.why_not_certain, en ? L"Many mods run through this one" : L"여러 모드가 이 모드를 거쳐 동작"),
+        "a game-EXE crash keeps the walked hook-framework wording");
+    }
+  }
+}
+
 void TestFaultInstructionClue()
 {
   using skydiag::dump_tool::DescribeFaultInstruction;
@@ -2744,9 +2833,12 @@ void TestDllCandidateSummaryUsesModuleFilenameNotEsp()
 
 void TestActivelyRunningBlockedGameThreadIsLow()
 {
-  // A game worker thread that WCT observed actively Running across both passes
-  // (not blocked on a sync object) must be surfaced at Low confidence, never Medium.
+  // A worker running across both WCT passes with another running thread in
+  // its job pool must be surfaced at Low confidence.
   for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto* runningPeer = en ? L"Another thread in the same job pool was also running"
+                                 : L"같은 작업 풀의 다른 스레드도 실행 중";
     AnalysisResult r{};
     r.dump_path = L"C:\\out\\SkyrimDiag_Hang_20261127_191407_925.dmp";
     r.is_hang_like = true;
@@ -2775,13 +2867,15 @@ void TestActivelyRunningBlockedGameThreadIsLow()
     Require(Contains(r.quick_answer.action, L"appears in the same freeze again") ||
               Contains(r.quick_answer.action, L"같은 프리징이 반복될 때도"),
             "actively running Quick Answer action must advise confirming repetition first");
-    Require(Contains(r.quick_answer.why_not_certain, L"still actively running") ||
-              Contains(r.quick_answer.why_not_certain, L"계속 실행 중이었기 때문에"),
-            "actively running Quick Answer doubt line must mention still actively running");
+    Require(Contains(r.quick_answer.why_not_certain,
+              en ? L"another worker of the same kind were still running"
+                 : L"같은 종류의 다른 작업 스레드도 계속 실행 중"),
+            "actively running Quick Answer doubt line must mention the other running worker");
     RequirePlainWords(r.quick_answer, "actively running blocked thread");
     Require(!r.actionable_candidates.empty() &&
               r.actionable_candidates[0].confidence_level == i18n::ConfidenceLevel::kLow,
             "actively running worker candidate must be Low");
+    Require(Contains(r.summary_sentence, runningPeer), "summary must mention the other running thread in the same pool");
     if (lang == i18n::Language::kEnglish) {
       Require(Contains(r.summary_sentence, L"Running across WCT passes") &&
                 Contains(r.summary_sentence, L"Confidence: Low"),
@@ -2803,6 +2897,9 @@ void TestActivelyRunningBlockedGameThreadIsLow()
         Require(Contains(ev.details, L"Running across passes") ||
                   Contains(ev.details, L"WCT: 2회 관측 모두 실행 중"),
                 "actively running blocked-thread evidence must note WCT Running");
+        Require(Contains(ev.details, en ? L"as was another thread in the same job pool (same start address)"
+                                        : L"같은 작업 풀(시작 주소가 같음)의 다른 스레드도 실행 중"),
+                "blocked-thread evidence must identify the running peer and its matching start address");
         sawLowBlockedEvidence = true;
       }
     }
@@ -2814,11 +2911,55 @@ void TestActivelyRunningBlockedGameThreadIsLow()
         Require(!Contains(rec, L"Disable or update") && !Contains(rec, L"끄거나 업데이트"),
                 "actively running recommendation must not unconditionally tell user to disable/update");
         if (Contains(rec, L"confirm whether it repeats") || Contains(rec, L"같은 패턴이 반복되는지 확인")) {
+          Require(Contains(rec, runningPeer), "recommendation must mention the other running thread in the same pool");
           sawCautiousRec = true;
         }
       }
     }
     Require(sawCautiousRec, "actively running recommendation must advise confirming repetition first");
+  }
+}
+
+// ADR-0009 addendum (2026-11-30): a worker that was the only running thread
+// of its job pool stays Medium, and nothing says it was demoted for a peer.
+void TestSoleRunningBlockedGameThreadStaysMedium()
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    AnalysisResult r{};
+    r.dump_path = L"C:\\out\\SkyrimDiag_Hang_20261127_191407_925.dmp";
+    r.is_hang_like = true;
+    r.freeze_analysis.has_analysis = true;
+    r.freeze_analysis.state_id = "freeze_candidate";
+    r.suspects_from_stackwalk = true;
+    r.suspects_from_main_thread = true;
+    r.main_thread_wait.kind = "engine_wait";
+    r.main_thread_wait.wait_class = "sync";
+    r.main_thread_wait.wait_api = L"KERNELBASE.dll!WaitForSingleObjectEx";
+    r.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+    r.main_thread_wait.blocked_thread_tid = 54240u;
+    r.main_thread_wait.blocked_module = L"DtryKeyUtil.dll";
+    r.main_thread_wait.blocked_mod_name = L"PaulMix's dTry Key Utils extend";
+    r.main_thread_wait.blocked_state = "running_in_plugin";
+    r.main_thread_wait.blocked_top = L"ucrtbase.dll!fwrite";
+    r.main_thread_wait.blocked_thread_count = 1u;
+    r.main_thread_wait.blocked_thread_wct_running = false;
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.quick_answer.case_id == "blocked_thread" && r.quick_answer.likelihood == "medium",
+            "a sole running worker of its pool stays Medium");
+    const auto noPeerText = [](const std::wstring& text) {
+      return !Contains(text, L"same job pool") && !Contains(text, L"같은 작업 풀") &&
+             !Contains(text, L"Running across") && !Contains(text, L"2회 관측 모두 실행 중") &&
+             !Contains(text, L"another worker of the same kind") && !Contains(text, L"같은 종류의 다른 작업 스레드");
+    };
+    Require(noPeerText(r.summary_sentence), "a sole runner's summary does not claim a running peer");
+    Require(noPeerText(r.quick_answer.why_not_certain), "a sole runner's quick answer does not claim a running peer");
+    for (const auto& ev : r.evidence) {
+      Require(noPeerText(ev.details), "a sole runner's evidence does not claim a running peer");
+    }
+    for (const auto& rec : r.recommendations) {
+      Require(noPeerText(rec), "a sole runner's recommendations do not claim a running peer");
+    }
   }
 }
 
@@ -3194,6 +3335,8 @@ int main()
     TestFormIdFaultInstructionOutput();
     TestScriptLoaderCrashOutput();
     TestStackScanOnlyCandidateIsNearby();
+    TestSystemDllStackScanSuspectIsNearby();
+    TestHookFrameworkAndGameExeStackScanSuspectsAreNearby();
     TestForcedClose();
     TestFreezeAfterQuitIsASlowShutdown();
     TestDamagedSave();
@@ -3206,6 +3349,7 @@ int main()
     TestHookFrameworkCrashWithConflictingCandidates();
     TestDllCandidateSummaryUsesModuleFilenameNotEsp();
     TestActivelyRunningBlockedGameThreadIsLow();
+    TestSoleRunningBlockedGameThreadStaysMedium();
     TestDeepFirstActionableProbableDecaysWeight();
     TestDeepProbableStreakDoesNotBeatDirectFault();
     TestAsymmetricConflictSelectsActualConflictingPeer();

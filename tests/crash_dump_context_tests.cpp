@@ -420,6 +420,15 @@ void TestStackCodeCollector()
     "The crash RIP's module keeps its .pdata past the deadline");
 }
 
+void TestModuleUnwindMemoryCollector()
+{
+  const HANDLE process = OpenSelfProcessHandle();
+  const auto ranges = skydiag::helper::internal::CollectModuleUnwindMemory(process);
+  CloseHandle(process);
+
+  Require(!ranges.empty(), "the test process must have unwind memory from Windows modules");
+}
+
 }  // namespace
 
 // ADR-0023: the code kept around one value: the window, and the .pdata
@@ -500,6 +509,7 @@ int main()
 {
   try {
     TestUnwindInfoRanges();
+    TestModuleUnwindMemoryCollector();
     TestStackCodeRanges();
     TestStackCodeCollector();
     TestFailedDumpLeavesNoFile();
