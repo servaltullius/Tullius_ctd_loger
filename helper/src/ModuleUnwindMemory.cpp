@@ -222,19 +222,18 @@ std::vector<ExtraDumpMemory> CollectModuleUnwindMemory(HANDLE process)
   const DWORD pid = GetProcessId(process);
   if (pid != 0) {
     HANDLE snap = INVALID_HANDLE_VALUE;
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0;; ++attempt) {
       snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
-      if (snap != INVALID_HANDLE_VALUE) {
+      if (snap != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH || attempt >= 4) {
         break;
       }
-      if (GetLastError() != ERROR_BAD_LENGTH) {
-        break;
-      }
+      Sleep(20);
     }
     if (snap != INVALID_HANDLE_VALUE) {
       MODULEENTRY32W me{};
       me.dwSize = sizeof(me);
-      for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
+      const BOOL first = Module32FirstW(snap, &me);
+      for (BOOL ok = first; ok; ok = Module32NextW(snap, &me)) {
         if (me.szExePath[0] == L'\0' || me.modBaseSize == 0) {
           continue;
         }
@@ -244,12 +243,13 @@ std::vector<ExtraDumpMemory> CollectModuleUnwindMemory(HANDLE process)
         collectOne(reinterpret_cast<std::uint64_t>(me.modBaseAddr), static_cast<std::uint32_t>(me.modBaseSize));
       }
       CloseHandle(snap);
-      return MergeExtraDumpMemory(std::move(ranges));
+      if (first) {
+        return MergeExtraDumpMemory(std::move(ranges));
+      }
     }
   }
 
-  // Fallback when Toolhelp snapshot is unavailable: filter by Windows path
-  // before calling GetModuleInformation.
+  // If Toolhelp yielded no entries, filter by Windows path before calling GetModuleInformation.
   DWORD needed = 0;
   std::vector<HMODULE> modules(1024);
   if (!EnumProcessModulesEx(process, modules.data(), static_cast<DWORD>(modules.size() * sizeof(HMODULE)), &needed,

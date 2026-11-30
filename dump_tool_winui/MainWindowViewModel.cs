@@ -5,6 +5,8 @@ using System.Text.Json;
 
 namespace SkyrimDiagDumpToolWinUI;
 
+internal enum RawDataLoadState { Empty, Loading, Failed }
+
 /// <summary>
 /// Presentation logic extracted from MainWindow code-behind.
 /// Holds analysis state + ObservableCollections + text building methods.
@@ -362,6 +364,23 @@ internal sealed partial class MainWindowViewModel
     }
 
     public string T(string en, string ko) => _isKorean ? ko : en;
+
+    internal (string Title, string Hint) GetRawDataEmptyText(RawDataLoadState state, string? errorMessage)
+    {
+        return state switch
+        {
+            RawDataLoadState.Loading => (
+                T("Loading raw data…", "원시 데이터를 불러오는 중…"),
+                T("Reading the report and WCT files.", "리포트와 WCT 파일을 읽고 있습니다.")),
+            RawDataLoadState.Failed => (
+                T("Couldn't read raw data", "원시 데이터를 읽지 못했습니다"),
+                errorMessage + "\n" + T("Open the Raw Data tab again to retry.", "Raw Data 탭을 다시 열면 다시 읽습니다.")),
+            _ => (
+                T("No raw data loaded", "불러온 원시 데이터가 없습니다"),
+                T("Run analysis first. WCT is shown only when the selected capture includes it.",
+                    "먼저 분석을 실행하세요. WCT는 선택한 캡처에 포함된 경우에만 표시됩니다.")),
+        };
+    }
 
     private static string FirstNonEmpty(params string[] values)
     {
