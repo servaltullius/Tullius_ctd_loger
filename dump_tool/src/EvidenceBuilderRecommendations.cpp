@@ -1173,11 +1173,13 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
         r.recommendations.push_back(en
           ? (L"[Main thread] The main thread was waiting inside the game engine for another game thread, and at capture time a game thread was actively running " +
               who + L" (top: " + wait.blocked_top +
-              L", Running across WCT passes). It may be in-progress work rather than the stall cause, so confirm whether it repeats before disabling " +
+              L", Running across WCT passes). Another thread in the same job pool was also running. "
+              L"It may be in-progress work rather than the stall cause, so confirm whether it repeats before disabling " +
               who + L".")
           : (L"[메인 스레드] 메인 스레드는 게임 엔진 안에서 다른 게임 스레드를 기다리고 있었고, 캡처 시점에 게임 스레드가 " + who +
               L" 코드를 실행하고 있었습니다(맨 위: " + wait.blocked_top +
-              L", WCT 2회 관측 모두 실행 중). 실제 프리징 원인이 아니라 진행 중이던 작업일 수도 있으므로, 바로 끄기 전에 같은 패턴이 반복되는지 확인하세요."));
+              L", WCT 2회 관측 모두 실행 중). 같은 작업 풀의 다른 스레드도 실행 중이었습니다. "
+              L"실제 프리징 원인이 아니라 진행 중이던 작업일 수도 있으므로, 바로 끄기 전에 같은 패턴이 반복되는지 확인하세요."));
       } else {
         r.recommendations.push_back(en
           ? (L"[Main thread] The main thread was waiting inside the game engine for another game thread, and that thread was inside " +

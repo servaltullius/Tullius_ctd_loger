@@ -287,10 +287,16 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
+      if (!r.suspects_from_stackwalk) {
+        lead.doubt = Doubt::kNearbyOnly;
+      }
     } else if (topSuspect) {
       // The summary names it at Low; a system DLL is not a mod to disable.
       if (IsModModule(r, topSuspect->module_filename)) {
         lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+        if (!r.suspects_from_stackwalk) {
+          lead.doubt = Doubt::kNearbyOnly;
+        }
       }
     } else if (r.exc_code == 0xE06D7363u) {
       return lead;
@@ -633,8 +639,10 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
       return en ? L"This mod was busy when the game froze, but it may only have been waiting for something else."
                 : L"게임이 멈출 때 이 모드가 동작 중이었지만, 다른 무언가를 기다리고 있었을 수도 있습니다.";
     case Doubt::kFreezeActivelyRunning:
-      return en ? L"This mod was still actively running when the game froze, so it may have been ordinary in-progress work rather than the cause."
-                : L"게임이 멈췄을 때도 이 모드가 계속 실행 중이었기 때문에, 원인이 아니라 진행 중이던 일반 작업일 수 있습니다.";
+      return en ? L"This mod's thread and another worker of the same kind were still running when the game froze, "
+                  L"so this may have been normal work in progress."
+                : L"게임이 멈췄을 때 이 모드의 스레드와 같은 종류의 다른 작업 스레드도 계속 실행 중이었기 때문에, "
+                  L"평소처럼 진행 중이던 작업일 수 있습니다.";
     case Doubt::kDeadlock:
       return en ? L"Parts of the game were waiting on each other and this mod was one of them, but it may only have "
                   L"been waiting too."

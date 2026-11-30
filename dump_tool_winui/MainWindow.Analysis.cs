@@ -492,6 +492,13 @@ public sealed partial class MainWindow
         _rawDataTargetOutDir = null;
         _rawDataTargetIdentity = DumpIdentityContract.Invalid;
         _rawDataLoaded = false;
+        SetRawDataStatus(RawDataLoadState.Empty);
+    }
+
+    private void SetRawDataStatus(RawDataLoadState state, string? errorMessage = null)
+    {
+        _rawDataStatus = (state, errorMessage);
+        ApplyRawDataEmptyText();
     }
 
     private void CopySummaryButton_Click(object sender, RoutedEventArgs e)
@@ -609,6 +616,7 @@ public sealed partial class MainWindow
 
         try
         {
+            SetRawDataStatus(RawDataLoadState.Loading);
             var artifacts = await Task.Run(
                 () => MainWindowViewModel.LoadRawDataArtifacts(
                     dumpPath,
@@ -623,17 +631,26 @@ public sealed partial class MainWindow
                 return;
             }
 
-            _rawDataLoaded = true;
             ReportTextBox.Text = artifacts.ReportText;
             WctTextBox.Text = artifacts.WctText;
+            SetRawDataStatus(RawDataLoadState.Empty);
             SetRawDataContentVisibility(artifacts.HasReport, artifacts.HasWct);
+            _rawDataLoaded = true;
         }
         catch (OperationCanceledException)
         {
+            if (!_isClosed && generation == _rawDataGeneration)
+            {
+                SetRawDataStatus(RawDataLoadState.Empty);
+            }
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"EnsureRawDataLoadedAsync failed: {ex.GetType().Name}: {ex.Message}");
+            if (!_isClosed && generation == _rawDataGeneration)
+            {
+                SetRawDataStatus(RawDataLoadState.Failed, ex.Message);
+            }
         }
         finally
         {

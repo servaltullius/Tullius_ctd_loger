@@ -65,10 +65,7 @@ public sealed partial class MainWindow
         EventsLabelText.Text = T("Events (Blackbox)", "이벤트 (블랙박스)");
         TroubleshootingTitleText.Text = T("Troubleshooting", "문제 해결 절차");
         RawDataSectionTitleText.Text = T("Reports & Raw Data", "리포트 및 원시 데이터");
-        RawDataEmptyTitleText.Text = T("No raw data loaded", "불러온 원시 데이터가 없습니다");
-        RawDataEmptyHintText.Text = T(
-            "Run analysis first. WCT is shown only when the selected capture includes it.",
-            "먼저 분석을 실행하세요. WCT는 선택한 캡처에 포함된 경우에만 표시됩니다.");
+        ApplyRawDataEmptyText();
         WctLabelText.Text = T("WCT JSON", "WCT JSON");
         ReportLabelText.Text = T("Report", "리포트");
 
@@ -114,6 +111,13 @@ public sealed partial class MainWindow
         TriageMetaText.Text = T(
             "Run analysis first, then save review feedback into the summary JSON.",
             "먼저 분석을 실행한 뒤, 검토 피드백을 요약 JSON에 저장하세요.");
+    }
+
+    private void ApplyRawDataEmptyText()
+    {
+        var (title, hint) = _vm.GetRawDataEmptyText(_rawDataStatus.State, _rawDataStatus.ErrorMessage);
+        RawDataEmptyTitleText.Text = title;
+        RawDataEmptyHintText.Text = hint;
     }
 
     private string T(string en, string ko) => _vm.T(en, ko);
