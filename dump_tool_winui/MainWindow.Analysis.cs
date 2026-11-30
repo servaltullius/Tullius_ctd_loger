@@ -501,6 +501,11 @@ public sealed partial class MainWindow
         ApplyRawDataEmptyText();
     }
 
+    private void RawDataRetryButton_Click(object sender, RoutedEventArgs e)
+    {
+        _ = EnsureRawDataLoadedAsync();
+    }
+
     private void CopySummaryButton_Click(object sender, RoutedEventArgs e)
     {
         var text = _vm.BuildSummaryClipboardText();

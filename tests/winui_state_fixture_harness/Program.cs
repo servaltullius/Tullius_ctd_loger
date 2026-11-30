@@ -598,10 +598,16 @@ internal static class Program
             "the raw data card shows loading text in both languages");
         Require(
             english.GetRawDataEmptyText(RawDataLoadState.Failed, error) ==
-                ("Couldn't read raw data", error + "\nOpen the Raw Data tab again to retry.") &&
+                ("Couldn't read raw data", error + "\nSelect Retry to read the files again.") &&
             korean.GetRawDataEmptyText(RawDataLoadState.Failed, error) ==
-                ("원시 데이터를 읽지 못했습니다", error + "\nRaw Data 탭을 다시 열면 다시 읽습니다."),
+                ("원시 데이터를 읽지 못했습니다", error + "\n다시 읽기를 눌러 파일을 다시 읽으세요."),
             "the raw data card shows the failure and retry instructions in both languages");
+        Require(
+            english.GetRawDataEmptyText(RawDataLoadState.Failed, null) ==
+                ("Couldn't read raw data", "Select Retry to read the files again.") &&
+            korean.GetRawDataEmptyText(RawDataLoadState.Failed, "  ") ==
+                ("원시 데이터를 읽지 못했습니다", "다시 읽기를 눌러 파일을 다시 읽으세요."),
+            "a failure without a message shows only the retry instruction");
     }
 
     private static async Task CheckCrashLoggerLogPathResolution(string root)

@@ -18,12 +18,12 @@ Accepted (2026-11-30). `v0.2.81-rc2` 뒤의 분석기 PR(#367\~#369, #373\~#376)
 ## Decision
 1. **깊이는 콜스택 행으로 센다.** Crash Logger 로그의 모듈 없는 행까지 센 0부터의 깊이를 유력 프레임마다 남깁니다(`probable_frame_depths`, `first_actionable_probable_depth`, `probable_streak_start_depth`). 연속 프레임은 사이에 모듈 없는 행이 끼면 끊습니다(PR #368, #369).
 2. **Crash Logger 프레임 신호는 깊이에 따라 줄인다.**
-   - 첫 유력 프레임: 깊이 0\~2는 6, 3\~5는 4, 6 이상은 2.
-   - 연속 프레임(2개 이상): 시작 깊이 0\~2는 6(3개 이상)·5, 3\~5는 4·3, 6 이상은 2.
-   - 상위 모듈 순위와 보강용 프레임 강도는 스택워크와 같은 `CallstackFrameWeight`(깊이 0: 16, 1: 12, 2: 8, 3\~5: 4, 6\~10: 2, 그 밖: 1)로 셉니다(PR #368, #369).
+   - 후보 신호의 가중치. 첫 유력 프레임은 깊이 0\~2가 6, 3\~5가 4, 6\~10이 2입니다. 연속 프레임(2개 이상)은 시작 깊이 0\~2가 6(3개 이상)·5, 3\~5가 4·3, 6\~10이 2입니다. 10을 넘으면 쓰지 않습니다(3번).
+   - 상위 모듈 순위는 스택워크와 같은 `CallstackFrameWeight`(깊이 0: 16, 1: 12, 2: 8, 3\~5: 4, 6\~10: 2, 그 밖: 1)로 셉니다.
+   - 스택워크 용의자를 보강하는 프레임 가산(`Analyzer.cpp` `scalePromotionByDepth`)은 기준값(직접 예외 32, 첫 유력 프레임 20, 연속 프레임 14)을 깊이 0\~2에서 그대로, 3\~5에서 3/5, 6\~10에서 1/5(최소 4)로 쓰고, 10을 넘으면 0입니다(PR #368, #369, #373).
 3. **깊이 10을 넘는 프레임은 유력 프레임 신호가 아니다.** `kMaxActionableFrameDepth = 10`(`CallstackFrameWeight`가 2에서 1로 바뀌는 경계)보다 깊은 첫 유력 프레임과 연속 프레임은 신호로 쓰지 않습니다. 가장 긴 연속 프레임이 10보다 깊은 곳에서 시작하면, 10 이하만 보고 연속 프레임을 다시 찾습니다. 그래서 깊은 메인 루프의 긴 연속 프레임이 얕은 연속 프레임을 가리지 않습니다(PR #373, #375).
-4. **깊은 호출자는 Crash Logger만으로 중간이 되지 않는다.** 스택워크 1순위 용의자의 첫 깊이가 5보다 크면, Crash Logger의 상위 모듈 순위나 약한 프레임 신호만으로 낮음에서 중간으로 올리지 않습니다. 직접 예외 프레임이나 C++ 예외 근거가 있을 때만 올립니다(PR #375).
-5. **보강 없는 약한 스택 후보는 참고 단서다.** 스택 가중치가 4 미만(깊이 6 이상의 지나가는 훅이나 원시 포인터 스캔)이고 다른 실행 신호가 붙지 않은 후보는 `related` 대신 `reference_clue`(낮음)로 둡니다. 그러면 레지스터 오브젝트 참조와 같은 단계에서 점수로 비교됩니다. 스택워크에서 첫 깊이가 10을 넘는 낮음 단독 후보는 가중치 1로 둡니다. 정식 중간·높음 스택 후보(가중치 4 이상), 강한 프레임·스택 조합, 스택+반복 이력은 지금처럼 `related`입니다(PR #373, #374).
+4. **깊은 호출자는 Crash Logger만으로 중간이 되지 않는다.** 스택워크 1순위 용의자의 첫 깊이가 5보다 크면, Crash Logger의 상위 모듈 순위나 첫 유력 프레임·연속 프레임 신호(깊이와 관계없이)로는 낮음에서 중간으로 올리지 않습니다. Crash Logger가 그 모듈을 직접 예외 프레임으로 적었거나 C++ 예외 근거가 있을 때만 올립니다(PR #375).
+5. **보강 없는 약한 스택 후보는 참고 단서다.** 스택 가중치가 4 미만(깊이 6 이상의 지나가는 훅이나 원시 포인터 스캔)이고 다른 실행 신호가 붙지 않은 후보는 `related` 대신 `reference_clue`(낮음)로 둡니다. 그러면 레지스터 오브젝트 참조와 같은 단계에서 점수로 비교됩니다. 스택워크가 낸 낮음 용의자 중 첫 깊이가 10을 넘는 것은 다른 신호가 있어도 스택 신호 가중치를 1로 둡니다. 심볼 런타임이 떨어져 스택워크가 약한 경우의 스택 신호(가중치 2\~3)도 같은 이유로 참고 단서 쪽입니다. 정식 중간·높음 스택 후보(가중치 4 이상), 강한 프레임·스택 조합, 스택+반복 이력은 지금처럼 `related`입니다(PR #373, #374).
 6. **같은 프레임을 두 번 세지 않는다.** Crash Logger 프레임과 스택이 둘 다 약하면(프레임 가중치 4 미만이고 스택 가중치가 기준 미만) 같은 스택을 두 경로로 읽은 것으로 보고, 둘 중 작은 가중치를 점수와 합의 점수(`coreScore`)에서 뺍니다. 그 겹침이 붙어도 후보는 겹침이 없을 때 받던 등급을 지킵니다. 프레임 단독이면 프레임 가중치로 정한 등급(3 이상이면 중간), 스택+이력이면 `related` 낮음입니다. 겹침으로 원래 받지 못하던 중간이 되지도, 원래 받던 등급을 잃지도 않습니다(PR #374\~#376).
 7. **빠른 답, 결론, 권장 조치는 같은 후보를 고른다.**
    - 1순위 후보가 `conflicting`이면 충돌 상대는 2순위가 아니라 그 충돌 신호를 가진 후보입니다(`FindConflictPeer`).
@@ -37,7 +37,7 @@ Accepted (2026-11-30). `v0.2.81-rc2` 뒤의 분석기 PR(#367\~#369, #373\~#376)
 9. **데이터.**
    - 훅 프레임워크 목록(`hook_frameworks.json`)에 `skyrimupscaler.dll`, `communityshaders.dll`, `openanimationreplacer.dll`, `hitchhunter.dll`, `lexiconskse.dll`, `scrambledbugs.dll`, `bugfixessse.dll`, `jcontainers64.dll`을 더합니다(PR #368).
    - 1.6.1170 크래시 패턴 `BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170`, `MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170`(호출자 `SkyrimSE.exe+0x5bec0f`일 때만)을 더합니다. 패턴 매칭에는 첫 플러그인 프레임 위쪽의 게임 프레임도 넘깁니다(PR #373\~#375).
-10. **바꾸지 않는 것.** 보고된 예외, 크래시 버킷 키(CTD), 스택워크 자체의 프레임 가중치, 교차 검증(`cross_validated`) 조건, 높음 조건.
+10. **바꾸지 않는 것.** 보고된 예외, 스택워크 자체의 프레임 가중치, 교차 검증(`cross_validated`) 조건, 높음 조건. 정식 스택워크가 된 크래시의 버킷 키도 그대로입니다. 스택워크가 실패해 원시 스택 스캔의 용의자 순서로 버킷을 만드는 크래시는, 보강 가산과 훅 프레임워크 목록이 용의자 순서를 바꾸면 버킷 키가 달라질 수 있습니다.
 
 ## 확인한 것
 - 자동 테스트(Windows `ctest` 133/133, Linux CI): `TestCrashLoggerDepthWeightedTopModulesAndHookFrameworkRescan`, `TestDeepFirstActionableProbableDecaysWeight`, `TestDeepProbableStreakDoesNotBeatDirectFault`, `TestDeepStreakDoesNotShadowShallowStreakAndDeepCallerStaysLow`, `TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef`, `TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef`, `TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem`, `TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium`, `TestWeakStackOverlapPreservesFrameConfidence`, `TestWeakFrameOverlapKeepsStackHistoryGrade`, `TestAsymmetricConflictSelectsActualConflictingPeer`, `TestSystemDllCrashWithConflictingCandidates`, `TestHookFrameworkCrashWithConflictingCandidates`, `TestSystemCrashFrameClueLeadsQuickAnswerAndSummary`, `TestDllCandidateSummaryUsesModuleFilenameNotEsp`, `Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCellAndParent`, `TestLocationRefsDoNotExhaustMaxObjectRefSlots`.
