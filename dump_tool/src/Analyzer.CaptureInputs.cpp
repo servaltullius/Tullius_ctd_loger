@@ -1266,6 +1266,7 @@ void ComputeSuspects(
   // Threads the game itself started (BSJobs job threads and the like): the
   // main thread may be waiting for one of them (FindBlockedGameThread).
   std::vector<std::uint32_t> gameThreadTids;
+  std::unordered_map<std::uint32_t, std::uint64_t> gameThreadStarts;
   std::vector<ThreadTopFrames> gameThreadFrames;
   // ADR-0021: an engine-lock deadlock between game threads needs no main
   // thread, so a freeze whose main thread is unknown still walks them, for
@@ -1277,6 +1278,7 @@ void ComputeSuspects(
       for (const auto& [tid, start] : minidump::LoadThreadStartAddresses(dumpBase, dumpSize)) {
         if (tid != modalProbeTid && start >= gameExe->base && start < gameExe->end) {
           (modalProbeTid != 0u ? gameThreadTids : lockOnlyTids).push_back(tid);
+          gameThreadStarts.emplace(tid, start);
         }
       }
     }
@@ -1386,6 +1388,12 @@ void ComputeSuspects(
     return;
   }
 
+  if (!gameThreadFrames.empty()) {
+    // A running pool peer can be missing from the side walk.
+    const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameThreadTids);
+    SetGameThreadWctActivity(gameThreadFrames, gameThreadStarts, activeTids);
+  }
+
   if (modalProbeTid != 0u) {
     // WCT can name a thread the dump does not hold (one in another process,
     // or one that exited between the WCT pass and the dump): no owner then.
@@ -1394,18 +1402,6 @@ void ComputeSuspects(
     const bool hasLockOwner =
       lockOwner.has_value() && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && ownerInDump;
     out.main_thread_wait = ClassifyMainThreadWait(mainThreadFrames);
-    if (!gameThreadFrames.empty() && !out.wct_json_utf8.empty()) {
-      std::vector<std::uint32_t> gameTids;
-      gameTids.reserve(gameThreadFrames.size());
-      for (const auto& thread : gameThreadFrames) {
-        gameTids.push_back(thread.tid);
-      }
-      const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameTids);
-      for (auto& thread : gameThreadFrames) {
-        thread.wct_actively_running =
-          std::find(activeTids.begin(), activeTids.end(), thread.tid) != activeTids.end();
-      }
-    }
     FindBlockedGameThread(out.main_thread_wait, gameThreadFrames, hasLockOwner ? lockOwnerTid : 0u);
     // The pointer-scan fallback reads only the main thread for freezes.
     out.suspects_from_main_thread =

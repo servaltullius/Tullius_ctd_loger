@@ -347,8 +347,8 @@ struct MainThreadWaitInfo
   std::string blocked_state;
   std::wstring blocked_top;  // top frame, e.g. "KERNELBASE.dll!SleepEx"
   std::uint32_t blocked_thread_count = 0;  // game threads found in plugin code
-  // True when two usable WCT passes both observed blocked_thread_tid Running
-  // with increasing contextSwitches (not blocked/waiting on a sync object).
+  // True when WCT observed this thread and a pool peer actively Running
+  // across both passes, and did not identify a lock owner.
   bool blocked_thread_wct_running = false;
   // engine_call_path only: the plugin DLLs on that thread's stack, innermost first.
   std::vector<std::wstring> blocked_path_modules;

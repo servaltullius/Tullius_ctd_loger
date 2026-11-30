@@ -226,17 +226,20 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   const bool strongFrameAndStack =
     hasCrashLoggerFrame && hasStack &&
     (frameWeight >= 4u || stackWeight >= kQualifiedStackWeightThreshold);
+  const bool weakFrameStackOverlap = hasCrashLoggerFrame && hasStack && !strongFrameAndStack;
   // A weak Crash Logger frame (depth 6..10, weight 2) and a Low/pointer-scan
   // stack signal (weight <= 3) read the same deep pass-through hook frame from
   // two views of one stack. Do not double-count them in either the displayed
   // score or coreScore (so the duplicated weight cannot push coreScore >= 7).
-  if (hasCrashLoggerFrame && hasStack && !strongFrameAndStack) {
+  if (weakFrameStackOverlap) {
     const std::uint32_t overlap = std::min(frameWeight, stackWeight);
     candidate.score = candidate.score > overlap ? (candidate.score - overlap) : 0u;
     coreScore = coreScore > overlap ? (coreScore - overlap) : 0u;
   }
   const bool frameAndObjectRef = hasCrashLoggerFrame && hasCrashLoggerObjectRef;
-  const bool frameOnly = hasCrashLoggerFrame && !hasStack && !hasCrashLoggerObjectRef;
+  // A duplicate weak signal should preserve the classification supported by either source.
+  const bool frameOnly = hasCrashLoggerFrame && !hasCrashLoggerObjectRef && (!hasStack || weakFrameStackOverlap);
+  const auto frameConfidence = frameWeight >= 3u ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
   const bool strongFrameOnly = frameOnly && frameWeight >= 6u;
   const bool stackOnly = hasStack && !hasCrashLoggerFrame && !hasCrashLoggerObjectRef;
   const bool strongStackOnly = stackOnly && stackWeight >= internal::policy::kStackWeightForMedium;
@@ -248,7 +251,7 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   const bool stackWithHistory =
     hasStack &&
     HasFamily(candidate, kFamilyHistory) &&
-    !hasCrashLoggerFrame &&
+    (!hasCrashLoggerFrame || weakFrameStackOverlap) &&
     !hasCrashLoggerObjectRef;
 
   if (conflict) {
@@ -303,7 +306,8 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.cross_validated = false;
   } else if (objectRefWithHistory || stackWithHistory) {
     candidate.status_id = "related";
-    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
+    // History decides the status here; keep any confidence the overlapping frame already earned.
+    candidate.confidence_level = frameOnly ? frameConfidence : i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
   } else if (hasStack && stackWeight >= kQualifiedStackWeightThreshold) {
     // A formal Medium/High secondary stackwalk suspect (weight >= 4) stays
@@ -315,7 +319,7 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.cross_validated = false;
   } else if (frameOnly) {
     candidate.status_id = "reference_clue";
-    candidate.confidence_level = frameWeight >= 3u ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    candidate.confidence_level = frameConfidence;
     candidate.cross_validated = false;
   } else if (hasCrashLoggerObjectRef) {
     candidate.status_id = "reference_clue";
