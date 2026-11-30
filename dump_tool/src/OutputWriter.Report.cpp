@@ -60,15 +60,21 @@ std::string BuildReportText(
         ? (L"Crash Logger frame first (direct DLL fault): " + r.crash_logger_direct_fault_module)
         : (L"Crash Logger frame 우선 (direct DLL fault): " + r.crash_logger_direct_fault_module);
     }
-    if (r.crash_logger_first_actionable_probable_eligible &&
-        !r.crash_logger_first_actionable_probable_module.empty()) {
+    const bool nearFirstActionable =
+      r.crash_logger_first_actionable_probable_eligible &&
+      !r.crash_logger_first_actionable_probable_module.empty() &&
+      r.crash_logger_first_actionable_probable_depth <= 5u;
+    if (nearFirstActionable) {
       return en
         ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
         : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
     }
-    if (r.crash_logger_probable_streak_eligible &&
-        !r.crash_logger_probable_streak_module.empty() &&
-        r.crash_logger_probable_streak_length > 0u) {
+    const bool nearProbableStreak =
+      r.crash_logger_probable_streak_eligible &&
+      !r.crash_logger_probable_streak_module.empty() &&
+      r.crash_logger_probable_streak_length > 0u &&
+      r.crash_logger_probable_streak_start_depth <= 5u;
+    if (nearProbableStreak) {
       return en
         ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
            r.crash_logger_probable_streak_module)
@@ -86,6 +92,21 @@ std::string BuildReportText(
           : (L"Crash Logger 오브젝트 참조: " + topRef.esp_name);
       }
       break;
+    }
+    if (r.crash_logger_first_actionable_probable_eligible &&
+        !r.crash_logger_first_actionable_probable_module.empty()) {
+      return en
+        ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
+        : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
+    }
+    if (r.crash_logger_probable_streak_eligible &&
+        !r.crash_logger_probable_streak_module.empty() &&
+        r.crash_logger_probable_streak_length > 0u) {
+      return en
+        ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
+           r.crash_logger_probable_streak_module)
+        : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
+           r.crash_logger_probable_streak_module);
     }
     return {};
   };

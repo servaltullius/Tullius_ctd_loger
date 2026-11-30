@@ -226,6 +226,14 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   const bool strongFrameAndStack =
     hasCrashLoggerFrame && hasStack &&
     (frameWeight >= 4u || stackWeight >= kQualifiedStackWeightThreshold);
+  // A weak Crash Logger frame (depth 6..10, weight 2) and a Low/pointer-scan
+  // stack signal (weight <= 3) read the same deep pass-through hook frame from
+  // two views of one stack. Do not double-count them into a score that ties
+  // direct crash-register object references (weight 5..6).
+  if (hasCrashLoggerFrame && hasStack && !strongFrameAndStack) {
+    const std::uint32_t overlap = std::min(frameWeight, stackWeight);
+    candidate.score = candidate.score > overlap ? (candidate.score - overlap) : 0u;
+  }
   const bool frameAndObjectRef = hasCrashLoggerFrame && hasCrashLoggerObjectRef;
   const bool frameOnly = hasCrashLoggerFrame && !hasStack && !hasCrashLoggerObjectRef;
   const bool strongFrameOnly = frameOnly && frameWeight >= 6u;
@@ -236,6 +244,11 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     HasFamily(candidate, kFamilyHistory) &&
     !hasCrashLoggerFrame &&
     !hasStack;
+  const bool stackWithHistory =
+    hasStack &&
+    HasFamily(candidate, kFamilyHistory) &&
+    !hasCrashLoggerFrame &&
+    !hasCrashLoggerObjectRef;
 
   if (conflict) {
     candidate.status_id = "conflicting";
@@ -268,10 +281,6 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.status_id = "related";
     candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
     candidate.cross_validated = false;
-  } else if (objectRefWithHistory) {
-    candidate.status_id = "related";
-    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
-    candidate.cross_validated = false;
   } else if (strongFrameOnly) {
     candidate.status_id = "related";
     candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
@@ -291,24 +300,30 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     candidate.status_id = "related";
     candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
     candidate.cross_validated = false;
+  } else if (objectRefWithHistory || stackWithHistory) {
+    candidate.status_id = "related";
+    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
+    candidate.cross_validated = false;
+  } else if (hasStack && stackWeight >= kQualifiedStackWeightThreshold) {
+    // A formal Medium/High secondary stackwalk suspect (weight >= 4) stays
+    // related, while uncorroborated Low/deep pass-through hooks and pointer
+    // scans (weight <= 3) stay reference_clue so they compete fairly by score
+    // against direct crash-register object references.
+    candidate.status_id = "related";
+    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
+    candidate.cross_validated = false;
   } else if (frameOnly) {
     candidate.status_id = "reference_clue";
-    candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
+    candidate.confidence_level = frameWeight >= 3u ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
   } else if (hasCrashLoggerObjectRef) {
     candidate.status_id = "reference_clue";
     candidate.confidence_level = i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
-  } else if (hasStack && stackWeight >= 2u) {
-    // Resource ownership alone is timeline context (IsBoostOnlyFamily): with
-    // only history next to it, it would keep naming the same texture pack in
-    // every later crash of the bucket after one entry in history.
-    candidate.status_id = "related";
-    candidate.confidence_level = i18n::ConfidenceLevel::kLow;
-    candidate.cross_validated = false;
   } else if (hasStack || hasCrashLoggerFrame) {
-    // A deep outer-loop caller (weight 1, first_depth > 10) stays a Low
-    // reference clue so it does not outrank direct-register object refs.
+    // Uncorroborated Low stackwalk callers (e.g. input/main-loop pass-through
+    // hook chains at depth >= 6) and raw pointer scans stay Low reference clues
+    // rather than outranking direct crash-register object references by tier.
     candidate.status_id = "reference_clue";
     candidate.confidence_level = i18n::ConfidenceLevel::kLow;
     candidate.cross_validated = false;
