@@ -909,7 +909,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             L" (" + families + L"). (Confidence: " + topCandidateConf + L")")
         : (L"크래시가 " + place + L"에서 보고되었지만, 가장 강한 실행 우선 후보는 " + candidateName +
             L" 입니다. (" + families + L", 신뢰도: " + topCandidateConf + L")");
-    } else if (topCandidate && topCandidateHasFrame && topCandidateBackedByFrame) {
+    } else if (topCandidate && topCandidate->status_id == "related" && topCandidateHasFrame && topCandidateBackedByFrame) {
       const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       const bool hasFirstChanceSupport = CandidateHasScorableFirstChanceSupport(r, *topCandidate);
@@ -1003,7 +1003,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             L" (" + families + L"). (Confidence: " + topCandidateConf + L")")
         : (L"크래시 위치가 게임 본체(EXE)이며, 교차검증된 실행 우선 후보는 " + candidateName +
             L" 입니다. (" + families + L", 신뢰도: " + topCandidateConf + L")");
-    } else if (topCandidate && topCandidateHasFrame && topCandidateBackedByFrame) {
+    } else if (topCandidate && topCandidate->status_id == "related" && topCandidateHasFrame && topCandidateBackedByFrame) {
       const auto candidateName = DescribeDllCandidate(*topCandidate);
       const auto families = JoinCandidateFamilies(*topCandidate, en);
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);

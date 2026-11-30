@@ -876,9 +876,27 @@ void TestWeakDeepFrameAndWeakStackDoNotPromoteToMedium()
 
   const auto candidates = BuildCandidateConsensus(signals, Language::kEnglish);
   assert(candidates.size() == 1u);
-  AssertStatus(candidates[0], "related");
+  AssertStatus(candidates[0], "reference_clue");
   assert(candidates[0].confidence_level == skydiag::dump_tool::i18n::ConfidenceLevel::kLow);
+  assert(candidates[0].score == 3u);
   assert(!candidates[0].cross_validated);
+
+  // Even when a depth 6..10 pass-through hook appears in both Crash Logger and
+  // DbgHelp (weak frame=2 + Low stack=3), a direct crash-register object ref
+  // (weight=5) must outrank it without double-counting the same stack frame.
+  const std::vector<CandidateSignal> vsObjectRef = {
+    MakeSignal("crash_logger_frame", L"inputhook", L"InputHook.dll", 2, L"", L"Input Hook", L"InputHook.dll"),
+    MakeSignal("actionable_stack", L"inputhook", L"Input Hook", 3, L"", L"Input Hook", L"InputHook.dll"),
+    MakeSignal("actionable_stack", L"inputhook2", L"Input Hook 2", 2, L"", L"Input Hook 2", L"InputHook2.dll"),
+    MakeSignal("crash_logger_object_ref", L"spellmod", L"SpellMod.esp", 5, L"SpellMod.esp"),
+  };
+  const auto ranked = BuildCandidateConsensus(vsObjectRef, Language::kEnglish);
+  assert(ranked.size() == 3u);
+  assert(ranked[0].display_name == L"SpellMod.esp");
+  AssertStatus(ranked[0], "reference_clue");
+  assert(ranked[0].score == 5u);
+  assert(ranked[1].display_name == L"InputHook.dll");
+  assert(ranked[1].score == 3u);
 }
 
 void TestDeepOuterLoopStackDoesNotOutrankDirectObjectRef()

@@ -283,7 +283,7 @@ void AddActionableCandidateRecommendations(
       r.recommendations.push_back(en
         ? L"[Crash Logger frame] If the frame clue stays isolated, capture another incident or rerun with a richer crash recapture profile before escalating to FullMemory (DumpMode=2)."
         : L"[Crash Logger 프레임] 이 프레임 단서만 계속 남으면 다른 사고를 한 번 더 캡처하거나, 바로 FullMemory(DumpMode=2)로 가지 말고 더 많은 정보를 담는 재수집 설정으로 먼저 다시 캡처하세요.");
-    } else {
+    } else if (CandidateHasFamily(*topCandidate, "crash_logger_object_ref")) {
       r.recommendations.push_back(en
         ? (L"[Object ref] The game was processing " + candidateName +
             L" at crash time, but no second independent signal agrees yet. Treat it as a clue first.")
@@ -292,6 +292,12 @@ void AddActionableCandidateRecommendations(
       r.recommendations.push_back(en
         ? L"[Object ref] If the clue stays isolated, capture another incident or rerun with a richer crash recapture profile before escalating to FullMemory (DumpMode=2)."
         : L"[오브젝트 참조] 이 단서가 계속 단독으로 남으면 다른 사고를 한 번 더 캡처하거나, 바로 FullMemory(DumpMode=2)로 가지 말고 더 많은 정보를 담는 재수집 설정으로 먼저 다시 캡처하세요.");
+    } else {
+      r.recommendations.push_back(en
+        ? (L"[Actionable candidate] A single weak clue points to " + candidateName +
+            L" (" + JoinCandidateFamilies(*topCandidate, en) + L"). Check it, but do not treat it as the cause on this alone.")
+        : (L"[행동 우선 후보] 약한 단서 하나가 " + candidateName +
+            L"을(를) 가리킵니다(근거: " + JoinCandidateFamilies(*topCandidate, en) + L"). 확인은 하되 이것만으로 원인이라고 단정하지 마세요."));
     }
   } else if (topCandidate->status_id == "conflicting" && secondCandidate) {
     const auto secondName = DescribeCandidate(*secondCandidate);

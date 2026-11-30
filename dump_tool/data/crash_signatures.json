@@ -271,6 +271,30 @@
       }
     },
     {
+      "id": "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170",
+      "match": {
+        "exc_code": "0xC0000005",
+        "game_version": "1.6.1170.0",
+        "fault_module": "SkyrimSE.exe",
+        "fault_offset": "0x146110",
+        "access_violation_address": "0xC8"
+      },
+      "diagnosis": {
+        "scope": "mechanism",
+        "cause_ko": "1.6.1170에서 집중(Concentration)+조준(Aimed) 주문 시전을 끝낼 때(MagicCaster::FinishCast) 투사체(Projectile)가 지정된 마법 효과(MGEF)를 찾지 못해 NULL 포인터의 +0xC8(projectileForm)을 읽으면서 난 크래시입니다. 대개 투사체가 비어 있는 MGEF를 Concentration+Aimed SPEL에 연결한 모드 주문에서 발생합니다.",
+        "cause_en": "On 1.6.1170, ending a Concentration + Aimed spell cast (MagicCaster::FinishCast) failed to find any Magic Effect (MGEF) with a Projectile assigned, returning NULL from MagicItem::GetAVEffect and reading [NULL+0xC8] inside EffectSetting::GetProjectile. This usually happens with a modded Concentration + Aimed spell whose MGEF has no Projectile set.",
+        "confidence": "high",
+        "recommendations_ko": [
+          "[알려진 크래시 지점] Crash Logger와 덤프 오브젝트의 RSI(SpellItem*)에 찍힌 주문·플러그인을 먼저 확인하세요.",
+          "[점검] 해당 SPEL이 Concentration + Aimed 조합이라면 연결된 MGEF에 투사체(PROJ)가 비어 있는지 xEdit/Creation Kit으로 확인하고, 더미 투사체를 지정하거나 전달 방식(Delivery)을 수정하세요."
+        ],
+        "recommendations_en": [
+          "[Known crash site] Check the SpellItem* in register RSI (Crash Logger / dump objects) to find the plugin that owns the spell.",
+          "[Check] If that SPEL uses Concentration + Aimed, inspect its linked MGEF in xEdit/Creation Kit for an empty Projectile (PROJ) field and either assign a projectile or change the spell's Delivery/CastingType."
+        ]
+      }
+    },
+    {
       "id": "NITRISHAPE_MISSING_GEOMETRY_1_7_104",
       "match": {
         "exc_code": "0xC0000005",
