@@ -348,6 +348,7 @@ internal static class Program
             await CheckReanalysisByAnalyzerVersion(root, identityA);
             await CheckSaveLoadHistoryFingerprint(root, identityA);
             CheckIniTextDecoding();
+            CheckRawDataEmptyText();
 
             await CheckAdvancedArtifactIdentityAndTailParsing(root, dumpA, dumpB, identityA);
             await CheckCrashLoggerLogPathResolution(root);
@@ -575,6 +576,38 @@ internal static class Program
             splitRaw.HasWct == data.HasWct &&
             splitRaw.WctText == data.WctText,
             "LoadRawDataArtifacts must match LoadAdvancedArtifacts report and WCT output");
+    }
+
+    private static void CheckRawDataEmptyText()
+    {
+        const string error = "The file is in use.";
+        var english = new MainWindowViewModel(isKorean: false);
+        var korean = new MainWindowViewModel(isKorean: true);
+
+        Require(
+            english.GetRawDataEmptyText(RawDataLoadState.Empty, null) ==
+                ("No raw data loaded", "Run analysis first. WCT is shown only when the selected capture includes it.") &&
+            korean.GetRawDataEmptyText(RawDataLoadState.Empty, null) ==
+                ("불러온 원시 데이터가 없습니다", "먼저 분석을 실행하세요. WCT는 선택한 캡처에 포함된 경우에만 표시됩니다."),
+            "the empty raw data card keeps the original text in both languages");
+        Require(
+            english.GetRawDataEmptyText(RawDataLoadState.Loading, null) ==
+                ("Loading raw data…", "Reading the report and WCT files.") &&
+            korean.GetRawDataEmptyText(RawDataLoadState.Loading, null) ==
+                ("원시 데이터를 불러오는 중…", "리포트와 WCT 파일을 읽고 있습니다."),
+            "the raw data card shows loading text in both languages");
+        Require(
+            english.GetRawDataEmptyText(RawDataLoadState.Failed, error) ==
+                ("Couldn't read raw data", error + "\nSelect Retry to read the files again.") &&
+            korean.GetRawDataEmptyText(RawDataLoadState.Failed, error) ==
+                ("원시 데이터를 읽지 못했습니다", error + "\n다시 읽기를 눌러 파일을 다시 읽으세요."),
+            "the raw data card shows the failure and retry instructions in both languages");
+        Require(
+            english.GetRawDataEmptyText(RawDataLoadState.Failed, null) ==
+                ("Couldn't read raw data", "Select Retry to read the files again.") &&
+            korean.GetRawDataEmptyText(RawDataLoadState.Failed, "  ") ==
+                ("원시 데이터를 읽지 못했습니다", "다시 읽기를 눌러 파일을 다시 읽으세요."),
+            "a failure without a message shows only the retry instruction");
     }
 
     private static async Task CheckCrashLoggerLogPathResolution(string root)

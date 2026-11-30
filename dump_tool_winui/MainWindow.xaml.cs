@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
     private DumpIdentityContract _rawDataTargetIdentity = DumpIdentityContract.Invalid;
     private bool _rawDataLoaded;
     private int _rawDataGeneration;
+    private (RawDataLoadState State, string? ErrorMessage) _rawDataStatus;
 
     internal MainWindow(DumpToolInvocationOptions startupOptions, string? startupWarning)
     {
