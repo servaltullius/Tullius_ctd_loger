@@ -435,12 +435,15 @@ void IntegrateCrashLoggerFrameSignals(
     }
   }
   bool probableStreakInSystemNamedMod = rawSignals.probable_streak_in_system_named_mod;
-  if (!probableStreakInSystemNamedMod && !out->crash_logger_probable_streak_module.empty() &&
-      (isLoadedFromSystemPath(out->crash_logger_probable_streak_module) ||
-       !CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module))) {
+  if ((!probableStreakInSystemNamedMod && !out->crash_logger_probable_streak_module.empty() &&
+       (isLoadedFromSystemPath(out->crash_logger_probable_streak_module) ||
+        !CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module))) ||
+      (!out->crash_logger_probable_streak_module.empty() &&
+       out->crash_logger_probable_streak_start_depth > internal::policy::kMaxActionableFrameDepth)) {
     out->crash_logger_probable_streak_module.clear();
     out->crash_logger_probable_streak_length = 0u;
     out->crash_logger_probable_streak_start_depth = 0u;
+    probableStreakInSystemNamedMod = false;
     std::wstring currentLower;
     std::wstring currentModule;
     bool currentInSystemNamedMod = false;
@@ -455,7 +458,10 @@ void IntegrateCrashLoggerFrameSignals(
         i < rawSignals.probable_frame_in_system_named_mod.size() && rawSignals.probable_frame_in_system_named_mod[i];
       const auto module =
         CanonicalizeCrashLoggerFrameModule(rawSignals.probable_modules_in_order[i], canonicalByFilenameLower);
+      const std::size_t frameDepth =
+        i < rawSignals.probable_frame_depths.size() ? rawSignals.probable_frame_depths[i] : i;
       const bool promotableFrame = !threadEntryHook && !module.empty() &&
+        frameDepth <= internal::policy::kMaxActionableFrameDepth &&
         (inSystemNamedMod ||
          (CanPromoteCrashLoggerFrameModule(module) &&
           !isLoadedFromSystemPath(module)));
@@ -469,8 +475,6 @@ void IntegrateCrashLoggerFrameSignals(
         continue;
       }
       const std::wstring moduleLower = WideLower(module);
-      const std::size_t frameDepth =
-        i < rawSignals.probable_frame_depths.size() ? rawSignals.probable_frame_depths[i] : i;
       if (moduleLower == currentLower && inSystemNamedMod == currentInSystemNamedMod &&
           hasPrevDepth && frameDepth == prevDepth + 1u) {
         currentLength++;
@@ -739,11 +743,18 @@ void ApplyCrashLoggerCorroborationToSuspects(
     // A hook framework's place among the log's top modules is where it sits
     // in every stack, not support for it: the stack walk lowered its
     // confidence for that reason, and the rank alone does not raise it back.
+    // Likewise, a deep caller (first_depth > 5: input/main-loop pass-through
+    // hook chains) must not be upgraded from Low to Medium by top-module rank
+    // or a weak deep probable frame signal alone.
     const bool topIsHookFramework = IsKnownHookFramework(out->suspects[0].module_filename);
+    const bool topIsDeepCaller =
+      out->suspects[0].first_depth.has_value() && *out->suspects[0].first_depth > 5u;
     const bool hasCrashLoggerSupport =
-      topRow.promotion.frameSignalStrength > 0 ||
+      topRow.promotion.directFaultPromotion > 0 ||
       topRow.promotion.cppExceptionSupport > 0 ||
-      (!topIsHookFramework && topRow.matchedRank && *topRow.matchedRank <= 1u);
+      (!topIsDeepCaller &&
+       (topRow.promotion.frameSignalStrength > 0 ||
+        (!topIsHookFramework && topRow.matchedRank && *topRow.matchedRank <= 1u)));
     out->suspects[0].confidence_level = internal::policy::ConfidenceAfterCrashLoggerCorroboration(
       out->suspects[0].confidence_level,
       hasCrashLoggerSupport,
@@ -1093,10 +1104,21 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
         input.access_violation_address = out.exc_info[1];
       }
       input.fault_module_is_system = IsSystemishModuleAt(out.fault_module_filename, out.fault_module_path);
+      const std::size_t leadingDisplayFrames =
+        out.stackwalk_display_frames.size() > out.stackwalk_primary_frames.size()
+          ? (out.stackwalk_display_frames.size() - out.stackwalk_primary_frames.size())
+          : 0u;
       input.callstack_modules.reserve(
+        leadingDisplayFrames +
         out.stackwalk_primary_frames.size() +
         out.crash_logger_top_modules.size() +
         out.suspects.size());
+      for (std::size_t i = 0; i < leadingDisplayFrames; ++i) {
+        const auto& frame = out.stackwalk_display_frames[i];
+        if (!frame.empty() && frame.rfind(L"... ", 0) != 0) {
+          input.callstack_modules.push_back(frame);
+        }
+      }
       for (const auto& frame : out.stackwalk_primary_frames) {
         if (!frame.empty()) {
           input.callstack_modules.push_back(frame);

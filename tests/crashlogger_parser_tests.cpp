@@ -1999,6 +1999,24 @@ static void Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCell
   assert(refs[0].esp_name == "BerserkerFrenzy.esp");
   assert(refs[0].object_name == "Wc1M81_058:0");
   assert(refs[0].form_id == "0xFEFDD98A");
+
+  // Distinct objects across Checking User Data vs Checking TESObjectREFR must
+  // keep their own FormIDs without leaking the first block's FormID.
+  const std::string distinctBlocks =
+    "REGISTERS:\n"
+    "\tRSI 0x100 (BSTriShape*) \"ShapeA\"\n"
+    "\t\tChecking User Data: -----\n"
+    "\t\t\tFile: \"FirstBlock.esp\"\n"
+    "\t\t\tFormID: 0xAA000001\n"
+    "\t\tChecking TESObjectREFR: {}\n"
+    "\t\t\tFile: \"SecondBlock.esp\"\n"
+    "\t\t\tFormID: 0xBB000002\n"
+    "\n"
+    "STACK:\n";
+  const auto distinctRefs = ParseCrashLoggerObjectRefsAscii(distinctBlocks);
+  assert(distinctRefs.size() == 2);
+  assert(distinctRefs[0].esp_name == "FirstBlock.esp" && distinctRefs[0].form_id == "0xAA000001");
+  assert(distinctRefs[1].esp_name == "SecondBlock.esp" && distinctRefs[1].form_id == "0xBB000002");
 }
 
 int main()

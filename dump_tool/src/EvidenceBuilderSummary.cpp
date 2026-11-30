@@ -1055,6 +1055,22 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             L". No second independent signal agrees yet. (Confidence: " + topCandidateConf + L")")
         : (L"크래시 위치가 게임 본체(EXE)이며, CrashLogger 기준으로 " + candidateName +
             L" 처리 중이었습니다. 이를 뒷받침하는 다른 독립 신호는 아직 없습니다. (신뢰도: " + topCandidateConf + L")");
+    } else if (topCandidate && topCandidate->status_id == "reference_clue" &&
+               CandidateHasFamily(*topCandidate, "actionable_stack")) {
+      const auto candidateName = DescribeDllCandidate(*topCandidate);
+      if (suspectsAreStackwalk) {
+        summary = en
+          ? (L"Crash is reported in the game executable, and the call stack shows " + candidateName +
+              L" as a weak clue. No stronger signal agrees yet. (Confidence: " + topCandidateConf + L")")
+          : (L"크래시 위치가 게임 본체(EXE)이며, 콜스택에 약한 단서로 " + candidateName +
+              L"이(가) 보입니다. 이를 뒷받침하는 더 강한 신호는 아직 없습니다. (신뢰도: " + topCandidateConf + L")");
+      } else {
+        summary = en
+          ? (L"Crash is reported in the game executable. Stack scan shows " + candidateName +
+              L" nearby, but this is a weak signal. (Confidence: " + topCandidateConf + L")")
+          : (L"크래시 위치가 게임 본체(EXE)로 보고되었습니다. 스택 스캔에서 " + candidateName +
+              L"이(가) 감지되었으나 신뢰도가 낮습니다. (신뢰도: " + topCandidateConf + L")");
+      }
     // Priority 1: stackwalk-based non-hook suspect (high reliability)
     } else if (hasNonHookSuspect && suspectsAreStackwalk && !nonHookSuspectWho.empty()) {
       if (hasObjectRefs) {

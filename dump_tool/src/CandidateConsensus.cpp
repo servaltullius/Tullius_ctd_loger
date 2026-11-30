@@ -217,7 +217,7 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   const bool hasFreedHookOwner = HasFamily(candidate, kFamilyFreedHookOwner);
   const bool conflict = candidate.has_conflict;
   const std::size_t nonBoostFamilyCount = CountNonBoostFamilies(*row);
-  const std::uint32_t coreScore = CoreRowScore(*row);
+  std::uint32_t coreScore = CoreRowScore(*row);
   const bool crossValidated =
     !conflict &&
     HasQualifiedCrossValidation(*row);
@@ -228,11 +228,12 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     (frameWeight >= 4u || stackWeight >= kQualifiedStackWeightThreshold);
   // A weak Crash Logger frame (depth 6..10, weight 2) and a Low/pointer-scan
   // stack signal (weight <= 3) read the same deep pass-through hook frame from
-  // two views of one stack. Do not double-count them into a score that ties
-  // direct crash-register object references (weight 5..6).
+  // two views of one stack. Do not double-count them in either the displayed
+  // score or coreScore (so the duplicated weight cannot push coreScore >= 7).
   if (hasCrashLoggerFrame && hasStack && !strongFrameAndStack) {
     const std::uint32_t overlap = std::min(frameWeight, stackWeight);
     candidate.score = candidate.score > overlap ? (candidate.score - overlap) : 0u;
+    coreScore = coreScore > overlap ? (coreScore - overlap) : 0u;
   }
   const bool frameAndObjectRef = hasCrashLoggerFrame && hasCrashLoggerObjectRef;
   const bool frameOnly = hasCrashLoggerFrame && !hasStack && !hasCrashLoggerObjectRef;

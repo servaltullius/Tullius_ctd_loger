@@ -41,7 +41,11 @@ internal sealed partial class MainWindowViewModel
     {
         "cross_validated" => T("Cross-validated candidate", "교차검증된 후보"),
         "conflicting" => T("Conflicting candidates", "복수 후보"),
-        "reference_clue" => T("Processing at crash", "사고 당시 처리 대상"),
+        "reference_clue" => !HasFamily(candidate, "crash_logger_object_ref") &&
+                            !HasFamily(candidate, "crash_logger_frame") &&
+                            HasFamily(candidate, "actionable_stack")
+            ? T("Reference clue", "참고 단서")
+            : T("Processing at crash", "사고 당시 처리 대상"),
         _ => T("Actionable candidate", "행동 우선 후보"),
     };
 
@@ -107,7 +111,15 @@ internal sealed partial class MainWindowViewModel
 
         if (candidate.StatusId == "reference_clue")
         {
-            return T("Object ref only", "오브젝트 참조 단독");
+            if (HasFamily(candidate, "crash_logger_object_ref"))
+            {
+                return T("Object ref only", "오브젝트 참조 단독");
+            }
+            if (HasFamily(candidate, "crash_logger_frame"))
+            {
+                return T("Weak frame/stack clue", "약한 프레임·스택 단서");
+            }
+            return T("Weak stack clue", "약한 스택 단서");
         }
 
         if (candidate.FamilyCount > 0)
@@ -146,6 +158,16 @@ internal sealed partial class MainWindowViewModel
         return $"{BuildCandidateDisplayName(candidate)} <- {BuildFamilySummary(candidate)}";
     }
 
+    private static bool PrimaryCandidatePrefersObjectRefOverFrame(AnalysisSummary summary)
+    {
+        if (summary.ActionableCandidates.Count == 0 || summary.CulpritRef is null)
+        {
+            return false;
+        }
+        var primary = summary.ActionableCandidates[0];
+        return HasFamily(primary, "crash_logger_object_ref") && !HasFamily(primary, "crash_logger_frame");
+    }
+
     private string BuildCrashLoggerContextLabel(AnalysisSummary summary)
     {
         if (summary.ActionableCandidates.Count > 0 &&
@@ -154,7 +176,7 @@ internal sealed partial class MainWindowViewModel
             return T("Tullius callstack", "Tullius 콜스택");
         }
 
-        if (HasCrashLoggerFrameSignal(summary))
+        if (!PrimaryCandidatePrefersObjectRefOverFrame(summary) && HasCrashLoggerFrameSignal(summary))
         {
             return T("Crash Logger frame", "Crash Logger 프레임");
         }
@@ -185,29 +207,32 @@ internal sealed partial class MainWindowViewModel
                 : $"{BuildPrimaryCandidateValue(summary)} — Tullius callstack first — {dllGuidance}";
         }
 
-        if (IsCrashLoggerDirectFaultActionable(summary) &&
-            !string.IsNullOrWhiteSpace(summary.CrashLoggerDirectFaultModule))
+        if (!PrimaryCandidatePrefersObjectRefOverFrame(summary))
         {
-            return _isKorean
-                ? $"{summary.CrashLoggerDirectFaultModule} — Crash Logger 직접 오류 프레임 — {dllGuidance}"
-                : $"{summary.CrashLoggerDirectFaultModule} — Crash Logger frame first (direct DLL fault) — {dllGuidance}";
-        }
+            if (IsCrashLoggerDirectFaultActionable(summary) &&
+                !string.IsNullOrWhiteSpace(summary.CrashLoggerDirectFaultModule))
+            {
+                return _isKorean
+                    ? $"{summary.CrashLoggerDirectFaultModule} — Crash Logger 직접 오류 프레임 — {dllGuidance}"
+                    : $"{summary.CrashLoggerDirectFaultModule} — Crash Logger frame first (direct DLL fault) — {dllGuidance}";
+            }
 
-        if (IsCrashLoggerFirstActionableProbableActionable(summary) &&
-            !string.IsNullOrWhiteSpace(summary.CrashLoggerFirstActionableProbableModule))
-        {
-            return _isKorean
-                ? $"{summary.CrashLoggerFirstActionableProbableModule} — Crash Logger 첫 유효 추정 DLL 프레임 — {dllGuidance}"
-                : $"{summary.CrashLoggerFirstActionableProbableModule} — Crash Logger frame first probable DLL frame — {dllGuidance}";
-        }
+            if (IsCrashLoggerFirstActionableProbableActionable(summary) &&
+                !string.IsNullOrWhiteSpace(summary.CrashLoggerFirstActionableProbableModule))
+            {
+                return _isKorean
+                    ? $"{summary.CrashLoggerFirstActionableProbableModule} — Crash Logger 첫 유효 추정 DLL 프레임 — {dllGuidance}"
+                    : $"{summary.CrashLoggerFirstActionableProbableModule} — Crash Logger frame first probable DLL frame — {dllGuidance}";
+            }
 
-        if (IsCrashLoggerProbableStreakActionable(summary) &&
-            !string.IsNullOrWhiteSpace(summary.CrashLoggerProbableStreakModule) &&
-            summary.CrashLoggerProbableStreakLength > 0)
-        {
-            return _isKorean
-                ? $"{summary.CrashLoggerProbableStreakModule} — Crash Logger 추정 프레임 연속 {summary.CrashLoggerProbableStreakLength}회 — {dllGuidance}"
-                : $"{summary.CrashLoggerProbableStreakModule} — Crash Logger frame first probable frame streak x{summary.CrashLoggerProbableStreakLength} — {dllGuidance}";
+            if (IsCrashLoggerProbableStreakActionable(summary) &&
+                !string.IsNullOrWhiteSpace(summary.CrashLoggerProbableStreakModule) &&
+                summary.CrashLoggerProbableStreakLength > 0)
+            {
+                return _isKorean
+                    ? $"{summary.CrashLoggerProbableStreakModule} — Crash Logger 추정 프레임 연속 {summary.CrashLoggerProbableStreakLength}회 — {dllGuidance}"
+                    : $"{summary.CrashLoggerProbableStreakModule} — Crash Logger frame first probable frame streak x{summary.CrashLoggerProbableStreakLength} — {dllGuidance}";
+            }
         }
 
         if (summary.CulpritRef is { } topRef)
