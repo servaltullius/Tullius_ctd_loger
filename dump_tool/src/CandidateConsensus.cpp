@@ -452,6 +452,20 @@ bool IsUnicodeSeparatorOrPunctuation(wchar_t ch) noexcept
 
 }  // namespace
 
+const ActionableCandidate* FindActionableCandidateForModule(const AnalysisResult& r, std::wstring_view moduleFilename)
+{
+  if (moduleFilename.empty()) {
+    return nullptr;
+  }
+  const std::wstring wanted = InvariantLower(moduleFilename);
+  for (const auto& candidate : r.actionable_candidates) {
+    if (!candidate.module_filename.empty() && InvariantLower(candidate.module_filename) == wanted) {
+      return &candidate;
+    }
+  }
+  return nullptr;
+}
+
 std::wstring CanonicalCandidateKey(std::wstring_view value)
 {
   std::wstring stem(value);

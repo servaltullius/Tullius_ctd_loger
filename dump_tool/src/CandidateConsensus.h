@@ -25,4 +25,11 @@ std::wstring CanonicalCandidateKey(std::wstring_view value);
 void SortActionableCandidates(std::vector<ActionableCandidate>& candidates);
 std::vector<ActionableCandidate> BuildCandidateConsensus(const std::vector<CandidateSignal>& signals, i18n::Language language);
 
+// The actionable candidate for a suspect's DLL (case-insensitive file name),
+// or nullptr. Its grade is the one the quick answer and the candidate list
+// use: it adds the other signals and the caps applied after callstack scoring
+// (crash in the game EXE, earlier exception, ...), so a report line or history
+// entry that shows a suspect's grade takes it from here when there is one.
+const ActionableCandidate* FindActionableCandidateForModule(const AnalysisResult& r, std::wstring_view moduleFilename);
+
 }  // namespace skydiag::dump_tool

@@ -1,5 +1,6 @@
 #include "OutputWriterPipeline.h"
 
+#include "CandidateConsensus.h"
 #include "CrashLoggerParseCore.h"
 #include "DumpObjects.h"
 #include "GameLockWait.h"
@@ -712,11 +713,21 @@ std::string BuildReportText(
   if (!r.suspects.empty()) {
     rpt << (en ? "\nSuspects (" : "\n후보(") << (r.suspects_from_stackwalk ? "callstack" : "stack scan") << "):\n";
     for (const auto& s : r.suspects) {
-      rpt << "- [" << WideToUtf8(s.confidence) << "] " << WideToUtf8(s.module_filename);
+      // The grade shown is the candidate list's (same as the quick answer's
+      // candidate); the callstack-only grade follows when it differs.
+      const auto* candidate = FindActionableCandidateForModule(r, s.module_filename);
+      const bool regraded = candidate && !candidate->confidence.empty() &&
+        candidate->confidence_level != s.confidence_level;
+      rpt << "- [" << WideToUtf8(regraded ? candidate->confidence : s.confidence) << "] "
+          << WideToUtf8(s.module_filename);
       if (!s.inferred_mod_name.empty()) {
         rpt << " (" << WideToUtf8(s.inferred_mod_name) << ")";
       }
-      rpt << " score=" << s.score << "\n";
+      rpt << " score=" << s.score;
+      if (regraded) {
+        rpt << (en ? " (callstack alone: " : " (콜스택만 보면 ") << WideToUtf8(s.confidence) << ")";
+      }
+      rpt << "\n";
       rpt << "  " << WideToUtf8(s.reason) << "\n";
       if (!s.module_path.empty()) {
         rpt << "  path=" << WideToUtf8(MaybeRedactPath(s.module_path, redactPaths)) << "\n";
