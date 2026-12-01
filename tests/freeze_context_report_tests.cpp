@@ -33,6 +33,7 @@ using skydiag::dump_tool::AnalysisResult;
 using skydiag::dump_tool::BuildEvidenceAndSummary;
 using skydiag::dump_tool::EventRow;
 using skydiag::dump_tool::SelectNextActionIndex;
+using skydiag::dump_tool::WideToUtf8;
 namespace i18n = skydiag::dump_tool::i18n;
 
 void Require(bool condition, const char* message)
@@ -866,6 +867,63 @@ void TestCrashesAreUntouched()
   Require(!AnyStartsWith(r.recommendations, L"[Context]"), "crash checklists do not gain the freeze context");
 }
 
+// The report's callstack suspect line and the history entry show the grade
+// the candidate list (and the quick answer's candidate) uses, not the
+// callstack-only one; the callstack-only grade follows on the report line
+// when it differs. A suspect with no candidate keeps its own grade.
+void TestSuspectGradeFollowsTheCandidate()
+{
+  namespace fs = std::filesystem;
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult r{};
+    r.language = lang;
+    r.suspects_from_stackwalk = true;
+    skydiag::dump_tool::SuspectItem capped{};
+    capped.confidence_level = i18n::ConfidenceLevel::kHigh;
+    capped.confidence = i18n::ConfidenceText(lang, capped.confidence_level);
+    capped.module_filename = L"Precision.dll";
+    capped.score = 20;
+    skydiag::dump_tool::SuspectItem alone{};
+    alone.confidence_level = i18n::ConfidenceLevel::kLow;
+    alone.confidence = i18n::ConfidenceText(lang, alone.confidence_level);
+    alone.module_filename = L"Other.dll";
+    alone.score = 3;
+    r.suspects = { capped, alone };
+    skydiag::dump_tool::ActionableCandidate candidate{};
+    candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
+    candidate.confidence = i18n::ConfidenceText(lang, candidate.confidence_level);
+    candidate.module_filename = L"precision.dll";
+    r.actionable_candidates = { candidate };
+
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(r, fs::temp_directory_path(), L"stem", false);
+    Require(summary["suspects"][0]["confidence"].get<std::string>() == WideToUtf8(capped.confidence),
+      "the summary JSON keeps the callstack grade");
+    const auto report = skydiag::dump_tool::BuildReportText(r, summary, false);
+    const std::string cappedLine = "- [" + WideToUtf8(candidate.confidence) + "] Precision.dll score=20" +
+      (en ? " (callstack alone: " : " (콜스택만 보면 ") + WideToUtf8(capped.confidence) + ")\n";
+    Require(report.find(cappedLine) != std::string::npos, "the suspect line shows the candidate's grade");
+    Require(report.find("- [" + WideToUtf8(alone.confidence) + "] Other.dll score=3\n") != std::string::npos,
+      "a suspect with no candidate keeps its grade");
+
+    const fs::path dir = fs::temp_directory_path() / "skydiag_suspect_grade_history_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path historyPath = dir / "crash_history.json";
+    skydiag::dump_tool::AppendCrashHistoryEntry(
+      historyPath, (dir / L"SkyrimDiag_Crash_20261201_122102_614.dmp").wstring(), "2026-12-01T03:21:02Z", r);
+    std::ifstream in(historyPath, std::ios::binary);
+    const auto history = nlohmann::json::parse(in);
+    in.close();
+    Require(history["entries"].size() == 1u &&
+              history["entries"][0]["top_suspect"].get<std::string>() == "Precision.dll" &&
+              history["entries"][0]["confidence"].get<std::string>() == WideToUtf8(candidate.confidence),
+      "the history entry records the candidate's grade");
+    fs::remove_all(dir, ec);
+  }
+}
+
 }  // namespace
 
 int main()
@@ -893,6 +951,7 @@ int main()
     TestAdviceFitsTheCapture();
     TestCellIsNotACandidate();
     TestCrashesAreUntouched();
+    TestSuspectGradeFollowsTheCandidate();
     std::puts("freeze context report tests passed");
     return 0;
   } catch (const std::exception& ex) {

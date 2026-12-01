@@ -368,7 +368,11 @@ void AppendCrashHistoryEntry(
   entry.bucket_key = WideToUtf8(out.crash_bucket_key);
   if (!out.suspects.empty()) {
     entry.top_suspect = WideToUtf8(out.suspects[0].module_filename);
-    entry.confidence = WideToUtf8(out.suspects[0].confidence);
+    // The grade the report and the quick answer's candidate show, not the
+    // callstack-only one (FindActionableCandidateForModule).
+    const auto* candidate = FindActionableCandidateForModule(out, out.suspects[0].module_filename);
+    entry.confidence = WideToUtf8(candidate && !candidate->confidence.empty() ? candidate->confidence
+                                                                               : out.suspects[0].confidence);
     for (const auto& s : out.suspects) {
       if (!s.module_filename.empty()) {
         entry.all_suspects.push_back(WideToUtf8(s.module_filename));
