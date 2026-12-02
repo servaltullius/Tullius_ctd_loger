@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "AnalyzerScoringPolicy.h"
+#include "CandidateConsensus.h"
 #include "CrashLoggerParseCore.h"
 #include "MinidumpUtil.h"
 #include "SkyrimDiagShared.h"
@@ -743,6 +744,16 @@ bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view f
 {
   return std::find(candidate.supporting_families.begin(), candidate.supporting_families.end(), familyId) !=
          candidate.supporting_families.end();
+}
+
+i18n::ConfidenceLevel CrashSuspectLevel(const AnalysisResult& r, const SuspectItem& suspect)
+{
+  if (const auto* candidate = FindActionableCandidateForModule(r, suspect.module_filename);
+      candidate && candidate->confidence_level != i18n::ConfidenceLevel::kUnknown) {
+    return candidate->confidence_level;
+  }
+  return suspect.confidence_level == i18n::ConfidenceLevel::kUnknown ? i18n::ConfidenceLevel::kMedium
+                                                                      : suspect.confidence_level;
 }
 
 const ActionableCandidate* FindConflictPeer(const std::vector<ActionableCandidate>& candidates)
