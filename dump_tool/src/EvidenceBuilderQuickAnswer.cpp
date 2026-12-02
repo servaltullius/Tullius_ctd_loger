@@ -9,11 +9,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cwchar>
 #include <cwctype>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "CandidateConsensus.h"
 #include "DumpObjects.h"
 #include "MainThreadWait.h"
 #include "MinidumpUtil.h"
@@ -35,6 +37,8 @@ enum class LeadType : std::uint8_t {
 enum class Doubt : std::uint8_t {
   kNone,
   kInsideMod,        // the game crashed inside this mod
+  kNullCaller,       // this mod's decoded call went to a null function pointer
+  kNullFrame,        // this mod's frame was right under a null jump (call or tail jump)
   kOtherFile,        // it crashed elsewhere; clues point here
   kConflict,         // the clues are split between two mods
   kNearbyOnly,       // only seen near the crash or freeze in memory
@@ -193,6 +197,30 @@ bool CandidateFromStackScanOnly(const AnalysisResult& r, const ActionableCandida
     });
 }
 
+// The module of a null_jump's decoded call (ADR-0019: the call is proven).
+std::wstring NullCallSiteModule(const AnalysisResult& r)
+{
+  return r.fault_instruction.verdict == "null_jump" ? FaultCallSiteModule(r) : std::wstring{};
+}
+
+// The module of the frame right under a null_jump's fault address: the walk
+// resumes at the return address on top of the stack (ADR-0019). A call put it
+// there, or the module it called went to null by a tail jump, so it is the
+// caller or the caller's caller. Empty when the stack does not start that way.
+std::wstring NullFrameModule(const AnalysisResult& r)
+{
+  if (r.fault_instruction.verdict != "null_jump") {
+    return {};
+  }
+  const auto& frames = r.ShownCallstackFrames();
+  if (frames.size() < 2u || frames[0].rfind(L"0x", 0) != 0 ||
+      std::wcstoull(frames[0].c_str(), nullptr, 16) != r.exc_addr) {
+    return {};
+  }
+  const auto end = frames[1].find_first_of(L"+!");
+  return end == std::wstring::npos ? std::wstring{} : frames[1].substr(0, end);
+}
+
 void SetDoubtForCrash(const AnalysisResult& r, Lead& lead)
 {
   if (lead.doubt != Doubt::kNone) {
@@ -202,6 +230,10 @@ void SetDoubtForCrash(const AnalysisResult& r, Lead& lead)
     lead.doubt = Doubt::kPluginData;
   } else if (lead.is_hook_framework) {
     lead.doubt = Doubt::kSharedMod;
+  } else if (SameFile(lead.file, NullCallSiteModule(r))) {
+    lead.doubt = Doubt::kNullCaller;
+  } else if (SameFile(lead.file, NullFrameModule(r))) {
+    lead.doubt = Doubt::kNullFrame;
   } else if (SameFile(lead.file, r.fault_module_filename) ||
              (!r.inferred_mod_name.empty() && lead.name == ReadableModName(r.inferred_mod_name))) {
     lead.doubt = Doubt::kInsideMod;
@@ -223,8 +255,16 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       break;
     }
   }
-  const auto suspectLevel = [](const SuspectItem& s) {
-    return s.confidence_level == i18n::ConfidenceLevel::kUnknown ? i18n::ConfidenceLevel::kMedium : s.confidence_level;
+  const auto suspectLevel = [&r](const SuspectItem& s) { return CrashSuspectLevel(r, s); };
+  // A stack-scan suspect was only seen nearby, unless its candidate rests on
+  // more than the scan (a Crash Logger frame, say): that candidate's grade is
+  // the one suspectLevel gives, so the doubt must not call it a weak clue.
+  const auto seenOnlyNearby = [&r](const SuspectItem& s) {
+    if (r.suspects_from_stackwalk || SameFile(s.module_filename, NullCallSiteModule(r))) {
+      return false;
+    }
+    const auto* candidate = FindActionableCandidateForModule(r, s.module_filename);
+    return candidate == nullptr || CandidateFromStackScanOnly(r, *candidate);
   };
   const bool topMatchesFault = top && SameFile(top->module_filename, r.fault_module_filename);
   const bool topBackedByFrame =
@@ -252,7 +292,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
-      if (!r.suspects_from_stackwalk) {
+      if (seenOnlyNearby(*nonHookSuspect)) {
         lead.doubt = Doubt::kNearbyOnly;
       }
     } else {
@@ -290,7 +330,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       lead = CandidateLead(r, *top);
     } else if (nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
-      if (!r.suspects_from_stackwalk) {
+      if (seenOnlyNearby(*nonHookSuspect)) {
         lead.doubt = Doubt::kNearbyOnly;
       }
     } else if (topSuspect) {
@@ -353,7 +393,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     }
   } else if (topSuspect && IsModModule(r, topSuspect->module_filename)) {
     lead = SuspectLead(r, *topSuspect, suspectLevel(*topSuspect));
-    if (!r.suspects_from_stackwalk) {
+    if (seenOnlyNearby(*topSuspect)) {
       lead.doubt = Doubt::kNearbyOnly;
     }
   }
@@ -621,6 +661,17 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
     case Doubt::kInsideMod:
       return en ? L"The game crashed inside this mod, but another mod can cause a crash that shows up here."
                 : L"게임이 이 모드 안에서 튕겼지만, 다른 모드가 일으킨 문제가 여기서 드러나는 경우도 있습니다.";
+    case Doubt::kNullCaller:
+      return en ? L"This mod's code called an empty (null) function pointer. Whether that pointer was this mod's own "
+                  L"or one another mod left empty cannot be told from the dump."
+                : L"이 모드의 코드가 비어 있는(null) 함수 포인터를 불러 튕겼습니다. 그 포인터가 이 모드의 것인지, "
+                  L"다른 모드가 비워 둔 것인지는 덤프만으로 알 수 없습니다.";
+    case Doubt::kNullFrame:
+      return en ? L"This mod's code was at the top of the call stack when the game went to an empty (null) function "
+                  L"pointer, but whether this mod called it or code this mod called jumped there cannot be told from "
+                  L"the dump."
+                : L"빈(null) 함수 포인터로 넘어갈 때 콜스택 맨 위에 이 모드의 코드가 있었지만, 이 모드가 직접 불렀는지 "
+                  L"이 모드가 부른 다른 코드에서 넘어갔는지는 덤프만으로 알 수 없습니다.";
     case Doubt::kOtherFile:
       return en ? L"The crash happened in another file and the clues point to this mod, but they are not strong enough "
                   L"to be sure."

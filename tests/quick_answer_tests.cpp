@@ -3303,10 +3303,138 @@ void TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem()
 
 }  // namespace
 
+// A null call has no fault module, so the quick answer and the summary name the
+// stack suspect. They take the grade of its actionable candidate, as every
+// other branch does, and the report's suspect line shows the same grade
+// (v0.2.82-rc1 SkyrimPoE.dll crash, 2026-12-02: the quick answer said High,
+// the candidate list Medium).
+void TestNullCallSuspectTakesTheCandidateGrade()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult r{};
+    r.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261202_174241_102.dmp";
+    r.exc_code = 0xC0000005u;
+    r.exc_addr = 0u;
+    r.fault_instruction.verdict = "null_jump";
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.crash_logger_first_actionable_probable_module = L"NullCaller.dll";
+    r.crash_logger_first_actionable_probable_depth = 1u;
+    r.suspects_from_stackwalk = true;
+    r.stackwalk_primary_frames = { L"0x0", L"NullCaller.dll+0x1d0d29", L"NullCaller.dll+0x1d28e2",
+                                   L"SkyrimSE.exe+0x63ead5" };
+    SuspectItem caller{};
+    caller.module_filename = L"NullCaller.dll";
+    caller.inferred_mod_name = L"Null Caller";
+    caller.score = 32u;
+    caller.confidence_level = i18n::ConfidenceLevel::kHigh;
+    caller.confidence = i18n::ConfidenceText(lang, caller.confidence_level);
+    r.suspects.push_back(caller);
+
+    BuildEvidenceAndSummary(r, lang);
+
+    Require(!r.actionable_candidates.empty() && r.actionable_candidates[0].module_filename == L"NullCaller.dll" &&
+              r.actionable_candidates[0].confidence_level == i18n::ConfidenceLevel::kMedium,
+      "the same stack read twice is a Medium candidate");
+    Require(r.suspects[0].confidence_level == i18n::ConfidenceLevel::kHigh, "the suspect keeps its stack grade");
+    Require(r.quick_answer.case_id == "suspect" && r.quick_answer.suspect_file == L"NullCaller.dll",
+      "the quick answer names the caller");
+    Require(r.quick_answer.likelihood == "medium", "at the candidate's grade");
+    // Not "it crashed in another file". The frame under the null address is
+    // the caller, or its caller when the code it called tail-jumped to null
+    // (ADR-0019), so the doubt says both; a decoded call proves the call.
+    const std::wstring frameDoubt = en ? L"This mod's code was at the top of the call stack when the game went to an empty"
+                                       : L"빈(null) 함수 포인터로 넘어갈 때 콜스택 맨 위에 이 모드의 코드가 있었지만";
+    const std::wstring callDoubt = en ? L"This mod's code called an empty (null) function pointer."
+                                      : L"이 모드의 코드가 비어 있는(null) 함수 포인터를 불러 튕겼습니다.";
+    Require(Contains(r.quick_answer.why_not_certain, frameDoubt), "the frame under the null address");
+
+    auto decoded = r;
+    decoded.fault_instruction.call_site = L"NullCaller.dll+0x1d0d22";
+    Require(Contains(BuildQuickAnswer(decoded, lang, CrashContext(en, L"")).why_not_certain, callDoubt),
+      "the decoded call names the caller");
+    // Another module under the null address, or a first frame that is not the
+    // fault address, keeps the other-file doubt.
+    auto elsewhere = r;
+    elsewhere.stackwalk_primary_frames[1] = L"OtherHook.dll+0x10";
+    auto notFault = r;
+    notFault.stackwalk_primary_frames[0] = L"0x7ff612340000";
+    for (const auto* other : { &elsewhere, &notFault }) {
+      const auto why = BuildQuickAnswer(*other, lang, CrashContext(en, L"")).why_not_certain;
+      Require(!Contains(why, frameDoubt) && !Contains(why, callDoubt), "only the module right under the null address");
+    }
+    Require(Contains(r.summary_sentence, en ? L"(Confidence: Medium)" : L"(신뢰도: 중간)") &&
+              !Contains(r.summary_sentence, en ? L"(Confidence: High)" : L"(신뢰도: 높음)"),
+      "the summary sentence agrees");
+
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
+    const auto report = skydiag::dump_tool::BuildReportText(r, summary, false);
+    const std::string line = en ? "- [Medium] NullCaller.dll (Null Caller) score=32 (callstack alone: High)"
+                                : "- [중간] NullCaller.dll (Null Caller) score=32 (콜스택만 보면 높음)";
+    Require(report.find(line) != std::string::npos, "the report's suspect line agrees");
+  }
+}
+
+// A suspect from the stack scan alone is "only seen nearby" at Low. When a
+// Crash Logger frame backs it, its candidate is Medium: the quick answer says
+// Medium and no longer calls it a weak clue seen in memory.
+void TestScanSuspectBackedByAFrameIsNoNearbyClue()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const std::wstring nearby = en ? L"only seen nearby in memory" : L"메모리 근처에서 보였을 뿐";
+    for (const bool withFrame : { true, false }) {
+      AnalysisResult r{};
+      r.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261202_174241_102.dmp";
+      r.exc_code = 0xC0000005u;
+      r.exc_addr = 0u;
+      r.fault_instruction.verdict = "null_jump";
+      if (withFrame) {
+        r.crash_logger_first_actionable_probable_eligible = true;
+        r.crash_logger_first_actionable_probable_module = L"ScanCaller.dll";
+        r.crash_logger_first_actionable_probable_depth = 1u;
+      }
+      r.suspects_from_stackwalk = false;
+      SuspectItem scanned{};
+      scanned.module_filename = L"ScanCaller.dll";
+      scanned.inferred_mod_name = L"Scan Caller";
+      scanned.score = 3u;
+      scanned.confidence_level = i18n::ConfidenceLevel::kLow;
+      scanned.confidence = i18n::ConfidenceText(lang, scanned.confidence_level);
+      r.suspects.push_back(scanned);
+
+      BuildEvidenceAndSummary(r, lang);
+
+      const auto* candidate = r.actionable_candidates.empty() ? nullptr : &r.actionable_candidates[0];
+      Require(candidate && candidate->module_filename == L"ScanCaller.dll", "the scanned module is the candidate");
+      if (withFrame) {
+        Require(candidate->confidence_level == i18n::ConfidenceLevel::kMedium, "the frame makes it Medium");
+        Require(r.quick_answer.likelihood == "medium", "the quick answer takes it");
+        Require(!r.quick_answer.why_not_certain.empty() && !Contains(r.quick_answer.why_not_certain, nearby),
+          "a frame-backed clue is not only seen nearby");
+      } else {
+        Require(candidate->confidence_level == i18n::ConfidenceLevel::kLow, "the scan alone stays Low");
+        Require(r.quick_answer.likelihood == "low", "the quick answer keeps Low");
+        Require(Contains(r.quick_answer.why_not_certain, nearby), "the scan alone is only seen nearby");
+        // A decoded call from that module is more than a slot seen in memory.
+        auto decoded = r;
+        decoded.fault_instruction.call_site = L"ScanCaller.dll+0x66bac";
+        const auto qa = BuildQuickAnswer(decoded, lang, CrashContext(en, L""));
+        Require(qa.likelihood == "low" && !Contains(qa.why_not_certain, nearby) &&
+                  Contains(qa.why_not_certain, en ? L"This mod's code called an empty (null) function pointer."
+                                                  : L"이 모드의 코드가 비어 있는(null) 함수 포인터를 불러 튕겼습니다."),
+          "the decoded call says what the module did");
+      }
+    }
+  }
+}
+
 int main()
 {
   try {
     TestCrashWithHighCandidate();
+    TestNullCallSuspectTakesTheCandidateGrade();
+    TestScanSuspectBackedByAFrameIsNoNearbyClue();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
     TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();
     TestCrashWithMediumCandidateElsewhere();
