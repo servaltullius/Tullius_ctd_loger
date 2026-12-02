@@ -199,6 +199,12 @@ bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view f
 // another conflicting candidate, then the strongest candidate matching
 // candidates[0].conflicting_families, falling back to candidates[1]).
 const ActionableCandidate* FindConflictPeer(const std::vector<ActionableCandidate>& candidates);
+// The grade a crash answer gives a callstack suspect: that of its actionable
+// candidate (FindActionableCandidateForModule) when there is one, else the
+// suspect's own, Medium when unknown. The quick answer, the summary sentence,
+// the report's suspect line and the candidate list then agree on one grade
+// whichever branch names the suspect (a null call has no fault module).
+i18n::ConfidenceLevel CrashSuspectLevel(const AnalysisResult& r, const SuspectItem& suspect);
 // The candidate is that module (file names compared without case).
 bool CandidateMatchesModule(const ActionableCandidate& candidate, std::wstring_view module);
 // Which Crash Logger frame backs the candidate, for the summary sentence and
