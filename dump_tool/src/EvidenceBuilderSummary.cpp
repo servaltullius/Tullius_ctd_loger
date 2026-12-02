@@ -575,6 +575,11 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
       firstNonHookSuspect->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : firstNonHookSuspect->confidence;
     nonHookSuspectWho = suspectDisplayName(*firstNonHookSuspect);
   }
+  // A crash names a stack suspect at the grade of its actionable candidate
+  // (CrashSuspectLevel), as the quick answer does; a freeze keeps the stack grade.
+  const std::wstring crashSuspectConf = topSuspect ? ConfidenceText(lang, CrashSuspectLevel(r, *topSuspect)) : std::wstring{};
+  const std::wstring crashNonHookSuspectConf =
+    firstNonHookSuspect ? ConfidenceText(lang, CrashSuspectLevel(r, *firstNonHookSuspect)) : std::wstring{};
   const bool hasNonHookSuspect = (firstNonHookSuspect != nullptr);
   const bool topSuspectIsHookFramework = (topSuspect != nullptr) && minidump::IsKnownHookFramework(topSuspect->module_filename);
   const bool topSuspectIsSystem = (topSuspect != nullptr) &&
@@ -709,9 +714,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     } else if (hasNonHookSuspect && !nonHookSuspectWho.empty()) {
       summary = en
         ? (L"Crash is reported in " + who + L" (" + frameworkLabel + L"), but " + suspectBasis + L" points to " + nonHookSuspectWho +
-            L". (Confidence: " + nonHookSuspectConf + L")")
+            L". (Confidence: " + crashNonHookSuspectConf + L")")
         : (L"크래시 위치가 " + who + L"(" + frameworkLabel + L")로 보고되었지만, " + suspectBasis + L"에서는 " + nonHookSuspectWho +
-            L" 가 유력합니다. (신뢰도: " + nonHookSuspectConf + L")");
+            L" 가 유력합니다. (신뢰도: " + crashNonHookSuspectConf + L")");
     } else if (faultIsCrashLogger) {
       summary = en
         ? (L"Crash is reported in " + who + L", most likely a secondary fault from Crash Logger probing memory while it reported another crash. "
@@ -951,9 +956,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     } else if (hasNonHookSuspect && !nonHookSuspectWho.empty()) {
       summary = en
         ? (L"Crash is reported in " + place + L", but " + suspectBasis + L" points to " + nonHookSuspectWho +
-            L". (Confidence: " + nonHookSuspectConf + L")")
+            L". (Confidence: " + crashNonHookSuspectConf + L")")
         : (L"크래시가 " + place + L"에서 보고되었지만, " + suspectBasis + L"에서는 " + nonHookSuspectWho +
-            L" 가 유력합니다. (신뢰도: " + nonHookSuspectConf + L")");
+            L" 가 유력합니다. (신뢰도: " + crashNonHookSuspectConf + L")");
     } else if (hasSuspect && !suspectWho.empty()) {
       summary = en
         ? (L"Crash is reported in " + place + L", and the top stack candidate is " + suspectWho +
@@ -1090,15 +1095,15 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         const auto& topRef = *culpritRef;
         summary = en
           ? (L"Crash is reported in the game executable. Callstack points to " + nonHookSuspectWho +
-              L", while processing " + topRef.esp_name + L" object. (Confidence: " + nonHookSuspectConf + L")")
+              L", while processing " + topRef.esp_name + L" object. (Confidence: " + crashNonHookSuspectConf + L")")
           : (L"크래시 위치가 게임 본체(EXE)이며, 콜스택은 " + nonHookSuspectWho +
-              L"을(를) 가리킵니다. " + topRef.esp_name + L"의 오브젝트 처리 중이었습니다. (신뢰도: " + nonHookSuspectConf + L")");
+              L"을(를) 가리킵니다. " + topRef.esp_name + L"의 오브젝트 처리 중이었습니다. (신뢰도: " + crashNonHookSuspectConf + L")");
       } else {
         summary = en
           ? (L"Crash is reported in the game executable, but " + suspectBasis + L" points to " + nonHookSuspectWho +
-              L". (Confidence: " + nonHookSuspectConf + L")")
+              L". (Confidence: " + crashNonHookSuspectConf + L")")
           : (L"크래시 위치가 게임 본체(EXE)로 보고되었지만, " + suspectBasis + L"에서는 " + nonHookSuspectWho +
-              L" 가 유력합니다. (신뢰도: " + nonHookSuspectConf + L")");
+              L" 가 유력합니다. (신뢰도: " + crashNonHookSuspectConf + L")");
       }
     // Priority 2: CrashLogger ESP/ESM object refs (more actionable than stack scan)
     } else if (hasObjectRefs) {
@@ -1128,9 +1133,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     } else if (hasSuspect && suspectsAreStackwalk && !suspectWho.empty()) {
       summary = en
         ? (L"Crash is reported in the game executable, and " + suspectBasis + L" points to " + suspectWho +
-            L". (Confidence: " + suspectConf + L")")
+            L". (Confidence: " + crashSuspectConf + L")")
         : (L"크래시 위치가 게임 본체(EXE)로 보고되었고, " + suspectBasis + L"에서는 " + suspectWho +
-            L" 가 유력합니다. (신뢰도: " + suspectConf + L")");
+            L" 가 유력합니다. (신뢰도: " + crashSuspectConf + L")");
     // Priority 5: stack scan only (low reliability, no ESP refs)
     } else if (hasSuspect && !suspectsAreStackwalk && !suspectWho.empty()) {
       summary = en
@@ -1259,8 +1264,8 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
               L" 누가 해제했는지는 덤프로 알 수 없습니다. (신뢰도: 낮음)");
       } else if (hasSuspect && !suspectWho.empty()) {
         summary = en
-          ? (L"Top suspect: " + suspectWho + L" — based on " + suspectBasis + L" heuristic. (Confidence: " + suspectConf + L")")
-          : (L"유력 후보: " + suspectWho + L" — " + suspectBasis + L" 기반 추정입니다. (신뢰도: " + suspectConf + L")");
+          ? (L"Top suspect: " + suspectWho + L" — based on " + suspectBasis + L" heuristic. (Confidence: " + crashSuspectConf + L")")
+          : (L"유력 후보: " + suspectWho + L" — " + suspectBasis + L" 기반 추정입니다. (신뢰도: " + crashSuspectConf + L")");
       } else {
         summary = en
           ? L"Dump alone isn't enough to identify a top suspect. (Confidence: Low)"
