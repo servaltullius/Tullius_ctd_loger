@@ -75,6 +75,18 @@ else()
   set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory(extern/CommonLibSSE-NG EXCLUDE_FROM_ALL)
 
+  set(SKYDIAG_COMMONLIB_ARCHIVE "" CACHE FILEPATH "Verified CI archive for the configured CommonLibSSE target")
+  if(SKYDIAG_COMMONLIB_ARCHIVE)
+    # MSVC's librarian accepts an existing archive as input. Keep the upstream
+    # target and all its usage requirements, including transitive link libraries.
+    set_source_files_properties("${SKYDIAG_COMMONLIB_ARCHIVE}" TARGET_DIRECTORY CommonLibSSE
+      PROPERTIES EXTERNAL_OBJECT TRUE)
+    set_target_properties(CommonLibSSE PROPERTIES
+      SOURCES "${SKYDIAG_COMMONLIB_ARCHIVE}"
+      LINKER_LANGUAGE CXX
+      DISABLE_PRECOMPILE_HEADERS ON)
+  endif()
+
   add_subdirectory(plugin)
   add_subdirectory(helper)
   add_subdirectory(dump_tool)

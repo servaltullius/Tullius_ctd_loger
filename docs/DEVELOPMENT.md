@@ -73,7 +73,10 @@ For in-game validation without waiting:
 - A pull request that only changes documentation (`*.md`, `docs/`, `doc/`) skips the Windows job (the `Detect docs-only PR` job decides; a rename counts both paths). Pushes to `main` and releases always run it.
 - On a pull request the Windows clang-tidy step lints only the production `.cpp` files the PR changes, and the full set when a header, `CMakeLists.txt`, `.clang-tidy`, `vcpkg.json` or the runner itself changes (`scripts/run_clang_tidy.py --changed-since <base>`). Pushes to `main` and releases always lint the full set.
 - The CI Windows job caches compiles with sccache (GitHub Actions cache; `mozilla-actions/sccache-action` pinned by commit). sccache cannot cache `/Zi`, so CI configures `-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` (`/Z7`); the linker still writes the same PDB files. A cache outage compiles without the cache (`SCCACHE_IGNORE_SERVER_IO_ERROR=1`). The release workflow and local builds do not use it and keep compiling with `/Zi`, so a `/Zi`-only problem (for example compiler PDB contention) first shows up there.
-- Tag-triggered releases rerun Linux unit, ASan+UBSan, the Linux clang-tidy subset, parser fuzz, complete Windows production clang-tidy, and the packaged launcher smoke before publication.
+- Windows CI also caches the built `CommonLibSSE.lib`. The key covers the submodule commit, MSVC and SDK versions, Ninja commands, vcpkg port ABIs, triplet and hde64 inputs. On an exact hit CI verifies the archive's SHA-256 and uses it as input to the same CommonLibSSE target. A miss or a bad archive takes the ordinary source build with PCH enabled. Both Windows workflows run CTest with `--parallel 3 --output-on-failure --timeout 600`.
+- The release workflow starts three jobs together. Linux runs unit tests, ASan+UBSan, clang-tidy and parser fuzzing. Windows tidy generates the analyzer header and lints all production sources. Build + Release compiles from source, builds WinUI, runs Windows tests, packages the ZIP and symbols, runs the hard gate including the launcher smoke, and resolves the release notes.
+- On a version tag push, Build + Release uploads a draft and verifies the downloaded ZIP against the local artifact. Publish waits for all three jobs to succeed before making the draft public. Rerunning Build + Release for that tag replaces a leftover draft.
+- To rehearse on a branch, dispatch `release.yml` and supply the release tag whose notes and package name should be checked, for example `gh workflow run release.yml --ref main -f tag=v0.2.82-rc3`. The rehearsal finishes after packaging the symbols. Draft creation, GitHub asset readback and publication run only on a tag push.
 - Manual rerun of the same packaged WinUI smoke: `.github/workflows/winui-headless-smoke.yml`
 - Manual smoke trigger: `workflow_dispatch`
 - In-game checks of known causes: `tools/crash_tester` (built only with `-DSKYDIAG_CRASH_TESTER=ON`, never packaged) is an SKSE plugin that causes crashes and freezes of known cause, by hotkey or unattended through `CrashTester.ini`; see its README.
@@ -283,8 +286,8 @@ Suggested checklist:
 4) Build + package zip on Windows (`--no-pdb`)
 5) Copy the template to a versioned draft and fill it in
 6) Confirm the exact ZIP passes the hard gate with `SKYDIAG_REQUIRE_CLEAN_PROVENANCE=1`
-7) Tag + push, then create or edit GitHub Release with `--notes-file`
-8) Upload `dist/Tullius_ctd_loger_v<version>.zip`
+7) Push the version tag to start the workflow. It attaches `dist/Tullius_ctd_loger_v<version>.zip` and the symbols to a draft with the resolved notes.
+8) Check the Publish job and the published stable or prerelease state.
 
 Suggested release-notes flow:
 ```bash
@@ -292,12 +295,7 @@ mkdir -p docs/release/drafts
 cp docs/release/PRERELEASE_NOTES_TEMPLATE.md docs/release/drafts/v0.2.42-rcN.md
 # edit docs/release/drafts/v0.2.42-rcN.md
 
-gh release create v0.2.42-rcN dist/Tullius_ctd_loger_v0.2.42-rcN.zip \
-  --prerelease \
-  --title "v0.2.42-rcN — <요약 제목>" \
-  --notes-file docs/release/drafts/v0.2.42-rcN.md
-
-# or update an existing prerelease body
+# To update the notes on an already published prerelease
 gh release edit v0.2.42-rcN \
   --title "v0.2.42-rcN — <요약 제목>" \
   --notes-file docs/release/drafts/v0.2.42-rcN.md
