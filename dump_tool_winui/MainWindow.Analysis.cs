@@ -38,25 +38,31 @@ public sealed partial class MainWindow
             MainWindowViewModel.ResolveHelperLogPath(dumpPath, outDir));
     }
 
-    private sealed record SavedAnalysis(
-        string SummaryPath,
-        AnalysisSummary Summary,
-        ResolvedCompanionPaths Companions);
-
-    // Outdated is a saved analysis of this dump that has to be redone; it is
-    // shown only when the new analysis gives no result.
-    private async Task<(bool Loaded, DumpIdentityContract? ComputedIdentity, SavedAnalysis? Outdated)> TryLoadExistingAnalysisAsync(
+    private static Task<(SavedAnalysis? Saved, ResolvedCompanionPaths? Companions)> ReadSavedAnalysisAsync(
         string dumpPath,
         string outDir,
+        DumpIdentityContract identity,
+        CancellationToken cancellationToken)
+    {
+        return Task.Run(() =>
+        {
+            var saved = SavedAnalysis.Read(
+                dumpPath, outDir, identity, typeof(MainWindow).Assembly.GetName().Version,
+                NativeAnalyzerBridge.AnalyzerBuild, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var companions = saved is null ? null : ResolveCompanionPaths(saved.Summary, dumpPath, outDir);
+            return (saved, companions);
+        }, cancellationToken);
+    }
+
+    private async Task<bool> TryLoadExistingAnalysisAsync(
+        string dumpPath,
+        string outDir,
+        DumpIdentityContract selectedIdentity,
         bool waitForSummaryAppearance,
         CancellationToken cancellationToken)
     {
-        var selectedIdentity = await DumpIdentityContract.ComputeAsync(dumpPath, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        if (_isClosed)
-        {
-            return (false, selectedIdentity, null);
-        }
         var identitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(outDir, selectedIdentity);
         var compatibilitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
 
@@ -77,7 +83,7 @@ public sealed partial class MainWindow
 
         if (_isClosed || !summaryExists)
         {
-            return (false, selectedIdentity, null);
+            return false;
         }
 
         for (var attempt = 0; attempt < 5; attempt++)
@@ -87,66 +93,32 @@ public sealed partial class MainWindow
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_isClosed)
                 {
-                    return (false, selectedIdentity, null);
+                    return false;
                 }
-                var (saved, isOutdated) = await Task.Run(() =>
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var summaryPath = File.Exists(identitySummaryPath)
-                        ? identitySummaryPath
-                        : compatibilitySummaryPath;
-                    var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
-                    if (summary.DumpIdentity != selectedIdentity)
-                    {
-                        return ((SavedAnalysis?)null, false);
-                    }
-                    // A summary written by an older analyzer (or before v0.2.69,
-                    // with no quick answer) lacks fields added since, and another
-                    // RC of this version may have judged it differently: analyze
-                    // the dump again instead of showing it.
-                    var needsReanalysis = summary.NeedsReanalysisFor(
-                        typeof(MainWindow).Assembly.GetName().Version,
-                        NativeAnalyzerBridge.AnalyzerBuild);
-                    // Judged on another save-load history (an earlier failed load
-                    // of the save was analyzed afterwards): analyze it again.
-                    if (!needsReanalysis && summary.SaveLoadHistoryFingerprint.Length != 0)
-                    {
-                        needsReanalysis = SaveLoadHistoryFingerprint.Compute(
-                            Path.Combine(outDir, "crash_history.json"),
-                            summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint;
-                    }
-                    var companions = ResolveCompanionPaths(summary, dumpPath, outDir);
-                    return ((SavedAnalysis?)new SavedAnalysis(summaryPath, summary, companions), needsReanalysis);
-                }, cancellationToken);
-
+                var (saved, companions) = await ReadSavedAnalysisAsync(dumpPath, outDir, selectedIdentity, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_isClosed || saved is null)
+                if (_isClosed || saved is null || saved.NeedsReanalysis)
                 {
-                    return (false, selectedIdentity, null);
-                }
-                if (isOutdated)
-                {
-                    // Without a quick answer (before v0.2.69) it may lack other
-                    // fields the viewer relies on.
-                    return (false, selectedIdentity, saved.Summary.QuickAnswer is null ? null : saved);
+                    return false;
                 }
 
                 _currentSummaryPath = saved.SummaryPath;
-                RenderSummary(saved.Summary, saved.Companions);
+                RenderSummary(saved.Summary, companions);
                 await RenderAdvancedArtifactsAsync(
                     dumpPath,
                     outDir,
                     saved.Summary.DumpIdentity,
                     cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (_isClosed)
                 {
-                    return (true, selectedIdentity, null);
+                    return true;
                 }
                 SetBusy(false, T(
                     "Loaded existing analysis artifacts. Click Analyze to refresh.",
                     "기존 분석 결과를 불러왔습니다. 다시 분석하려면 \"지금 분석\"을 누르세요."));
                 NavView.SelectedItem = NavTriage;
-                return (true, selectedIdentity, null);
+                return true;
             }
             catch (OperationCanceledException)
             {
@@ -159,92 +131,108 @@ public sealed partial class MainWindow
             }
         }
 
-        return (false, selectedIdentity, null);
+        return false;
     }
 
-    // Ends an analysis that gave no result. The saved analysis it was meant to
-    // replace, if there is one, is shown instead of an empty page.
-    private async Task EndWithoutResultAsync(string message, SavedAnalysis? outdated, CancellationTokenSource analysisCts)
+    private async Task EndWithoutResultAsync(
+        string message, string dumpPath, string outDir, DumpIdentityContract? precomputedIdentity)
     {
-        if (outdated is null || _vm.CurrentDumpPath is not { } dumpPath || _vm.CurrentOutDir is not { } outDir)
+        // Rendering again would overwrite an unsaved review of this dump.
+        if (_vm.CurrentSummary is not null)
         {
             SetBusy(false, message);
             return;
         }
 
+        // The analysis token may already be canceled. A second cancel, a new
+        // analysis or closing the window must also stop this disk read.
+        using var fallbackCts = new CancellationTokenSource();
+        _analysisCts = fallbackCts;
+        var token = fallbackCts.Token;
         try
         {
-            _currentSummaryPath = outdated.SummaryPath;
-            RenderSummary(outdated.Summary, outdated.Companions);
-            // Not the analysis token: it is canceled when the user canceled.
-            await RenderAdvancedArtifactsAsync(dumpPath, outDir, outdated.Summary.DumpIdentity, CancellationToken.None);
+            SetBusy(true, message);
+            var identity = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, precomputedIdentity, token);
+            var (saved, companions) = await ReadSavedAnalysisAsync(dumpPath, outDir, identity, token);
+            token.ThrowIfCancellationRequested();
+            if (_isClosed || !ReferenceEquals(_analysisCts, fallbackCts) || saved is null)
+            {
+                return;
+            }
+            _currentSummaryPath = saved.SummaryPath;
+            RenderSummary(saved.Summary, companions);
+            NavView.SelectedItem = NavTriage;
+            message += Environment.NewLine + (saved.NeedsReanalysis
+                ? T("Showing the earlier saved analysis instead; a new one may differ. Press Analyze on the dashboard to try again.",
+                    "대신 이전에 저장된 분석 결과를 보여 줍니다. 새로 분석하면 달라질 수 있습니다. 다시 시도하려면 대시보드에서 \"지금 분석\"을 누르세요.")
+                : T("Showing the saved analysis.", "저장된 분석 결과를 보여 줍니다."));
+
+            await RenderAdvancedArtifactsAsync(dumpPath, outDir, identity, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Keep whatever was already shown.
         }
         catch (Exception ex)
         {
-            // The window must not stay busy; what could be shown stays.
             Debug.WriteLine($"Showing the saved analysis failed: {ex.GetType().Name}: {ex.Message}");
         }
-        if (_isClosed || !ReferenceEquals(_analysisCts, analysisCts))
+        finally
         {
-            return;
+            if (ReferenceEquals(_analysisCts, fallbackCts))
+            {
+                _analysisCts = null;
+                if (!_isClosed)
+                {
+                    SetBusy(false, message);
+                }
+            }
         }
-        SetBusy(false, message + Environment.NewLine + T(
-            "Showing the earlier saved analysis instead; a new one may differ. Press Analyze on the dashboard to try again.",
-            "대신 이전에 저장된 분석 결과를 보여 줍니다. 새로 분석하면 달라질 수 있습니다. 다시 시도하려면 대시보드에서 \"지금 분석\"을 누르세요."));
-        NavView.SelectedItem = NavTriage;
     }
 
     private async Task AnalyzeAsync(bool preferExistingArtifacts, bool waitForSummaryAppearance = false)
     {
-        CancellationTokenSource? analysisCts = null;
-        SavedAnalysis? outdated = null;
+        if (_isClosed)
+        {
+            return;
+        }
+        var dumpPath = DumpPathBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(dumpPath))
+        {
+            StatusText.Text = T("Select a .dmp file first.", "먼저 .dmp 파일을 선택하세요.");
+            return;
+        }
+
+        dumpPath = Path.GetFullPath(dumpPath);
+        if (!File.Exists(dumpPath))
+        {
+            StatusText.Text = T("Dump file not found: ", "덤프 파일을 찾을 수 없습니다: ") + dumpPath;
+            return;
+        }
+
+        var options = _vm.BuildInvocationOptions(
+            dumpPath, OutputDirBox.Text.Trim(), _startupOptions.Language, false, _startupOptions);
+        var outDir = NativeAnalyzerBridge.ResolveOutputDirectory(dumpPath, options.OutDir);
+
+        // Take over from a running analysis before the first await, so a
+        // second click cannot interleave with this one and win with the
+        // older selection. Each invocation disposes its own CTS on exit
+        // so a still-unwinding predecessor never sees a disposed CTS.
+        var previousCts = _analysisCts;
+        using var analysisCts = new CancellationTokenSource();
+        _analysisCts = analysisCts;
+        var cancellationToken = analysisCts.Token;
+        bool IsCurrentAnalysis() => ReferenceEquals(_analysisCts, analysisCts);
+
+        DumpIdentityContract? precomputedIdentity = null;
+        string? failureMessage = null;
         try
         {
-            if (_isClosed)
-            {
-                return;
-            }
-            var dumpPath = DumpPathBox.Text.Trim();
-            if (string.IsNullOrWhiteSpace(dumpPath))
-            {
-                StatusText.Text = T("Select a .dmp file first.", "먼저 .dmp 파일을 선택하세요.");
-                return;
-            }
-
-            dumpPath = Path.GetFullPath(dumpPath);
-            if (!File.Exists(dumpPath))
-            {
-                StatusText.Text = T("Dump file not found: ", "덤프 파일을 찾을 수 없습니다: ") + dumpPath;
-                return;
-            }
-
-            // Take over from a running analysis before the first await, so a
-            // second click cannot interleave with this one and win with the
-            // older selection. Each invocation disposes its own CTS in finally
-            // so a still-unwinding predecessor never sees a disposed CTS.
-            _analysisCts?.Cancel();
-            analysisCts = new CancellationTokenSource();
-            _analysisCts = analysisCts;
-            var cancellationToken = analysisCts.Token;
-            bool IsCurrentAnalysis() => ReferenceEquals(_analysisCts, analysisCts);
-
-            await PromoteLearnedDumpLocationAsync(dumpPath);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (_isClosed || !IsCurrentAnalysis())
-            {
-                return;
-            }
-            // The recent-dump list refreshes in the background; the analysis
-            // does not depend on it.
-            _ = RefreshDiscoveredDumpsAsync();
-
-            var options = _vm.BuildInvocationOptions(
-                dumpPath, OutputDirBox.Text.Trim(), _startupOptions.Language, false, _startupOptions);
-            var outDir = NativeAnalyzerBridge.ResolveOutputDirectory(dumpPath, options.OutDir);
+            previousCts?.Cancel();
             var targetChanged =
                 !string.Equals(_vm.CurrentDumpPath, dumpPath, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(_vm.CurrentOutDir, outDir, StringComparison.OrdinalIgnoreCase);
-            DumpIdentityContract? precomputedIdentity =
+            precomputedIdentity =
                 !targetChanged && _vm.CurrentSummary?.DumpIdentity is { IsValid: true } existingIdentity
                     ? existingIdentity
                     : null;
@@ -260,20 +248,26 @@ public sealed partial class MainWindow
                 ClearRenderedSummary();
             }
 
+            await PromoteLearnedDumpLocationAsync(dumpPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_isClosed || !IsCurrentAnalysis())
+            {
+                return;
+            }
+            // The recent-dump list refreshes in the background; the analysis
+            // does not depend on it.
+            _ = RefreshDiscoveredDumpsAsync();
+
             if (preferExistingArtifacts)
             {
                 SetBusy(true, T(
                     "Checking for existing analysis artifacts...",
                     "기존 분석 결과를 확인 중입니다..."));
-                (var loaded, var checkedIdentity, outdated) =
-                    await TryLoadExistingAnalysisAsync(dumpPath, outDir, waitForSummaryAppearance, cancellationToken);
-                if (loaded)
+                precomputedIdentity = await DumpIdentityContract.ComputeAsync(dumpPath, cancellationToken);
+                if (await TryLoadExistingAnalysisAsync(
+                    dumpPath, outDir, precomputedIdentity, waitForSummaryAppearance, cancellationToken))
                 {
                     return;
-                }
-                if (checkedIdentity is { IsValid: true })
-                {
-                    precomputedIdentity = checkedIdentity;
                 }
             }
 
@@ -281,6 +275,7 @@ public sealed partial class MainWindow
             {
                 return;
             }
+            cancellationToken.ThrowIfCancellationRequested();
             SetBusy(true, T("Analyzing dump with native engine...", "네이티브 엔진으로 덤프를 분석 중입니다..."));
 
             var (exitCode, nativeErr) = await NativeAnalyzerBridge.RunAnalyzeAsync(options, cancellationToken);
@@ -291,19 +286,18 @@ public sealed partial class MainWindow
             }
             if (exitCode == NativeAnalyzerBridge.UserCanceledExitCode)
             {
-                await EndWithoutResultAsync(T("Analysis canceled.", "분석이 취소되었습니다."), outdated, analysisCts);
+                failureMessage = T("Analysis canceled.", "분석이 취소되었습니다.");
                 return;
             }
 
             if (exitCode != 0)
             {
                 var prefix = T("Analysis failed. Exit code: ", "분석 실패. 종료 코드: ");
-                var msg = prefix + exitCode;
+                failureMessage = prefix + exitCode;
                 if (!string.IsNullOrWhiteSpace(nativeErr))
                 {
-                    msg += "\n" + nativeErr;
+                    failureMessage += "\n" + nativeErr;
                 }
-                await EndWithoutResultAsync(msg, outdated, analysisCts);
                 return;
             }
 
@@ -316,6 +310,7 @@ public sealed partial class MainWindow
             {
                 return;
             }
+            precomputedIdentity = selectedIdentity;
             var identitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(outDir, selectedIdentity);
             var compatibilitySummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
             var postLoad = await Task.Run(() =>
@@ -342,25 +337,18 @@ public sealed partial class MainWindow
             }
             if (!postLoad.Exists || postLoad.Summary is null)
             {
-                await EndWithoutResultAsync(
-                    T("Analysis finished but summary file is missing: ", "분석은 끝났지만 요약 파일이 없습니다: ") + postLoad.SummaryPath,
-                    outdated,
-                    analysisCts);
+                failureMessage = T("Analysis finished but summary file is missing: ", "분석은 끝났지만 요약 파일이 없습니다: ") + postLoad.SummaryPath;
                 return;
             }
 
             var summary = postLoad.Summary;
             if (summary.DumpIdentity != selectedIdentity)
             {
-                await EndWithoutResultAsync(
-                    T(
-                        "Analysis output does not match the selected dump. Run analysis again.",
-                        "분석 결과가 선택한 덤프와 일치하지 않습니다. 다시 분석해 주세요."),
-                    outdated,
-                    analysisCts);
+                failureMessage = T(
+                    "Analysis output does not match the selected dump. Run analysis again.",
+                    "분석 결과가 선택한 덤프와 일치하지 않습니다. 다시 분석해 주세요.");
                 return;
             }
-            outdated = null;  // replaced from here on
             _currentSummaryPath = postLoad.SummaryPath;
             RenderSummary(summary, postLoad.Companions);
             await RenderAdvancedArtifactsAsync(
@@ -368,6 +356,7 @@ public sealed partial class MainWindow
                 outDir,
                 summary.DumpIdentity,
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (_isClosed || !IsCurrentAnalysis())
             {
                 return;
@@ -377,25 +366,22 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            if (!_isClosed && analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
-            {
-                await EndWithoutResultAsync(T("Analysis canceled.", "분석이 취소되었습니다."), outdated, analysisCts);
-            }
+            failureMessage = T("Analysis canceled.", "분석이 취소되었습니다.");
         }
         catch (Exception ex)
         {
-            if (!_isClosed && analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
-            {
-                await EndWithoutResultAsync(T("Analysis failed: ", "분석 실패: ") + ex.Message, outdated, analysisCts);
-            }
+            failureMessage = T("Analysis failed: ", "분석 실패: ") + ex.Message;
         }
         finally
         {
-            if (analysisCts is not null && ReferenceEquals(_analysisCts, analysisCts))
+            if (IsCurrentAnalysis())
             {
                 _analysisCts = null;
+                if (!_isClosed && failureMessage is not null)
+                {
+                    await EndWithoutResultAsync(failureMessage, dumpPath, outDir, precomputedIdentity);
+                }
             }
-            analysisCts?.Dispose();
         }
     }
 
@@ -667,7 +653,7 @@ public sealed partial class MainWindow
         catch (ObjectDisposedException)
         {
         }
-        var rawDataCts = new CancellationTokenSource();
+        var rawDataCts = CancellationTokenSource.CreateLinkedTokenSource(_analysisCts?.Token ?? CancellationToken.None);
         _rawDataCts = rawDataCts;
         var cancellationToken = rawDataCts.Token;
 
@@ -683,6 +669,7 @@ public sealed partial class MainWindow
                     missingWctText,
                     cancellationToken),
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (_isClosed || generation != _rawDataGeneration)
             {
                 return;
