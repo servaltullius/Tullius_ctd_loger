@@ -54,7 +54,54 @@ void TestBreakpointGetsItsOwnExplanation()
     Require(
       AnyRecommendationStartsWith(r, en ? L"[Basics]" : L"[기본]", en ? L"(breakpoint)" : L"(브레이크포인트)"),
       "a breakpoint crash must explain what a breakpoint exception means");
+    Require(
+      AnyRecommendationStartsWith(r, en ? L"[Basics]" : L"[기본]", L"assert"),
+      "with no known cause, a failed internal check is the usual reason");
   }
+}
+
+// Field case (v0.2.82-rc3, 2026-12-04 07:32): the report named the hook that
+// was run half-written, then said a mod had stopped itself on a failed assert.
+void TestBreakpointWithAKnownCauseIsNotCalledAnAssert()
+{
+  for (const auto lang : { i18n::Language::kKorean, i18n::Language::kEnglish }) {
+    const bool en = lang == i18n::Language::kEnglish;
+
+    AnalysisResult race{};
+    race.exc_code = 0x80000003u;
+    race.exc_addr = 0x7FF6B14F429Full;
+    race.hook_stub_race.detected = true;
+    race.hook_stub_race.target_module = L"PrismaUI.dll";
+
+    auto signature = MakeCrash(0x80000003u, L"SkyrimSE.exe");
+    signature.signature_match.emplace();
+    signature.signature_match->id = "HAVOK_SOLVER_BREAKPOINT_1_6_1170";
+    signature.signature_match->scope = "root_cause";
+    signature.signature_match->recommendations = { en ? L"[Known cause] Install the fix." : L"[알려진 원인] 수정 모드를 설치하세요." };
+
+    for (auto* r : { &race, &signature }) {
+      BuildEvidenceAndSummary(*r, lang);
+      Require(
+        AnyRecommendationStartsWith(*r, en ? L"[Known cause]" : L"[알려진 원인]", L""),
+        "the known cause is in the checklist");
+      Require(
+        AnyRecommendationStartsWith(*r, en ? L"[Basics]" : L"[기본]", en ? L"(breakpoint)" : L"(브레이크포인트)"),
+        "the exception code is still named");
+      Require(
+        !AnyRecommendationStartsWith(*r, L"[", L"assert"),
+        "a breakpoint with a known cause is not a mod's failed assert");
+    }
+  }
+
+  // A signature that only describes how it crashed explains nothing yet.
+  auto mechanism = MakeCrash(0x80000003u, L"DragonWar.dll");
+  mechanism.signature_match.emplace();
+  mechanism.signature_match->scope = "mechanism";
+  mechanism.signature_match->recommendations = { L"[Check] Look at the stack." };
+  BuildEvidenceAndSummary(mechanism, i18n::Language::kEnglish);
+  Require(
+    AnyRecommendationStartsWith(mechanism, L"[Basics]", L"assert"),
+    "a mechanism-only signature keeps the assert explanation");
 }
 
 void TestFaultInsideCrashLoggerIsExplainedAsSecondary()
@@ -129,6 +176,7 @@ int main()
 {
   try {
     TestBreakpointGetsItsOwnExplanation();
+    TestBreakpointWithAKnownCauseIsNotCalledAnAssert();
     TestFaultInsideCrashLoggerIsExplainedAsSecondary();
     TestLowConfidencePluginRuleDoesNotLeadTheChecklist();
     TestGameExeFaultDoesNotSingleOutVersionOrHooks();
