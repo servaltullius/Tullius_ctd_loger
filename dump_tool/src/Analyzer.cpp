@@ -944,12 +944,6 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   const bool hangLike = DetermineHangLike(nameHang, out);
   // ADR-0035: a freeze after the game's quit flag is its slow shutdown.
   internal::DetectSlowShutdown(hangLike, out);
-  // Kept out of the crash history and its statistics, as a clean exit is.
-  const bool keepOutOfHistory = internal::KeepsOutOfCrashHistory(out);
-  // A second fault dump is read against the history as a crash is, but is
-  // never added to it: its A is already there (ADR-0036).
-  const bool addToCrashHistory = !keepOutOfHistory && !out.is_second_fault_capture;
-
   // Crash Logger integration (best-effort)
   {
     const bool shouldSearchCrashLogger =
@@ -1014,6 +1008,10 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
         out.diagnostics.push_back(L"[Data] the dump's Address Library could not be read");
       }
     }
+  }
+
+  if (!out.is_second_fault_capture) {
+    RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
   }
 
   // Suspects (prefer callstack/stackwalk; fallback to stack scan)
@@ -1090,7 +1088,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   internal::ComputeCrashBucket(out);
 
   // Signature matching from external pattern DB.
-  if (!out.is_filtered_clean_exit && !opt.data_dir.empty()) {
+  if (!out.is_filtered_clean_exit && !out.process_exit.detected && !opt.data_dir.empty()) {
     const SignatureDatabase* sigDb = sharedSigDb.Get(opt.data_dir);
     if (!sigDb) {
       out.diagnostics.push_back(L"[Data] failed to load crash_signatures.json");
@@ -1167,7 +1165,6 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   }
 
   if (!out.is_second_fault_capture) {
-    RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
     if (out.incident_second_fault) {
       RunOptionalStep(L"second fault", out, [&] {
         auto& second = *out.incident_second_fault;
@@ -1205,6 +1202,10 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       });
     }
   }
+  // Exit errors belong outside the crash history and its statistics.
+  const bool keepOutOfHistory = internal::KeepsOutOfCrashHistory(out);
+  // A second fault dump can read the history, but A is already there (ADR-0036).
+  const bool addToCrashHistory = !keepOutOfHistory && !out.is_second_fault_capture;
   const auto analysisTimestamp = NowIso8601Utc();
   const auto historyPath = ResolveCrashHistoryPath(dumpPath, outDir, opt);
   if (!keepOutOfHistory) {
@@ -1293,7 +1294,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   // A known freeze is matched by its freeze state, which is known only now
   // (the summary below is rebuilt with it).
   if (!out.signature_match && out.freeze_analysis.has_analysis && !out.freeze_analysis.state_id.empty() &&
-      !out.is_filtered_clean_exit && !opt.data_dir.empty()) {
+      !out.is_filtered_clean_exit && !out.process_exit.detected && !opt.data_dir.empty()) {
     if (const SignatureDatabase* sigDb = sharedSigDb.Get(opt.data_dir)) {
       SignatureMatchInput input{};
       input.game_version = out.game_version;
@@ -1319,7 +1320,9 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   if (out.freeze_analysis.has_analysis) {
     BuildEvidenceAndSummary(out, opt.language);
   }
-  if (addToCrashHistory) {
+  if (out.process_exit.detected) {
+    RunOptionalStep(L"crash history update", out, [&] { RemoveProcessExitHistoryEntry(historyPath, out); });
+  } else if (addToCrashHistory) {
     RunOptionalStep(L"crash history update", out, [&] { AppendCrashHistoryEntry(historyPath, dumpPath, analysisTimestamp, out); });
   }
   if (err) err->clear();

@@ -171,6 +171,10 @@ void LoadCrashHistoryContext(
   const std::string& analysisTimestamp,
   AnalysisResult& out);
 
+void RemoveProcessExitHistoryEntry(
+  const std::filesystem::path& historyPath,
+  AnalysisResult& out);
+
 void AppendCrashHistoryEntry(
   const std::filesystem::path& historyPath,
   const std::wstring& dumpPath,

@@ -14,6 +14,57 @@
 
 namespace skydiag::dump_tool {
 
+internal::CaptureType internal::ClassifyCapture(const AnalysisResult& r)
+{
+  // Capture type (best-effort from filename / streams)
+  std::wstring lowerName = minidump::WideLower(std::filesystem::path(r.dump_path).filename().wstring());
+  const bool nameCrash = (lowerName.find(L"_crash_") != std::wstring::npos);
+  const bool nameHang = (lowerName.find(L"_hang_") != std::wstring::npos);
+  const bool nameManual = (lowerName.find(L"_manual_") != std::wstring::npos);
+
+  bool hasCrashEvent = false;
+  bool hasHangEvent = false;
+  for (const auto& ev : r.events) {
+    if (ev.type == static_cast<std::uint16_t>(skydiag::EventType::kCrash)) {
+      hasCrashEvent = true;
+    }
+    if (ev.type == static_cast<std::uint16_t>(skydiag::EventType::kHangMark)) {
+      hasHangEvent = true;
+    }
+  }
+
+  auto wct = (r.has_wct && !r.wct_json_utf8.empty()) ? internal::TrySummarizeWct(r.wct_json_utf8) : std::nullopt;
+  const auto hbAge = internal::InferHeartbeatAgeFromResultSec(r);
+  const bool heartbeatSuggestsNotHang = hbAge && (*hbAge < internal::kNotHangHeartbeatAgeSec);
+  const bool manualFromWct = wct && wct->has_capture && (wct->capture_kind == "manual");
+  const bool wctSuggestsHang = wct && ((wct->cycles > 0) || wct->suggestsHang);
+  const bool manualCaptureHint = nameManual || manualFromWct;
+
+  const bool hasException = (r.exc_code != 0u);
+  const bool handledCppException = (r.exc_code == 0xE06D7363u);
+  const bool likelyHandledExceptionFalsePositive =
+    handledCppException && !wctSuggestsHang && (manualCaptureHint || heartbeatSuggestsNotHang || nameCrash);
+  // A manual capture can include a "Crash" blackbox marker due to handled exceptions (or false triggers),
+  // but that does not necessarily mean the game actually CTD'd. Prefer exception stream presence for crash classification.
+  const bool isCrashLike = r.is_second_fault_capture ||
+    (!r.is_filtered_clean_exit &&
+     (nameCrash || (hasException && !likelyHandledExceptionFalsePositive) ||
+      (hasCrashEvent && !manualCaptureHint && !handledCppException)));
+  const bool nameHangEffective = nameHang && !manualFromWct && !heartbeatSuggestsNotHang;
+  // ADR-0035: a slow shutdown was judged a freeze by the analyzer
+  // (DetectSlowShutdown), so the result's flags say so too.
+  const bool isHangLike =
+    !r.is_second_fault_capture && !r.is_filtered_clean_exit &&
+    (nameHangEffective || hasHangEvent || wctSuggestsHang || r.quit_before_freeze.detected);
+  const bool isSnapshotLike = !isCrashLike && !isHangLike;
+  const bool isManualCapture =
+    !r.is_second_fault_capture && !r.is_filtered_clean_exit &&
+    (manualCaptureHint || (nameHang && isSnapshotLike));
+
+  return CaptureType{ nameHang, isCrashLike, isHangLike, isSnapshotLike, isManualCapture,
+                      wctSuggestsHang, std::move(wct) };
+}
+
 namespace {
 
 // Why the helper left no dump of a second fault (its record's "reason"), as a
@@ -211,50 +262,15 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
     }
   }
 
-  // Capture type (best-effort from filename / streams)
-  std::wstring lowerName = minidump::WideLower(std::filesystem::path(r.dump_path).filename().wstring());
-  const bool nameCrash = (lowerName.find(L"_crash_") != std::wstring::npos);
-  const bool nameHang = (lowerName.find(L"_hang_") != std::wstring::npos);
-  const bool nameManual = (lowerName.find(L"_manual_") != std::wstring::npos);
-
-  bool hasCrashEvent = false;
-  bool hasHangEvent = false;
-  for (const auto& ev : r.events) {
-    if (ev.type == static_cast<std::uint16_t>(skydiag::EventType::kCrash)) {
-      hasCrashEvent = true;
-    }
-    if (ev.type == static_cast<std::uint16_t>(skydiag::EventType::kHangMark)) {
-      hasHangEvent = true;
-    }
-  }
-
-  const auto wct = (r.has_wct && !r.wct_json_utf8.empty()) ? internal::TrySummarizeWct(r.wct_json_utf8) : std::nullopt;
-  const auto hbAge = internal::InferHeartbeatAgeFromResultSec(r);
-  const bool heartbeatSuggestsNotHang = hbAge && (*hbAge < internal::kNotHangHeartbeatAgeSec);
-  const bool manualFromWct = wct && wct->has_capture && (wct->capture_kind == "manual");
-  const bool wctSuggestsHang = wct && ((wct->cycles > 0) || wct->suggestsHang);
-  const bool manualCaptureHint = nameManual || manualFromWct;
-
-  const bool hasException = (r.exc_code != 0u);
-  const bool handledCppException = (r.exc_code == 0xE06D7363u);
-  const bool likelyHandledExceptionFalsePositive =
-    handledCppException && !wctSuggestsHang && (manualCaptureHint || heartbeatSuggestsNotHang || nameCrash);
-  // A manual capture can include a "Crash" blackbox marker due to handled exceptions (or false triggers),
-  // but that does not necessarily mean the game actually CTD'd. Prefer exception stream presence for crash classification.
-  const bool isCrashLike = r.is_second_fault_capture ||
-    (!r.is_filtered_clean_exit &&
-     (nameCrash || (hasException && !likelyHandledExceptionFalsePositive) ||
-      (hasCrashEvent && !manualCaptureHint && !handledCppException)));
-  const bool nameHangEffective = nameHang && !manualFromWct && !heartbeatSuggestsNotHang;
-  // ADR-0035: a slow shutdown was judged a freeze by the analyzer
-  // (DetectSlowShutdown), so the result's flags say so too.
-  const bool isHangLike =
-    !r.is_second_fault_capture && !r.is_filtered_clean_exit &&
-    (nameHangEffective || hasHangEvent || wctSuggestsHang || r.quit_before_freeze.detected);
-  const bool isSnapshotLike = !isCrashLike && !isHangLike;
-  const bool isManualCapture =
-    !r.is_second_fault_capture && !r.is_filtered_clean_exit &&
-    (manualCaptureHint || (nameHang && isSnapshotLike));
+  const auto capture = internal::ClassifyCapture(r);
+  const auto& wct = capture.wct;
+  const bool hasException = r.exc_code != 0u;
+  const bool isCrashLike = capture.crash_like;
+  const bool isHangLike = capture.hang_like;
+  const bool isSnapshotLike = capture.snapshot_like;
+  const bool isManualCapture = capture.manual_capture;
+  const bool wctSuggestsHang = capture.wct_suggests_hang;
+  const bool nameHang = capture.name_hang;
 
   r.is_crash_like = isCrashLike;
   r.is_hang_like = isHangLike;
@@ -312,6 +328,20 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   ctx.hitch = hitch;
   ctx.wct = wct;
   ctx.suspectBasis = suspectBasis;
+
+  if (r.process_exit.detected) {
+    // Shutdown frames explain when the error happened. The fault location
+    // and the stack stay available as technical evidence.
+    r.suspects.clear();
+    r.actionable_candidates.clear();
+    r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
+    r.summary_sentence = r.quick_answer.headline;
+    r.recommendations = {
+      (en ? L"[Process exit] " : L"[프로세스 종료] ") + r.quick_answer.action,
+    };
+    internal::BuildEvidenceItems(r, lang, ctx);
+    return;
+  }
 
   internal::BuildActionableCandidates(r, lang, ctx);
   ApplyEarlierExceptionToCandidates(r, lang);

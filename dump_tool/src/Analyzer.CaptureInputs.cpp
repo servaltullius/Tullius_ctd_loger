@@ -183,6 +183,9 @@ void ParseBlackboxStream(
       out.second_fault_qpc != 0u && out.second_fault_qpc >= start) {
     out.second_fault_time_ms = 1000.0 * (static_cast<double>(out.second_fault_qpc - start) / static_cast<double>(freq));
   }
+  // The counters start equal. The heartbeat task updates the latter when it first runs.
+  out.blackbox_heartbeat_not_started =
+    start != 0u && snap->header.qpc_freq != 0u && snap->header.last_heartbeat_qpc == start;
   out.blackbox_last_heartbeat_ms = (snap->header.last_heartbeat_qpc > start)
     ? (1000.0 * (static_cast<double>(snap->header.last_heartbeat_qpc - start) / static_cast<double>(freq)))
     : -1.0;

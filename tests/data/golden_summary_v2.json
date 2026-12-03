@@ -13,6 +13,7 @@
     "is_crash_like": true,
     "is_hang_like": false,
     "is_snapshot_like": false,
+    "is_process_exit_crash": false,
     "is_manual_capture": false
   },
   "privacy": {

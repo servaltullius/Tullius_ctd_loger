@@ -43,3 +43,4 @@ ADR index:
 - `0038-wer-event-line-for-unrecorded-exits.md`
 - `0039-crash-while-handling-an-earlier-exception.md`
 - `0040-deep-frames-and-weak-stack-clues.md`
+- `0041-crash-while-the-process-exits.md`

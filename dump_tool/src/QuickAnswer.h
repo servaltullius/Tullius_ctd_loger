@@ -11,14 +11,15 @@ namespace skydiag::dump_tool {
 // words, and why it is not certain.
 struct QuickAnswer
 {
-  // crash / freeze / loading / snapshot / clean_exit / unknown; empty: not built.
+  // crash / freeze / loading / snapshot / clean_exit / forced_close /
+  // process_exit_crash / slow_shutdown / unknown. Empty when not built.
   std::string kind;
   // Which part of the analysis the answer comes from, for tests and tools:
   // candidate / suspect / fault_module / object_ref / hook_stub_race /
   // hook_framework / external_software / known_issue / modal_dialog /
   // crash_logger_thread_dump / gpu_driver / lock_owner / blocked_thread /
   // thread_group / engine_lock_deadlock / engine_spin_nan / damaged_save / snapshot / manual_snapshot /
-  // clean_exit / earlier_exception (ADR-0039: the mod where the exception being handled happened) / none.
+  // clean_exit / process_exit_crash / earlier_exception (ADR-0039) / none.
   std::string case_id;
   // high / medium / low; "none" when nothing is named.
   std::string likelihood = "none";

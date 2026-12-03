@@ -17,6 +17,7 @@ struct TagRule
 // its data files write is either listed here or known to stay in verify.
 constexpr TagRule kTagRules[] = {
   { "forced_close", kRecommendationGroupImmediate, L"[Forced close]", L"[강제 종료]" },
+  { "process_exit_crash", kRecommendationGroupImmediate, L"[Process exit]", L"[프로세스 종료]" },
   { "slow_shutdown", kRecommendationGroupImmediate, L"[Slow shutdown]", L"[느린 종료]" },
   { "crash_logger_later_crash", kRecommendationGroupImmediate, L"[Different crash from dump]", L"[덤프와 다른 크래시]" },
   { "known_cause", kRecommendationGroupImmediate, L"[Known cause]", L"[알려진 원인]" },

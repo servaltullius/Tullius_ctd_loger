@@ -56,6 +56,21 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     r.evidence.push_back(std::move(e));
   }
 
+  if (r.process_exit.detected) {
+    EvidenceItem item{};
+    item.confidence_level = i18n::ConfidenceLevel::kHigh;
+    item.confidence = ConfidenceText(lang, item.confidence_level);
+    item.title = en ? L"Error while the game was closing" : L"게임 종료 중 오류";
+    item.details = en ? L"The crashing thread's call stack contains a Windows process shutdown function."
+                      : L"오류가 난 스레드의 콜스택에 Windows 프로세스 종료 함수가 있습니다.";
+    if (!r.fault_module_filename.empty()) {
+      item.details += (en ? L" Error during cleanup in " : L" 종료 정리 중 오류가 난 곳은 ") +
+        r.fault_module_filename + (en ? L"." : L"입니다.");
+    }
+    r.evidence.push_back(std::move(item));
+    return;
+  }
+
   if (ctx.isSlowShutdown) {
     // Which quit it was is in the summary sentence's lead (SlowShutdownLead).
     const std::wstring kind = ToWideAscii(r.quit_before_freeze.kind);

@@ -66,6 +66,7 @@ internal sealed class AnalysisSummary
     // ADR-0035: a freeze after the game's quit flag: its shutdown took long,
     // not a freeze in play. The analysis is still shown.
     public bool IsSlowShutdown { get; init; }
+    public bool IsProcessExitCrash { get; init; }
     public required IReadOnlyList<SuspectItem> Suspects { get; init; }
     public required IReadOnlyList<string> Recommendations { get; init; }
     // The analyzer's group and tag id for each entry of Recommendations (same
@@ -257,6 +258,7 @@ internal sealed class AnalysisSummary
             CleanExitDumpState = ReadString(cleanExitEvidence, "dump_state"),
             CleanExitEvidenceFilename = ReadString(cleanExitEvidence, "sidecar_filename"),
             IsForcedClose = ReadBool(analysis, "is_forced_close"),
+            IsProcessExitCrash = ReadBool(analysis, "is_process_exit_crash"),
             ForcedCloseKind = root.TryGetProperty("forced_close", out var forcedCloseNode) &&
                               forcedCloseNode.ValueKind == JsonValueKind.Object
                 ? ReadString(forcedCloseNode, "kind")

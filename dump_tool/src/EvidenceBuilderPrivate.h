@@ -27,6 +27,19 @@ struct WctInfo
   bool suggestsHang = false;
 };
 
+struct CaptureType
+{
+  bool name_hang = false;
+  bool crash_like = false;
+  bool hang_like = false;
+  bool snapshot_like = false;
+  bool manual_capture = false;
+  bool wct_suggests_hang = false;
+  std::optional<WctInfo> wct;
+};
+
+CaptureType ClassifyCapture(const AnalysisResult& r);
+
 struct HitchSummary
 {
   std::uint32_t count = 0;

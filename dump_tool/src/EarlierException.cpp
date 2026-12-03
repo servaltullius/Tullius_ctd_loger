@@ -43,11 +43,10 @@ bool SameFileName(std::wstring_view a, std::wstring_view b)
   return true;
 }
 
-// The record of an error exception at rip, read from the window after the
-// CONTEXT at contextAddress; nullopt when the window holds none. The first
-// record at rip is the one dispatched: when it is no error (a breakpoint, a
-// guard page), what follows it is not looked at.
-std::optional<Record> FindRecordAfter(std::uint64_t contextAddress, std::uint64_t rip, const ReadMemory& read)
+// The first record at Rip in the window after the CONTEXT is the one
+// dispatched. If its severity is excluded, later records cannot replace it.
+std::optional<Record> FindRecordAfter(std::uint64_t contextAddress, std::uint64_t rip, const ReadMemory& read,
+                                      Severity severity)
 {
   // A corrupt dump's stack pointer near the top of the address space must
   // not wrap the window around (the caller checks contextAddress).
@@ -63,7 +62,7 @@ std::optional<Record> FindRecordAfter(std::uint64_t contextAddress, std::uint64_
     if (Load64(head + kRecordAddressOffset) != rip || count > kMaxParameters) {
       continue;
     }
-    if (!IsErrorCode(code)) {
+    if (severity == Severity::kErrorsOnly && !IsErrorCode(code)) {
       return std::nullopt;
     }
     Record record{};
@@ -134,7 +133,7 @@ bool IsErrorCode(std::uint32_t code)
   return (code & 0xC0000000u) == 0xC0000000u;
 }
 
-std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadMemory& read)
+std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadMemory& read, Severity severity)
 {
   if (!read || frames.size() < 2u) {
     return std::nullopt;
@@ -162,7 +161,7 @@ std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadM
         (hasNext && rip != frames[i + 1u].pc)) {
       continue;
     }
-    if (auto record = FindRecordAfter(frame.sp, rip, read)) {
+    if (auto record = FindRecordAfter(frame.sp, rip, read, severity)) {
       record->dispatcher_index = i;
       record->context_address = frame.sp;
       return record;
