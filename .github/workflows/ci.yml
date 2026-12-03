@@ -112,6 +112,45 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
+      - name: Fingerprint CommonLibSSE
+        id: commonlib
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $key = python .github/actions/windows-setup/commonlib_cache_key.py build-win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "key=$key" >> $env:GITHUB_OUTPUT
+
+      - name: Cache CommonLibSSE archive
+        id: commonlib_cache
+        if: steps.commonlib.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build-commonlib-cache
+          key: commonlibsse-v1-${{ steps.commonlib.outputs.key }}
+
+      - name: Use verified CommonLibSSE archive
+        if: steps.commonlib_cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        env:
+          CACHE_KEY: ${{ steps.commonlib.outputs.key }}
+        run: |
+          $archive = "build-commonlib-cache/CommonLibSSE.lib"
+          $stamp = "build-commonlib-cache/$env:CACHE_KEY.sha256"
+          try {
+            $expected = [IO.File]::ReadAllText((Resolve-Path $stamp -ErrorAction Stop).Path).Trim()
+            $valid = $expected -match '^[0-9a-f]{64}$' -and (Get-FileHash $archive -ErrorAction Stop).Hash -eq $expected
+          } catch {
+            $valid = $false
+          }
+          if ($valid) {
+            cmake -S . -B build-win "-DSKYDIAG_COMMONLIB_ARCHIVE=$((Resolve-Path $archive).Path)"
+            if ($LASTEXITCODE -ne 0) { cmake -S . -B build-win -DSKYDIAG_COMMONLIB_ARCHIVE= }
+          } else {
+            Write-Warning "Invalid CommonLibSSE cache entry. Building from source."
+          }
+
       # Linking a freshly built test has failed on the runner with "Access is
       # denied" or "used by another process"; a second pass only relinks what
       # is missing.
@@ -121,11 +160,27 @@ jobs:
           cmake --build build-win
           if ($LASTEXITCODE -ne 0) {
             Write-Host "Build failed once; retrying the remaining steps."
+            if ("${{ steps.commonlib_cache.outputs.cache-hit }}" -eq "true") {
+              cmake -S . -B build-win -DSKYDIAG_COMMONLIB_ARCHIVE=
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
             cmake --build build-win
           }
           $buildExit = $LASTEXITCODE
           sccache --show-stats
           exit $buildExit
+
+      - name: Stage built CommonLibSSE archive for cache save
+        if: steps.commonlib.outputs.key != '' && steps.commonlib_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CACHE_KEY: ${{ steps.commonlib.outputs.key }}
+        run: |
+          New-Item -Force -ItemType Directory build-commonlib-cache | Out-Null
+          Copy-Item build-win/lib/CommonLibSSE.lib build-commonlib-cache/
+          (Get-FileHash build-commonlib-cache/CommonLibSSE.lib).Hash |
+            Set-Content "build-commonlib-cache/$env:CACHE_KEY.sha256"
 
       # Pull requests lint only the production sources they change (all of them
       # when a header or build setting changes); pushes to main and the release
@@ -165,7 +220,7 @@ jobs:
       # step those tests never ran anywhere.
       - name: Run tests (Windows)
         shell: pwsh
-        run: ctest --test-dir build-win -C RelWithDebInfo --output-on-failure --timeout 600
+        run: ctest --test-dir build-win -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600
 
       - name: Resolve release zip path
         id: release_zip

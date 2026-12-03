@@ -422,8 +422,10 @@ def check_windows_tests_are_wired(failures: list[str]) -> None:
     # workflows skip ctest the targets never execute anywhere.
     for name in ("ci.yml", "release.yml"):
         text = _read(WORKFLOWS / name)
-        if "ctest --test-dir build-win" not in text:
-            failures.append(f"{name} builds Windows targets but never runs ctest on them")
+        ctest = re.search(r"ctest --test-dir build-win[^\n]+", text)
+        required = (r"--parallel\s+3\b", r"--timeout\s+600\b", r"--output-on-failure\b")
+        if not ctest or not all(re.search(flag, ctest[0]) for flag in required):
+            failures.append(f"{name} must run Windows ctest three at a time with failure output and a 600s timeout")
 
 
 def check_test_runs_are_bounded(failures: list[str]) -> None:
@@ -504,8 +506,13 @@ def check_compiler_cache_is_ci_only(failures: list[str]) -> None:
     ):
         if needed not in ci:
             failures.append(f"ci.yml compiler cache is missing {needed}")
-    if "sccache" in _read(WORKFLOWS / "release.yml"):
-        failures.append("release.yml must not use the compiler cache")
+    release = _read(WORKFLOWS / "release.yml").lower()
+    for marker in ("sccache", "commonlib_cache", "skydiag_commonlib_archive"):
+        if marker in release:
+            failures.append(f"release.yml must build production libraries from source (found {marker})")
+    for step in re.split(r"^      - ", release, flags=re.M):
+        if "uses: actions/cache@" in step and "commonlib" in step:
+            failures.append("release.yml must not restore a CommonLibSSE archive")
 
 
 def _job_blocks(text: str) -> dict[str, str]:
@@ -584,7 +591,7 @@ def check_windows_setup_action(failures: list[str]) -> None:
     ):
         if needed not in text:
             failures.append(f"windows-setup/action.yml must contain {needed!r}")
-    # dump-stress builds no viewer; every other job packages it.
+    # Native-only jobs can skip the .NET SDK.
     if not re.search(r"Setup \.NET SDK\n\s+if: \$\{\{ inputs\.dotnet == 'true' \}\}", text):
         failures.append("windows-setup/action.yml must install .NET only when inputs.dotnet is 'true'")
     for path in sorted(WORKFLOWS.glob("*.yml")):
@@ -602,10 +609,40 @@ def check_release_job_hardening(failures: list[str]) -> None:
         failures.append("release.yml must default the token to contents: read")
     for name, body in jobs.items():
         writes = re.search(r"^\s+contents:\s*write\b", body, re.M) is not None
-        if writes != (name == "release"):
-            failures.append(f"release.yml: only the release job may have contents: write (job {name})")
+        if writes != (name in {"release", "publish"}):
+            failures.append(f"release.yml: contents: write is required only for release and publish (job {name})")
 
     release = jobs.get("release", "")
+    publish = jobs.get("publish", "")
+    if set(jobs) != {"linux", "tidy", "release", "publish"}:
+        failures.append("release.yml must define linux, tidy, release and publish")
+    for name in ("linux", "tidy", "release"):
+        if re.search(r"^    (needs|if):", jobs.get(name, ""), re.M):
+            failures.append(f"release.yml: {name} must run independently for both push and dispatch")
+    needs = re.search(r"^    needs: \[([^\]]+)\]$", publish, re.M)
+    if needs is None or {job.strip() for job in needs[1].split(",")} != {"linux", "tidy", "release"}:
+        failures.append("release.yml: publish must wait for linux, tidy and release")
+    if "skydiag_analyzer_build" not in jobs.get("tidy", "") or not re.search(
+        r"scripts/run_clang_tidy\.py[^\n]+--expect-major 20\b", jobs.get("tidy", "")
+    ) or "scripts/run_clang_tidy.py" in release:
+        failures.append("release.yml: the independent tidy job must generate the analyzer header and lint with LLVM 20")
+
+    tag_push = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+    if not re.search(r"^  workflow_dispatch:\n    inputs:\n      tag:", header, re.M):
+        failures.append("release.yml must accept a tag for a manual validation run")
+    if f"    if: {tag_push}" not in publish.splitlines():
+        failures.append("release.yml: only a successful tag push may publish")
+    draft_steps = {"Create GitHub Release (draft)", "Verify public release readback"}
+    guarded = set()
+    for step in re.split(r"^      - name: ", release, flags=re.M)[1:]:
+        name, _, body = step.partition("\n")
+        conditions = re.findall(r"^        if: (.+)$", body, re.M)
+        if conditions:
+            guarded.add(name)
+            if conditions != [tag_push]:
+                failures.append(f"release.yml: {name} must be gated on tag push")
+    if guarded != draft_steps:
+        failures.append("release.yml: dispatch must run every release step except draft creation and readback")
     # pwsh only fails a step on its last command's exit code.
     if re.search(
         r"python scripts/verify_release_zip\.py[^\n]*(?:\n[^\n]*`[ \t]*)*\n[^\n]*\n[ \t]*if \(\$LASTEXITCODE -ne 0\) \{ throw",

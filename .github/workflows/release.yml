@@ -5,7 +5,16 @@ on:
     tags:
       - "v*"
 
-# Read-only by default; only the job that creates the GitHub Release can write.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to validate (for example v0.2.82-rc3)
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 permissions:
   contents: read
 
@@ -20,13 +29,62 @@ jobs:
       run_fuzz: true
       run_clang_tidy: true
 
+  tidy:
+    name: Windows clang-tidy
+    runs-on: windows-2022
+    timeout-minutes: 40
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: true  # extern/CommonLibSSE-NG (VR is off, so not recursive)
+
+      - name: Windows build setup
+        uses: ./.github/actions/windows-setup
+        with:
+          dotnet: "false"
+
+      - name: Configure (Ninja + vcpkg)
+        shell: pwsh
+        run: >
+          cmake -S . -B build-win
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP\vcpkg\scripts\buildsystems\vcpkg.cmake"
+
+      - name: Generate analyzer build header
+        run: cmake --build build-win --target skydiag_analyzer_build
+
+      - name: Run clang-tidy over complete Windows production sources
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "$env:ProgramFiles\LLVM\bin\clang-tidy.exe",
+            "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang-tidy.exe"
+          )
+          $tidy = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $tidy) {
+            $tidy = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022" -Recurse -Filter clang-tidy.exe |
+              Where-Object { $_.FullName -match '\\x64\\bin\\clang-tidy\.exe$' } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $tidy) { throw "clang-tidy.exe not found" }
+          python scripts/run_clang_tidy.py --build-dir build-win --clang-tidy "$tidy" --jobs 4 --expect-major 20
+
   release:
     name: Build + Release
-    needs: linux
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
       contents: write  # gh release create / upload
+    outputs:
+      is_prerelease: ${{ steps.release_zip.outputs.is_prerelease }}
 
     steps:
       - name: Checkout
@@ -60,23 +118,6 @@ jobs:
           }
           exit $LASTEXITCODE
 
-      - name: Run clang-tidy over complete Windows production sources
-        timeout-minutes: 20
-        shell: pwsh
-        run: |
-          $candidates = @(
-            "$env:ProgramFiles\LLVM\bin\clang-tidy.exe",
-            "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang-tidy.exe"
-          )
-          $tidy = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $tidy) {
-            $tidy = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022" -Recurse -Filter clang-tidy.exe |
-              Where-Object { $_.FullName -match '\\x64\\bin\\clang-tidy\.exe$' } |
-              Select-Object -First 1 -ExpandProperty FullName
-          }
-          if (-not $tidy) { throw "clang-tidy.exe not found" }
-          python scripts/run_clang_tidy.py --build-dir build-win --clang-tidy "$tidy" --jobs 4 --expect-major 20
-
       - name: Build WinUI shell
         shell: cmd
         run: scripts\build-winui.cmd
@@ -90,24 +131,28 @@ jobs:
       # must not be cut without running them.
       - name: Run tests (Windows)
         shell: pwsh
-        run: ctest --test-dir build-win -C RelWithDebInfo --output-on-failure --timeout 600
+        run: ctest --test-dir build-win -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600
 
       - name: Resolve release zip path
         id: release_zip
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          $zipName = (python -c "import sys; sys.path.insert(0, 'scripts'); from release_contract import release_zip_name; print(release_zip_name(sys.argv[1]))" $tag).Trim()
-          $isPrerelease = (python -c "import sys; sys.path.insert(0, 'scripts'); from release_contract import release_tag_is_prerelease; print(str(release_tag_is_prerelease(sys.argv[1])).lower())" $tag).Trim()
+          $tag = $env:RELEASE_TAG
+          $isPrerelease = python -c "import sys; sys.path.insert(0, 'scripts'); from release_contract import release_tag_is_prerelease; print(str(release_tag_is_prerelease(sys.argv[1])).lower())" $tag
+          if ($LASTEXITCODE -ne 0 -or $tag -cne $tag.Trim()) { throw "Invalid release tag" }
+          $zipName = python -c "import sys; sys.path.insert(0, 'scripts'); from release_contract import release_zip_name; print(release_zip_name(sys.argv[1]))" $tag
+          if ($LASTEXITCODE -ne 0) { throw "Could not resolve release ZIP name" }
           $zipPath = "dist/$zipName"
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Package zip
+        env:
+          ZIP_PATH: ${{ steps.release_zip.outputs.zip_path }}
         shell: pwsh
         run: |
-          python scripts/package.py --build-dir build-win --config RelWithDebInfo --out "${{ steps.release_zip.outputs.zip_path }}" --no-pdb
+          python scripts/package.py --build-dir build-win --config RelWithDebInfo --out "$env:ZIP_PATH" --no-pdb
 
       # The zip ships without PDBs; keep the ones matching the released
       # binaries so a SkyrimDiag.dll+0x... crash in a user's report can be
@@ -116,7 +161,7 @@ jobs:
       - name: Upload release symbols
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Tullius_ctd_loger_${{ github.ref_name }}_symbols
+          name: Tullius_ctd_loger_${{ env.RELEASE_TAG }}_symbols
           path: |
             build-win/bin/SkyrimDiag.pdb
             build-win/bin/SkyrimDiagHelper.pdb
@@ -128,16 +173,17 @@ jobs:
 
       - name: Run release hard gate
         env:
+          ZIP_PATH: ${{ steps.release_zip.outputs.zip_path }}
           SKYDIAG_REQUIRE_CLEAN_PROVENANCE: "1"
           SKYDIAG_RELEASE_CONFIG: "RelWithDebInfo"
         shell: bash
-        run: bash scripts/verify_release_gate.sh "$PWD" "$PWD" "$PWD/${{ steps.release_zip.outputs.zip_path }}"
+        run: bash scripts/verify_release_gate.sh "$PWD" "$PWD" "$PWD/$ZIP_PATH"
 
       - name: Resolve release notes
         id: release_notes
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $notesPath = Join-Path $env:RUNNER_TEMP "skydiag-release-notes.md"
           "notes_path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           python scripts/resolve_release_notes.py `
@@ -151,7 +197,7 @@ jobs:
         id: release_symbols
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $symbolsPath = "dist/Tullius_ctd_loger_${tag}_symbols.zip"
           Compress-Archive -Force -DestinationPath $symbolsPath -Path @(
             "build-win/bin/SkyrimDiag.pdb",
@@ -166,11 +212,14 @@ jobs:
       # this tag is replaced, so the job can be re-run; a published release
       # is never touched.
       - name: Create GitHub Release (draft)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZIP_PATH: ${{ steps.release_zip.outputs.zip_path }}
+          SYMBOLS_PATH: ${{ steps.release_symbols.outputs.symbols_path }}
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $expectedPrerelease = "${{ steps.release_zip.outputs.is_prerelease }}" -eq "true"
           $existing = gh release view $tag --json isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
@@ -184,24 +233,28 @@ jobs:
           if ($expectedPrerelease) {
             $args += "--prerelease"
           }
-          $args += "${{ steps.release_zip.outputs.zip_path }}"
-          $args += "${{ steps.release_symbols.outputs.symbols_path }}"
+          $args += $env:ZIP_PATH
+          $args += $env:SYMBOLS_PATH
           gh @args
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
 
       - name: Verify public release readback
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZIP_NAME: ${{ steps.release_zip.outputs.zip_name }}
+          ZIP_PATH: ${{ steps.release_zip.outputs.zip_path }}
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $expectedPrerelease = "${{ steps.release_zip.outputs.is_prerelease }}" -eq "true"
-          $zipName = "${{ steps.release_zip.outputs.zip_name }}"
+          $zipName = $env:ZIP_NAME
           $downloadDir = Join-Path $env:RUNNER_TEMP "skydiag-public-release"
           New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
           gh release download $tag --pattern $zipName --dir $downloadDir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the draft ZIP" }
 
-          $localZip = Resolve-Path "${{ steps.release_zip.outputs.zip_path }}"
+          $localZip = Resolve-Path $env:ZIP_PATH
           $publicZip = Join-Path $downloadDir $zipName
           if (-not (Test-Path $publicZip)) {
             throw "Public release asset was not readable after upload: $publicZip"
@@ -222,19 +275,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify_release_zip.py rejected the public release asset (exit $LASTEXITCODE)" }
 
           $release = gh release view $tag --json isPrerelease | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the draft release state" }
           $actualPrerelease = [bool]$release.isPrerelease
           if ($actualPrerelease -ne $expectedPrerelease) {
             throw "GitHub prerelease state mismatch: tag=$tag expected=$expectedPrerelease actual=$actualPrerelease"
           }
           Write-Host "Public release readback SHA256=$publicHash"
 
+  publish:
+    name: Publish release
+    needs: [linux, tidy, release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
       - name: Publish GitHub Release
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          $expectedPrerelease = "${{ steps.release_zip.outputs.is_prerelease }}" -eq "true"
+          $tag = $env:RELEASE_TAG
+          $expectedPrerelease = "${{ needs.release.outputs.is_prerelease }}" -eq "true"
           if ($expectedPrerelease) {
             gh release edit $tag --draft=false
           } else {
@@ -242,6 +307,7 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release edit failed (exit $LASTEXITCODE)" }
           $published = gh release view $tag --json isDraft,isPrerelease | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the published release state" }
           if ([bool]$published.isDraft -or ([bool]$published.isPrerelease -ne $expectedPrerelease)) {
             throw "Release $tag was not published as expected: isDraft=$($published.isDraft) isPrerelease=$($published.isPrerelease)"
           }
