@@ -10,9 +10,11 @@ internal sealed class AnalysisSummary
     // with no analyzer_version (v0.2.70-rc1 and earlier), lack fields added
     // since, such as the quick answer or how it crashed: analyze them again.
     // A newer summary (opened by an older viewer) is shown as it is. RCs of
-    // one version share it, so an RC does not re-analyze another RC's
-    // summaries. Without a viewer version only the quick answer decides.
-    public bool NeedsReanalysisFor(System.Version? viewerVersion)
+    // one version share the number, so analyzer_build tells their summaries
+    // apart: another build's, or one without it, is analyzed again. Without
+    // a viewer version only the quick answer decides; without the build of
+    // the viewer's own analyzer (empty) only the version does.
+    public bool NeedsReanalysisFor(System.Version? viewerVersion, string analyzerBuild)
     {
         if (QuickAnswer is null)
         {
@@ -28,13 +30,18 @@ internal sealed class AnalysisSummary
         }
         static System.Version Release(System.Version v) =>
             new(v.Major, v.Minor, System.Math.Max(v.Build, 0));
-        return Release(written) < Release(viewerVersion);
+        var order = Release(written).CompareTo(Release(viewerVersion));
+        return order < 0 ||
+            (order == 0 && analyzerBuild.Length != 0 &&
+                !string.Equals(AnalyzerBuild, analyzerBuild, StringComparison.Ordinal));
     }
 
     public required string SummarySentence { get; init; }
     // The product version of the analyzer that wrote the summary ("0.2.70");
     // empty in summaries written by v0.2.70-rc1 and earlier.
     public string AnalyzerVersion { get; init; } = string.Empty;
+    // Which build of that version wrote it; empty before v0.2.82-rc3.
+    public string AnalyzerBuild { get; init; } = string.Empty;
     // ADR-0025: the save-load history the damaged-save judgement read
     // (SaveLoadHistoryFingerprint); empty when the dump was not loading a save
     // or the summary predates it.
@@ -229,6 +236,7 @@ internal sealed class AnalysisSummary
         {
             SummarySentence = ReadString(root, "summary_sentence"),
             AnalyzerVersion = ReadString(root, "analyzer_version"),
+            AnalyzerBuild = ReadString(root, "analyzer_build"),
             QuickAnswer = quickAnswer,
             CrashBucketKey = ReadString(root, "crash_bucket_key"),
             ModulePlusOffset = ReadString(exception, "module_plus_offset"),

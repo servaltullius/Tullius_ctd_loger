@@ -604,8 +604,11 @@ static void TestWinUiShowsQuickAnswerFirst()
   const auto cs = ReadMainWindowCodeBehindText(repoRoot);
   RequireContains(cs, "QuickAnswerCard.Visibility = _vm.HasQuickAnswer", "Rendering must show the card only with a quick answer.");
   RequireContains(cs, "T(\"Quick answer\", \"빠른 답\")", "The card label must be localized.");
-  RequireContains(cs, "if (summary.NeedsReanalysisFor(typeof(MainWindow).Assembly.GetName().Version))",
-    "A saved summary from an older analyzer must be analyzed again, not reused.");
+  RequireContains(cs,
+    "if (summary.NeedsReanalysisFor(\n"
+    "                        typeof(MainWindow).Assembly.GetName().Version,\n"
+    "                        NativeAnalyzerBridge.AnalyzerBuild))",
+    "A saved summary from an older analyzer or another build must be analyzed again, not reused.");
   RequireContains(cs, "Path.Combine(outDir, \"crash_history.json\"),",
     "The viewer reads the save-load history next to the summary (ADR-0025).");
   RequireContains(cs, "summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint)",
