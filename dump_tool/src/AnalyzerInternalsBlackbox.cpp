@@ -168,7 +168,8 @@ void DetectSlowShutdown(bool hangLike, AnalysisResult& out)
 
 bool KeepsOutOfCrashHistory(const AnalysisResult& out)
 {
-  return out.is_filtered_clean_exit || out.forced_close.detected || out.quit_before_freeze.detected;
+  return out.is_filtered_clean_exit || out.forced_close.detected || out.process_exit.detected ||
+         out.quit_before_freeze.detected;
 }
 
 std::wstring DecodeSaveLoadName(std::uint64_t b, std::uint64_t c, std::uint64_t d)
@@ -272,7 +273,8 @@ std::string SaveLoadFailurePlace(const AnalysisResult& r)
 bool CountsAsFailedLoad(const AnalysisResult& r)
 {
   return r.save_load.in_progress && !r.save_load.key.empty() && !r.is_filtered_clean_exit &&
-         !r.forced_close.detected && (r.is_crash_like || (r.is_hang_like && !r.is_manual_capture));
+         !r.forced_close.detected && !r.process_exit.detected &&
+         (r.is_crash_like || (r.is_hang_like && !r.is_manual_capture));
 }
 
 BlackboxFreezeSummary BuildBlackboxFreezeSummary(

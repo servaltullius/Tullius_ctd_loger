@@ -191,6 +191,19 @@ struct ForcedCloseInfo
   bool from_quit_flag = false;  // true when Main::quitGame became set (no time window applies)
 };
 
+// ADR-0041: the error happened while Windows was ending the game's process
+// (ExitProcess unloading the DLLs), and who called for that end.
+struct ProcessExitInfo
+{
+  enum class Initiator { kUnknown, kGame, kModule };
+
+  bool detected = false;
+  Initiator initiator = Initiator::kUnknown;
+  std::wstring initiator_module;
+  std::wstring initiator_mod;
+  bool during_startup = false;
+};
+
 // ADR-0035: the blackbox recorded the game's quit flag (game_quit: Quit in a
 // menu or the console's qqq; forced_quit) before this freeze. The main loop
 // ends then, so the freeze is the game's shutdown taking long, not a freeze
@@ -629,6 +642,7 @@ struct AnalysisResult
   bool clean_exit_unhandled_signal_left_set = false;
   std::wstring clean_exit_evidence_filename;
   ForcedCloseInfo forced_close;
+  ProcessExitInfo process_exit;
   QuitBeforeFreezeInfo quit_before_freeze;
   SaveLoadInfo save_load;
 
@@ -851,6 +865,8 @@ struct AnalysisResult
   // Last main-thread heartbeat on the event clock (-1 = unknown). In a freeze
   // this is when the main thread stopped.
   double blackbox_last_heartbeat_ms = -1.0;
+  // The plugin's heartbeat starts when the game's data is loaded.
+  bool blackbox_heartbeat_not_started = false;
 
   // Optional: recent resource loads (best-effort; nif/hkx/tri)
   std::vector<ResourceRow> resources;

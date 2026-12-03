@@ -324,6 +324,28 @@ bool SetDamagedHistoryAside(
 
 }  // namespace
 
+void RemoveProcessExitHistoryEntry(const std::filesystem::path& historyPath, AnalysisResult& out)
+{
+  const auto identityKey = CrashHistoryIdentityKey(out);
+  if (!out.process_exit.detected || historyPath.empty() || identityKey.empty()) {
+    return;
+  }
+
+  ScopedHistoryFileLock historyLock(historyPath);
+  if (!historyLock.Acquire(/*timeoutMs=*/2000)) {
+    out.diagnostics.push_back(L"[History] failed to acquire lock for crash_history.json");
+    return;
+  }
+
+  CrashHistory history;
+  // A same-name legacy row cannot be tied to this exact dump.
+  if (history.Load(historyPath) == CrashHistoryLoad::kLoaded &&
+      history.RemoveEntriesForDumpFile({}, identityKey) != 0u &&
+      !history.SaveToFile(historyPath)) {
+    out.diagnostics.push_back(L"[History] failed to save crash_history.json");
+  }
+}
+
 void AppendCrashHistoryEntry(
   const std::filesystem::path& historyPath,
   const std::wstring& dumpPath,

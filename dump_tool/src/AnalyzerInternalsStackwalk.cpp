@@ -7,6 +7,7 @@
 #include "EngineSpinLoop.h"
 #include "FaultInstruction.h"
 #include "FreedHook.h"
+#include "ProcessExit.h"
 #include "SkyrimDiagProtocol.h"
 #include "ThreadEntryHooks.h"
 
@@ -33,6 +34,7 @@ using skydiag::dump_tool::internal::stackwalk_internal::FindFunctionStart;
 using skydiag::dump_tool::internal::stackwalk_internal::FindUnwindEntry;
 using skydiag::dump_tool::internal::stackwalk_internal::LocalImageMemory;
 using skydiag::dump_tool::internal::stackwalk_internal::MinidumpMemoryView;
+using skydiag::dump_tool::internal::stackwalk_internal::PcForFunctionLookup;
 using skydiag::dump_tool::internal::stackwalk_internal::StackWalkAddrsForContext;
 using skydiag::dump_tool::internal::stackwalk_internal::StackWalkEnd;
 using skydiag::dump_tool::internal::stackwalk_internal::StackWalkStop;
@@ -67,9 +69,7 @@ std::wstring LabelGameFrame(
     return {};
   }
   const auto& module = modules[*idx];
-  // A return address can be the first byte after its function when the call
-  // was the function's last instruction.
-  const std::uint64_t probe = (returnAddress && pc > module.base) ? pc - 1u : pc;
+  const auto probe = PcForFunctionLookup(pc, module.base, returnAddress);
   const auto start = FindFunctionStart(mem, module.base, probe);
   if (!start) {
     return {};
@@ -94,46 +94,156 @@ std::wstring LabelGameFrame(
   return label;
 }
 
-// ADR-0039: the earlier exception a dispatcher frame on the crashing thread's
-// walk was handling, from the CONTEXT and EXCEPTION_RECORD the kernel left on
-// that stack (the dump's own memory only), with the modules it names.
-std::optional<EarlierExceptionInfo> FindEarlierException(
+// A handler may call ExitProcess while unwinding a breakpoint or another
+// exception that ADR-0039 deliberately leaves out of suspect attribution.
+constexpr std::string_view kExceptionHandlerNames[] = {
+  "KiUserExceptionDispatcher",
+  "KiRaiseUserExceptionDispatcher",
+  "RtlDispatchException",
+  "RtlRaiseException",
+  "RtlpCallVectoredHandlers",
+  "RtlpExecuteHandlerForException",
+  "UnhandledExceptionFilter",
+  "BasepUnhandledExceptionFilter",
+  "__C_specific_handler",
+  "__CxxFrameHandler3",
+  "__CxxFrameHandler4",
+};
+
+bool HasExceptionHandlerSymbol(HANDLE process, std::uint64_t start)
+{
+  alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + MAX_SYM_NAME]{};
+  auto* symbol = reinterpret_cast<SYMBOL_INFO*>(storage);
+  symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+  symbol->MaxNameLen = MAX_SYM_NAME;
+  return process && SymFromAddr(process, start, nullptr, symbol) && symbol->Address == start &&
+         std::ranges::find(kExceptionHandlerNames, std::string_view(symbol->Name, symbol->NameLen)) !=
+           std::end(kExceptionHandlerNames);
+}
+
+}  // namespace
+
+ProcessExitInfo stackwalk_internal::FindProcessExit(
+  HANDLE process,
+  const MinidumpMemoryView& mem,
   const std::vector<ModuleInfo>& modules,
   const std::vector<std::uint64_t>& pcs,
-  const std::vector<std::uint64_t>& sps,
-  const MinidumpMemoryView& mem)
+  const std::vector<earlier_exception::Frame>& exceptionFrames,
+  const earlier_exception::ReadMemory& readStack,
+  const AnalysisResult& out)
+{
+  const auto ntdll = std::find_if(modules.begin(), modules.end(), [](const ModuleInfo& module) {
+    return _wcsicmp(module.filename.c_str(), L"ntdll.dll") == 0 &&
+           minidump::IsLikelyWindowsSystemModulePath(module.path);
+  });
+  if (ntdll == modules.end() ||
+      std::none_of(pcs.begin(), pcs.end(), [&](std::uint64_t pc) { return pc >= ntdll->base && pc < ntdll->end; })) {
+    return {};
+  }
+
+  // The two actual export starts are independent of DbgHelp's display names.
+  const DumpImageData images(mem, modules, /*allowLocalFallback=*/true);
+  constexpr std::string_view exitNames[] = { "LdrShutdownProcess", "RtlExitUserProcess" };
+  const auto exports = images.ReadExports(*ntdll, exitNames);
+  const auto exportAddress = [&](std::string_view name) -> std::uint64_t {
+    const auto entry = std::ranges::find(exports, name, &DumpImageData::Export::name);
+    return entry != exports.end() ? ntdll->base + entry->rva : 0u;
+  };
+  const auto ldrShutdown = exportAddress(exitNames[0]);
+  const auto rtlExit = exportAddress(exitNames[1]);
+  if (ldrShutdown == 0u && rtlExit == 0u) {
+    return {};
+  }
+
+  std::vector<ProcessExitFrame> frames(pcs.size());
+  std::unordered_map<std::uint64_t, std::vector<DumpImageData::Export>> handlerExports;
+  bool sawExit = false;
+  for (std::size_t i = 0; i < pcs.size(); ++i) {
+    const auto pc = pcs[i];
+    const auto index = FindModuleIndexForAddress(modules, pc);
+    if (!index) {
+      continue;
+    }
+    const auto& module = modules[*index];
+    auto& frame = frames[i];
+    frame.module = module.filename;
+    frame.mod = module.inferred_mod_name;
+    frame.module_kind = ProcessExitModuleKind(module);
+    const bool onCallerSide = sawExit && frame.module_kind == ProcessExitFrame::ModuleKind::kSystem;
+    if (&module != &*ntdll && !onCallerSide) {
+      continue;
+    }
+
+    const auto start = FindFunctionStart(mem, module.base, PcForFunctionLookup(pc, module.base, i != 0u));
+    if (!start) {
+      continue;
+    }
+    if (&module == &*ntdll) {
+      frame.exit_function = IdentifyProcessExitFunction(start, ldrShutdown, rtlExit);
+    }
+    if (onCallerSide) {
+      const auto [found, inserted] = handlerExports.try_emplace(module.base);
+      if (inserted) {
+        found->second = images.ReadExports(module, kExceptionHandlerNames);
+      }
+      const auto rva = *start - module.base;
+      frame.exception_handler = std::ranges::find(found->second, rva, &DumpImageData::Export::rva) != found->second.end() ||
+                                HasExceptionHandlerSymbol(process, *start);
+    }
+    sawExit = sawExit || frame.exit_function != ProcessExitFrame::ExitFunction::kNone;
+  }
+  if (!sawExit) {
+    return {};
+  }
+
+  // The kernel record also identifies a dispatcher whose symbol is
+  // unavailable. Unlike ADR-0039, every exception severity matters here.
+  if (earlier_exception::FindEarliest(exceptionFrames, readStack, earlier_exception::Severity::kAny)) {
+    return {};
+  }
+  return ClassifyProcessExit(frames, out);
+}
+
+namespace {
+
+std::vector<earlier_exception::Frame> ExceptionFrames(
+  const std::vector<ModuleInfo>& modules,
+  const std::vector<std::uint64_t>& pcs,
+  const std::vector<std::uint64_t>& sps)
+{
+  std::vector<earlier_exception::Frame> frames;
+  frames.reserve(pcs.size());
+  for (std::size_t i = 0; i < pcs.size(); ++i) {
+    const auto index = FindModuleIndexForAddress(modules, pcs[i]);
+    frames.push_back({ pcs[i], sps[i], index && _wcsicmp(modules[*index].filename.c_str(), L"ntdll.dll") == 0 });
+  }
+  return frames;
+}
+
+// ADR-0039: attribute an earlier error dispatched on this thread's stack.
+EarlierExceptionInfo DescribeEarlierException(
+  const std::vector<ModuleInfo>& modules,
+  const std::vector<std::uint64_t>& pcs,
+  const earlier_exception::Record& record)
 {
   const auto moduleAt = [&](std::uint64_t address) -> const ModuleInfo* {
     const auto idx = FindModuleIndexForAddress(modules, address);
     return idx ? &modules[*idx] : nullptr;
   };
-  std::vector<earlier_exception::Frame> frames;
-  frames.reserve(pcs.size());
-  for (std::size_t i = 0; i < pcs.size() && i < sps.size(); ++i) {
-    const auto* module = moduleAt(pcs[i]);
-    frames.push_back({ pcs[i], sps[i], module && _wcsicmp(module->filename.c_str(), L"ntdll.dll") == 0 });
-  }
-  const auto record = earlier_exception::FindEarliest(frames, [&](std::uint64_t address, void* out, std::size_t size) {
-    std::size_t got = 0;
-    return mem.ReadDump(address, out, size, got) && got == size;
-  });
-  if (!record) {
-    return std::nullopt;
-  }
 
   EarlierExceptionInfo info{};
   info.detected = true;
-  info.code = record->code;
-  info.flags = record->flags;
-  info.address = record->address;
-  info.info = record->info;
-  info.dispatcher_depth = static_cast<std::uint32_t>(record->dispatcher_index);
-  info.context_address = record->context_address;
-  info.record_address = record->record_address;
-  if (const auto* module = moduleAt(record->address)) {
+  info.code = record.code;
+  info.flags = record.flags;
+  info.address = record.address;
+  info.info = record.info;
+  info.dispatcher_depth = static_cast<std::uint32_t>(record.dispatcher_index);
+  info.context_address = record.context_address;
+  info.record_address = record.record_address;
+  if (const auto* module = moduleAt(record.address)) {
     info.module_filename = module->filename;
     info.module_path = module->path;
-    info.module_offset = record->address - module->base;
+    info.module_offset = record.address - module->base;
     info.module_plus_offset = minidump::ModulePlusOffsetText(module->filename, info.module_offset);
     info.module_is_mod = !module->is_systemish && !module->is_game_exe && module->external_software.empty();
     if (info.module_is_mod) {
@@ -147,7 +257,7 @@ std::optional<EarlierExceptionInfo> FindEarlierException(
     const auto* module = moduleAt(pcs[i]);
     return !module || (module->is_systemish && module->external_software.empty());
   };
-  const auto handler = earlier_exception::FindHandlerFrame(record->dispatcher_index, passOver);
+  const auto handler = earlier_exception::FindHandlerFrame(record.dispatcher_index, passOver);
   if (handler) {
     const auto* module = moduleAt(pcs[*handler]);
     info.handler_module_filename = module->filename;
@@ -157,15 +267,15 @@ std::optional<EarlierExceptionInfo> FindEarlierException(
   }
   // Modules seen above the dispatcher and nowhere below it (nor at the
   // earlier exception's own place).
-  const auto* faulting = moduleAt(record->address);
-  for (std::size_t i = 0; i < record->dispatcher_index; ++i) {
+  const auto* faulting = moduleAt(record.address);
+  for (std::size_t i = 0; i < record.dispatcher_index; ++i) {
     if (passOver(i)) {
       continue;
     }
     const auto* module = moduleAt(pcs[i]);
     const auto sameModule = [&](std::uint64_t pc) { return moduleAt(pc) == module; };
     const bool below = module == faulting ||
-                       std::any_of(pcs.begin() + static_cast<std::ptrdiff_t>(record->dispatcher_index) + 1, pcs.end(),
+                       std::any_of(pcs.begin() + static_cast<std::ptrdiff_t>(record.dispatcher_index) + 1, pcs.end(),
                          sameModule);
     if (!below && std::find(info.handler_only_modules.begin(), info.handler_only_modules.end(), module->filename) ==
                     info.handler_only_modules.end()) {
@@ -490,19 +600,31 @@ bool TryComputeStackwalkSuspects(
     // exception itself.
     std::optional<std::size_t> dispatcherIndex;
     if (tid == excTid && excCtx && sps.size() == pcs.size()) {
-      if (auto earlier = FindEarlierException(modules, pcs, sps, mem)) {
-        dispatcherIndex = earlier->dispatcher_depth;
+      const auto exceptionFrames = ExceptionFrames(modules, pcs, sps);
+      const earlier_exception::ReadMemory readStack = [&](std::uint64_t address, void* dst, std::size_t size) {
+        std::size_t got = 0;
+        return mem.ReadDump(address, dst, size, got) && got == size;
+      };
+      if (const auto record = earlier_exception::FindEarliest(exceptionFrames, readStack)) {
+        auto earlier = DescribeEarlierException(modules, pcs, *record);
+        dispatcherIndex = earlier.dispatcher_depth;
         std::vector<std::uint64_t> earlierPcs(
-          pcs.begin() + static_cast<std::ptrdiff_t>(earlier->dispatcher_depth) + 1, pcs.end());
+          pcs.begin() + static_cast<std::ptrdiff_t>(earlier.dispatcher_depth) + 1, pcs.end());
         if (earlierPcs.empty()) {
-          earlierPcs.push_back(earlier->address);
+          earlierPcs.push_back(earlier.address);
         }
         const auto labels = LabelGameFrames(mem, modules, earlierPcs, gameFunctions, out);
         EnsureDumpExportSymbolsForAddresses(
           sym, dumpImages, modules, earlierPcs, loadedVirtualExportBases, kEarlierExceptionFrames);
-        earlier->frames = stackwalk::FormatCallstackForDisplay(sym.process, modules, earlierPcs, kEarlierExceptionFrames,
+        earlier.frames = stackwalk::FormatCallstackForDisplay(sym.process, modules, earlierPcs, kEarlierExceptionFrames,
           nullptr, nullptr, nullptr, /*fromTop=*/true, &labels);
-        excEarlier = std::move(*earlier);
+        excEarlier = std::move(earlier);
+      }
+      // Only this crash's unmodified exception context can identify
+      // process-exit frames, and only a walk down to the thread's start
+      // shows that no exception handler called for the end.
+      if (CanClassifyProcessExit(out, tid, !nullJumpPc && WalkReachedThreadStart(end), dispatcherIndex.has_value())) {
+        out.process_exit = stackwalk_internal::FindProcessExit(sym.process, mem, modules, pcs, exceptionFrames, readStack, out);
       }
     }
     if (outModalProbeFrames && modalProbeTid != 0u && tid == modalProbeTid) {

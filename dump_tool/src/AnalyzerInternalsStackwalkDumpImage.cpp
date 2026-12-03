@@ -62,15 +62,17 @@ bool LocalFileMatchesModule(const minidump::ModuleInfo& module)
     static_cast<std::uint64_t>(nt.OptionalHeader.SizeOfImage) == (module.end - module.base);
 }
 
-DumpImageData::DumpImageData(const MinidumpMemoryView& memory, const std::vector<minidump::ModuleInfo>& modules)
-  : memory_(&memory), modules_(&modules)
+DumpImageData::DumpImageData(const MinidumpMemoryView& memory, const std::vector<minidump::ModuleInfo>& modules,
+                             bool allowLocalFallback)
+  : memory_(&memory), allow_local_fallback_(allowLocalFallback), modules_(&modules)
 {
 }
 
 bool DumpImageData::Read(std::uint64_t addr, void* dst, std::size_t n) const
 {
   std::size_t got = 0;
-  return memory_ && memory_->ReadDump(addr, dst, n, got) && got == n;
+  return memory_ && (allow_local_fallback_ ? memory_->Read(addr, dst, n, got)
+                                           : memory_->ReadDump(addr, dst, n, got)) && got == n;
 }
 
 const minidump::ModuleInfo* DumpImageData::ModuleFor(std::uint64_t addr) const
@@ -158,7 +160,8 @@ const RUNTIME_FUNCTION* DumpImageData::FindFunctionEntry(std::uint64_t addr) con
   return &slot;
 }
 
-std::vector<DumpImageData::Export> DumpImageData::ReadExports(const minidump::ModuleInfo& module) const
+std::vector<DumpImageData::Export> DumpImageData::ReadExports(
+  const minidump::ModuleInfo& module, std::span<const std::string_view> wanted) const
 {
   std::vector<Export> exports;
   const auto& dirs = DirectoriesFor(module);
@@ -180,14 +183,7 @@ std::vector<DumpImageData::Export> DumpImageData::ReadExports(const minidump::Mo
        !Read(module.base + directory.AddressOfNameOrdinals, ordinals.data(), ordinals.size() * sizeof(WORD)))) {
     return exports;
   }
-  for (std::size_t i = 0; i < names.size(); ++i) {
-    if (ordinals[i] >= functions.size()) {
-      continue;
-    }
-    const DWORD rva = functions[ordinals[i]];
-    if (rva == 0 || (rva >= dirs.export_rva && rva < dirs.export_rva + dirs.export_size)) {
-      continue;  // forwarded to another DLL
-    }
+  const auto readName = [&](std::size_t i) {
     std::string name;
     char piece[64]{};
     for (std::uint32_t offset = 0; offset < 512; offset += sizeof(piece)) {
@@ -213,8 +209,52 @@ std::vector<DumpImageData::Export> DumpImageData::ReadExports(const minidump::Mo
         break;
       }
     }
-    if (!name.empty()) {
-      exports.push_back(Export{ rva, 0, std::move(name) });
+    return name;
+  };
+  const auto rvaForName = [&](std::size_t i) -> DWORD {
+    if (ordinals[i] >= functions.size()) {
+      return 0u;
+    }
+    const DWORD rva = functions[ordinals[i]];
+    return rva >= dirs.export_rva && rva < dirs.export_rva + dirs.export_size ? 0u : rva;
+  };
+
+  if (!wanted.empty()) {
+    // The PE name pointer table is sorted by name. Find just the requested
+    // exports; there is no need to sort by RVA or collapse aliases.
+    for (const auto target : wanted) {
+      std::size_t lo = 0;
+      std::size_t hi = names.size();
+      while (lo < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        const auto name = readName(mid);
+        if (name.empty()) {
+          break;
+        }
+        if (name == target) {
+          const auto rva = rvaForName(mid);
+          if (rva != 0u && rva < module.end - module.base) {
+            exports.push_back(Export{ rva, 0, name });
+          }
+          break;
+        }
+        if (name < target) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+    }
+    return exports;
+  }
+
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    const auto rva = rvaForName(i);
+    if (rva != 0u) {
+      auto name = readName(i);
+      if (!name.empty()) {
+        exports.push_back(Export{ rva, 0, std::move(name) });
+      }
     }
   }
   std::sort(exports.begin(), exports.end(), [](const Export& a, const Export& b) { return a.rva < b.rva; });

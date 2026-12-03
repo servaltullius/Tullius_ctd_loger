@@ -1,4 +1,5 @@
 #include "OutputWriterPipeline.h"
+#include "ProcessExit.h"
 
 #include "AnalyzerBuild.h"
 #include "DumpObjects.h"
@@ -165,6 +166,7 @@ nlohmann::json BuildSummaryJson(
     { "is_manual_capture", r.is_manual_capture },
     { "is_filtered_clean_exit", r.is_filtered_clean_exit },
     { "is_forced_close", r.forced_close.detected },
+    { "is_process_exit_crash", r.process_exit.detected },
     { "is_slow_shutdown", r.quit_before_freeze.detected },
     { "crash_logger_later_crash", r.crash_logger_later_crash },
   };
@@ -194,6 +196,15 @@ nlohmann::json BuildSummaryJson(
     if (!r.forced_close.from_quit_flag && skydiag::CloseRequestKindIdHasWindow(r.forced_close.kind)) {
       summary["forced_close"]["window_seconds"] = static_cast<double>(skydiag::kForcedCloseCrashWindowMs) / 1000.0;
     }
+  }
+  if (r.process_exit.detected) {
+    summary["process_exit"] = {
+      { "initiator", internal::ProcessExitInitiatorId(r.process_exit.initiator) },
+      { "initiator_module", WideToUtf8(r.process_exit.initiator_module) },
+      { "initiator_mod", WideToUtf8(r.process_exit.initiator_mod) },
+      { "during_startup", r.process_exit.during_startup },
+      { "fault_module", WideToUtf8(r.fault_module_filename) },
+    };
   }
   // Additive (ADR-0035): the quit this freeze followed.
   if (r.quit_before_freeze.detected) {
