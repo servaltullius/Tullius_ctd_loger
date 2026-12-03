@@ -1024,6 +1024,10 @@ void TestSummaryAndReportStartWithIt()
     Require(summary.contains("analyzer_version") && summary["analyzer_version"].is_string() &&
               summary["analyzer_version"].get<std::string>().find('.') != std::string::npos,
       "the analyzer's product version");
+    // Builds of one version are told apart by it (ADR-0020).
+    Require(summary.contains("analyzer_build") && summary["analyzer_build"].is_string() &&
+              summary["analyzer_build"].get<std::string>().size() == 16,
+      "the analyzer's build id");
     const auto& qa = summary["quick_answer"];
     for (const char* key : { "kind", "case", "suspect_mod", "suspect_file", "likelihood", "likelihood_text", "headline",
                              "action", "why_not_certain", "how_it_crashed" }) {

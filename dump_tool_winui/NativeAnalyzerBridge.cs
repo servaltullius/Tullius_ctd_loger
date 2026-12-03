@@ -18,6 +18,28 @@ internal static class NativeAnalyzerBridge
         StringBuilder errorBuf,
         int errorBufChars);
 
+    [DllImport(NativeDllName, CallingConvention = CallingConvention.StdCall, EntryPoint = "SkyrimDiagAnalyzerBuild")]
+    private static extern IntPtr SkyrimDiagAnalyzerBuild();
+
+    private static readonly Lazy<string> LoadedAnalyzerBuild = new(() =>
+    {
+        try
+        {
+            return Marshal.PtrToStringUTF8(SkyrimDiagAnalyzerBuild()) ?? string.Empty;
+        }
+        catch (Exception ex)
+        {
+            // Any failure: Lazy would keep throwing it, and every saved
+            // analysis would be redone each time it is opened.
+            Debug.WriteLine($"Analyzer build lookup failed: {ex.GetType().Name}: {ex.Message}");
+            return string.Empty;
+        }
+    });
+
+    // The analyzer_build that this viewer's analyzer writes to summaries, from
+    // the DLL itself so both always agree; empty when it cannot be read.
+    public static string AnalyzerBuild => LoadedAnalyzerBuild.Value;
+
     public static string? ResolveNativeAnalyzerPath()
     {
         var baseDir = AppContext.BaseDirectory;

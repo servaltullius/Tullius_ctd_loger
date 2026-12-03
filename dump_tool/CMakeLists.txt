@@ -10,6 +10,8 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/DumpObjects.cpp
   src/Analyzer.History.cpp
   src/Analyzer.h
+  src/AnalyzerBuild.cpp
+  src/AnalyzerBuild.h
   src/AnalyzerPipeline.h
   src/HookStubRace.h
   src/AnalyzerInternals.cpp
@@ -121,6 +123,21 @@ target_compile_definitions(SkyrimDiagDumpToolCore
     SKYDIAG_ANALYZER_VERSION="${CMAKE_PROJECT_VERSION}")
 
 set_property(TARGET SkyrimDiagDumpToolCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+# The analyzer build id is rechecked on every build; the header is rewritten
+# only when it changed.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(SKYDIAG_ANALYZER_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_target(skydiag_analyzer_build
+  COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/write_analyzer_build.py"
+    --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    --output "${SKYDIAG_ANALYZER_BUILD_DIR}/SkyrimDiagAnalyzerBuild.h"
+  BYPRODUCTS "${SKYDIAG_ANALYZER_BUILD_DIR}/SkyrimDiagAnalyzerBuild.h"
+  COMMENT "Checking the analyzer build id"
+  VERBATIM)
+add_dependencies(SkyrimDiagDumpToolCore skydiag_analyzer_build)
+target_include_directories(SkyrimDiagDumpToolCore PRIVATE "${SKYDIAG_ANALYZER_BUILD_DIR}")
 
 add_library(SkyrimDiagDumpToolNative SHARED
   src/NativeApi.cpp
