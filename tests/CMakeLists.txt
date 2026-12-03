@@ -531,6 +531,21 @@ if(WIN32)
     NAME skydiag_crash_incident_protocol_tests
     COMMAND skydiag_crash_incident_protocol_tests
   )
+
+  add_executable(skydiag_native_analyzer_build_tests
+    native_analyzer_build_tests.cpp
+  )
+  target_link_libraries(skydiag_native_analyzer_build_tests PRIVATE
+    SkyrimDiagDumpToolCore
+  )
+  target_include_directories(skydiag_native_analyzer_build_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+  )
+  add_dependencies(skydiag_native_analyzer_build_tests SkyrimDiagDumpToolNative)
+  add_test(
+    NAME skydiag_native_analyzer_build_tests
+    COMMAND skydiag_native_analyzer_build_tests $<TARGET_FILE:SkyrimDiagDumpToolNative>
+  )
 endif()
 
 add_executable(skydiag_helper_preflight_guard_tests
@@ -930,6 +945,11 @@ add_test(
 add_test(
   NAME skydiag_compare_analyses_tests
   COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/compare_analyses_tests.py"
+)
+
+add_test(
+  NAME skydiag_analyzer_build_tests
+  COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/analyzer_build_tests.py"
 )
 
 add_test(

@@ -373,16 +373,21 @@ internal static class Program
     }
 
     // A saved summary is reused only when the analyzer that wrote it is not
-    // older than the viewer; one without analyzer_version or without a quick
-    // answer is analyzed again.
+    // older than the viewer, and is the viewer's own build when the version is
+    // the same; one without analyzer_version or without a quick answer is
+    // analyzed again.
     private static async Task CheckReanalysisByAnalyzerVersion(string root, DumpIdentityContract identity)
     {
-        async Task<AnalysisSummary> Load(string? analyzerVersion, bool withQuickAnswer)
+        async Task<AnalysisSummary> Load(string? analyzerVersion, bool withQuickAnswer, string? analyzerBuild = "rc3")
         {
             var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
             if (analyzerVersion is not null)
             {
                 node["analyzer_version"] = analyzerVersion;
+            }
+            if (analyzerBuild is not null)
+            {
+                node["analyzer_build"] = analyzerBuild;
             }
             if (withQuickAnswer)
             {
@@ -401,15 +406,21 @@ internal static class Program
 
         var viewer = new Version(0, 2, 71, 0);  // AssemblyVersion is the product version + ".0"
         Require((await Load("0.2.71", true)).AnalyzerVersion == "0.2.71", "analyzer_version is read");
-        Require(!(await Load("0.2.71", true)).NeedsReanalysisFor(viewer), "the same version is reused");
-        Require(!(await Load("0.2.72", true)).NeedsReanalysisFor(viewer), "a newer analyzer's summary is reused");
-        Require((await Load("0.2.70", true)).NeedsReanalysisFor(viewer), "an older analyzer's summary is analyzed again");
-        Require((await Load("0.2.9", true)).NeedsReanalysisFor(new Version(0, 2, 10, 0)),
+        Require((await Load("0.2.71", true)).AnalyzerBuild == "rc3", "analyzer_build is read");
+        Require(!(await Load("0.2.71", true)).NeedsReanalysisFor(viewer, "rc3"), "the same version and build is reused");
+        Require((await Load("0.2.71", true)).NeedsReanalysisFor(viewer, "rc4"), "another build of the same version: analyzed again");
+        Require((await Load("0.2.71", true, null)).NeedsReanalysisFor(viewer, "rc3"),
+            "the same version without analyzer_build (v0.2.82-rc2 and earlier): analyzed again");
+        Require(!(await Load("0.2.71", true)).NeedsReanalysisFor(viewer, ""), "no own build: only the version decides");
+        Require(!(await Load("0.2.72", true)).NeedsReanalysisFor(viewer, "rc4"),
+            "a newer analyzer's summary is reused, whatever its build");
+        Require((await Load("0.2.70", true)).NeedsReanalysisFor(viewer, "rc3"), "an older analyzer's summary is analyzed again");
+        Require((await Load("0.2.9", true)).NeedsReanalysisFor(new Version(0, 2, 10, 0), "rc3"),
             "versions compare as numbers, not text");
-        Require((await Load(null, true)).NeedsReanalysisFor(viewer), "no analyzer_version: analyzed again");
-        Require((await Load("not a version", true)).NeedsReanalysisFor(viewer), "an unreadable version: analyzed again");
-        Require((await Load("0.2.71", false)).NeedsReanalysisFor(viewer), "no quick answer: analyzed again");
-        Require(!(await Load(null, true)).NeedsReanalysisFor(null), "no viewer version: only the quick answer decides");
+        Require((await Load(null, true)).NeedsReanalysisFor(viewer, "rc3"), "no analyzer_version: analyzed again");
+        Require((await Load("not a version", true)).NeedsReanalysisFor(viewer, "rc3"), "an unreadable version: analyzed again");
+        Require((await Load("0.2.71", false)).NeedsReanalysisFor(viewer, "rc3"), "no quick answer: analyzed again");
+        Require(!(await Load(null, true)).NeedsReanalysisFor(null, "rc4"), "no viewer version: only the quick answer decides");
     }
 
     // ADR-0025: the viewer's fingerprint of crash_history.json matches the

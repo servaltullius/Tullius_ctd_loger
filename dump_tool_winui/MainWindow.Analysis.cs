@@ -94,9 +94,12 @@ public sealed partial class MainWindow
                         return (Matched: false, SummaryPath: summaryPath, Summary: (AnalysisSummary?)null, Companions: (ResolvedCompanionPaths?)null);
                     }
                     // A summary written by an older analyzer (or before v0.2.69,
-                    // with no quick answer) lacks fields added since: analyze the
-                    // dump again instead of showing it.
-                    if (summary.NeedsReanalysisFor(typeof(MainWindow).Assembly.GetName().Version))
+                    // with no quick answer) lacks fields added since, and another
+                    // RC of this version may have judged it differently: analyze
+                    // the dump again instead of showing it.
+                    if (summary.NeedsReanalysisFor(
+                        typeof(MainWindow).Assembly.GetName().Version,
+                        NativeAnalyzerBridge.AnalyzerBuild))
                     {
                         return (Matched: false, SummaryPath: summaryPath, Summary: (AnalysisSummary?)null, Companions: (ResolvedCompanionPaths?)null);
                     }
