@@ -6,6 +6,8 @@
 #include <sstream>
 #include <string>
 
+#include "SourceGuardTestUtils.h"
+
 static std::string ReadAllText(const std::filesystem::path& path)
 {
   std::ifstream in(path, std::ios::in | std::ios::binary);
@@ -604,15 +606,12 @@ static void TestWinUiShowsQuickAnswerFirst()
   const auto cs = ReadMainWindowCodeBehindText(repoRoot);
   RequireContains(cs, "QuickAnswerCard.Visibility = _vm.HasQuickAnswer", "Rendering must show the card only with a quick answer.");
   RequireContains(cs, "T(\"Quick answer\", \"빠른 답\")", "The card label must be localized.");
-  RequireContains(cs,
-    "var needsReanalysis = summary.NeedsReanalysisFor(\n"
-    "                        typeof(MainWindow).Assembly.GetName().Version,\n"
-    "                        NativeAnalyzerBridge.AnalyzerBuild);",
-    "A saved summary from an older analyzer or another build must be analyzed again, not reused.");
-  RequireContains(cs, "Path.Combine(outDir, \"crash_history.json\"),",
-    "The viewer reads the save-load history next to the summary (ADR-0025).");
-  RequireContains(cs, "summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint;",
-    "A saved summary judged on another save-load history must be analyzed again (ADR-0025).");
+  const auto readSaved = skydiag::tests::source_guard::ExtractFunctionBody(cs, "ReadSavedAnalysisAsync(");
+  RequireContains(readSaved, "SavedAnalysis.Read(", "The viewer must use the tested saved-summary selection.");
+  RequireContains(readSaved, "typeof(MainWindow).Assembly.GetName().Version", "Use the installed viewer version.");
+  RequireContains(readSaved, "NativeAnalyzerBridge.AnalyzerBuild", "Use the installed native analyzer build.");
+  const auto initialLoad = skydiag::tests::source_guard::ExtractFunctionBody(cs, "private async Task<bool> TryLoadExistingAnalysisAsync(");
+  RequireContains(initialLoad, "await ReadSavedAnalysisAsync(", "Initial loading must use the same disk selection as fallback.");
 
   const auto vm = ReadMainWindowViewModelText(repoRoot);
   RequireContains(vm, "BuildQuickAnswerLines(summary)", "Share texts must start from the quick answer lines.");
@@ -641,12 +640,12 @@ void TestWinUiAnalysisCancellationAndRootNormalizationGuards()
     "A canceled analysis must fall back to the saved one.");
   RequireNotContains(analyzeBody, "SetBusy(false, T(\"Analysis failed: \"",
     "A failed analysis must fall back to the saved one.");
-  const auto replaced = analyzeBody.find("outdated = null;  // replaced from here on");
-  const auto rendered = analyzeBody.find("RenderSummary(summary, postLoad.Companions);");
-  if (replaced == std::string::npos || rendered == std::string::npos || replaced > rendered) {
-    std::cerr << "A new result must not be replaced by the saved analysis.\n";
-    std::exit(1);
-  }
+  const auto fallback = skydiag::tests::source_guard::ExtractFunctionBody(analysisCs, "private async Task EndWithoutResultAsync(");
+  const auto alreadyShown = skydiag::tests::source_guard::ExtractFunctionBody(fallback, "if (_vm.CurrentSummary is not null)");
+  RequireContains(alreadyShown, "return;",
+    "Keep a shown summary and its unsaved review when reanalysis fails.");
+  skydiag::tests::source_guard::AssertOrdered(fallback, "if (_vm.CurrentSummary is not null)", "await ReadSavedAnalysisAsync(",
+    "Only an empty view should reload the saved analysis from disk.");
 
   const auto storeCs = ReadAllText(repoRoot / "dump_tool_winui" / "DumpDiscoveryStore.cs");
   const auto serviceCs = ReadAllText(repoRoot / "dump_tool_winui" / "DumpDiscoveryService.cs");
