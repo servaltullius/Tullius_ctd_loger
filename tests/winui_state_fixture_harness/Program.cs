@@ -346,6 +346,7 @@ internal static class Program
                 "atomic writes left temporary files behind");
 
             await CheckReanalysisByAnalyzerVersion(root, identityA);
+            await CheckSavedAnalysisSelection(root, dumpA, identityA, identityB);
             await CheckSaveLoadHistoryFingerprint(root, identityA);
             CheckIniTextDecoding();
             CheckRawDataEmptyText();
@@ -421,6 +422,66 @@ internal static class Program
         Require((await Load("not a version", true)).NeedsReanalysisFor(viewer, "rc3"), "an unreadable version: analyzed again");
         Require((await Load("0.2.71", false)).NeedsReanalysisFor(viewer, "rc3"), "no quick answer: analyzed again");
         Require(!(await Load(null, true)).NeedsReanalysisFor(null, "rc4"), "no viewer version: only the quick answer decides");
+    }
+
+    private static async Task CheckSavedAnalysisSelection(
+        string root, string dumpPath, DumpIdentityContract identity, DumpIdentityContract otherIdentity)
+    {
+        var outDir = Path.Combine(root, "saved-analysis");
+        var identityPath = NativeAnalyzerBridge.ResolveSummaryPath(outDir, identity);
+        var copyPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
+        var viewerVersion = new Version(0, 2, 82, 0);
+        SavedAnalysis? Read() =>
+            SavedAnalysis.Read(dumpPath, outDir, identity, viewerVersion, "rc4", CancellationToken.None);
+
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        node["analyzer_version"] = "0.2.82";
+        node["analyzer_build"] = "rc3";
+        node["quick_answer"] = new JsonObject { ["headline"] = "Earlier answer" };
+        await AtomicFile.WriteAllTextAsync(copyPath, node.ToJsonString(), CancellationToken.None);
+        Require(Read() is { NeedsReanalysis: true } old && old.SummaryPath == copyPath,
+            "without an identity summary the other build's copy is shown as outdated");
+
+        // A failed publication can leave the new identity family beside the old copy.
+        node["analyzer_build"] = "rc4";
+        node["quick_answer"]!["headline"] = "New answer";
+        node["save_load"] = new JsonObject { ["history_fingerprint"] = "0000000000000000" };
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        var saved = Read();
+        Require(saved is { NeedsReanalysis: false } && saved.SummaryPath == identityPath &&
+                saved.Summary.QuickAnswer?.Headline == "New answer",
+            "the newly published identity summary must win over the stale copy and need no reanalysis");
+        var canceled = false;
+        try
+        {
+            SavedAnalysis.Read(dumpPath, outDir, identity, viewerVersion, "rc4", new CancellationToken(canceled: true));
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+        }
+        Require(canceled, "canceling the read must prevent publication of a saved result");
+
+        await File.WriteAllTextAsync(Path.Combine(outDir, "crash_history.json"),
+            """{"entries":[{"loading_save_key":"another save"}]}""");
+        Require(Read() is { NeedsReanalysis: true } changed && changed.SummaryPath == identityPath,
+            "a changed save-load history must still require reanalysis of the matching build");
+
+        await File.WriteAllTextAsync(identityPath, "{ broken");
+        Require(Read()?.SummaryPath == copyPath, "an unreadable identity summary must fall back to the copy");
+        node["dump_identity"] = otherIdentity.ToJsonObject();
+        await File.WriteAllTextAsync(identityPath, node.ToJsonString());
+        Require(Read()?.SummaryPath == copyPath, "a mismatched identity summary must fall back to the matching copy");
+        await File.WriteAllTextAsync(copyPath, node.ToJsonString());
+        Require(Read() is null, "neither summary of a different dump may be shown");
+
+        node["dump_identity"] = identity.ToJsonObject();
+        node.Remove("quick_answer");
+        await File.WriteAllTextAsync(identityPath, node.ToJsonString());
+        Require(Read() is null, "an identity summary without a quick answer must not be shown");
+        File.Delete(identityPath);
+        await File.WriteAllTextAsync(copyPath, node.ToJsonString());
+        Require(Read() is null, "a copy without a quick answer must not be shown");
     }
 
     // ADR-0025: the viewer's fingerprint of crash_history.json matches the

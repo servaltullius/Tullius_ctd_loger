@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\dump_tool_winui\AnalysisSummary.cs" Link="AnalysisSummary.cs" />
+    <Compile Include="..\..\dump_tool_winui\SavedAnalysis.cs" Link="SavedAnalysis.cs" />
     <Compile Include="..\..\dump_tool_winui\DumpIdentityContract.cs" Link="DumpIdentityContract.cs" />
     <Compile Include="..\..\dump_tool_winui\AtomicFile.cs" Link="AtomicFile.cs" />
     <Compile Include="..\..\dump_tool_winui\DumpDiscoveryStore.cs" Link="DumpDiscoveryStore.cs" />
