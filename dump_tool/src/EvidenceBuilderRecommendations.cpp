@@ -479,9 +479,10 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   // explains the crash (a known cause with its fix, a hook being installed,
   // a damaged save: the quick answer leads with those); then it comes with
   // the other advice.
-  const bool crashExplained = ctx.isDamagedSaveSuspected || r.hook_stub_race.detected ||
+  const bool knownCause = r.hook_stub_race.detected ||
     (r.signature_match.has_value() && r.signature_match->scope == "root_cause" &&
      !r.signature_match->recommendations.empty());
+  const bool crashExplained = ctx.isDamagedSaveSuspected || knownCause;
   const auto addGpuDriverErrorBeforeCrash = [&] {
     const std::wstring seconds = std::to_wstring(*ctx.gpuDriverErrorSecBeforeCrash);
     const auto driver = DescribeGpuDriverLog(r.gpu_driver_log, r.dump_capture_unix, en);
@@ -741,6 +742,12 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       r.recommendations.push_back(en
         ? L"[Basics] ExceptionCode=0xC0000005 (Access Violation). Often caused by DLL hooks / invalid memory access."
         : L"[기본] ExceptionCode=0xC0000005(접근 위반)입니다. 보통 DLL 후킹/메모리 접근 문제로 발생합니다.");
+    } else if (r.exc_code == 0x80000003u && knownCause) {
+      // The [Known cause] line says why it stopped there: a half-written hook
+      // or the engine's own check, not a mod's failed assert.
+      r.recommendations.push_back(en
+        ? L"[Basics] ExceptionCode=0x80000003 (breakpoint)."
+        : L"[기본] ExceptionCode=0x80000003(브레이크포인트)입니다.");
     } else if (r.exc_code == 0x80000003u) {
       r.recommendations.push_back(en
         ? L"[Basics] ExceptionCode=0x80000003 (breakpoint). A mod usually raises this when it stops itself on a failed internal check (assert/abort). Check the first non-system module in the call stack, the code that called the stopping function."
