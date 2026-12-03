@@ -326,6 +326,11 @@ if(WIN32)
     COMMAND skydiag_earlier_exception_analysis_tests
   )
 
+  add_executable(skydiag_process_exit_tests process_exit_tests.cpp)
+  target_include_directories(skydiag_process_exit_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src")
+  target_link_libraries(skydiag_process_exit_tests PRIVATE SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_process_exit_tests COMMAND skydiag_process_exit_tests)
+
   add_executable(skydiag_non_ascii_path_tests
     non_ascii_path_tests.cpp
   )

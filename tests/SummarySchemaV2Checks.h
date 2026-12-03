@@ -79,6 +79,17 @@ inline void ValidateSummarySchemaV2(const nlohmann::json& j)
   AssertIsType(analysis, "is_hang_like", "boolean", "analysis");
   AssertIsType(analysis, "is_snapshot_like", "boolean", "analysis");
   AssertIsType(analysis, "is_manual_capture", "boolean", "analysis");
+  AssertIsType(analysis, "is_process_exit_crash", "boolean", "analysis");
+  if (analysis["is_process_exit_crash"].get<bool>()) {
+    AssertIsType(j, "process_exit", "object", "root");
+    const auto& exit = j["process_exit"];
+    for (const char* key : { "initiator", "initiator_module", "initiator_mod", "fault_module" }) {
+      AssertIsType(exit, key, "string", "process_exit");
+    }
+    AssertIsType(exit, "during_startup", "boolean", "process_exit");
+  } else {
+    assert(!j.contains("process_exit"));
+  }
 
   // ── privacy sub-object ──
   const auto& privacy = j["privacy"];

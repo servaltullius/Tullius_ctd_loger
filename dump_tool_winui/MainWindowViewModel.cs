@@ -128,6 +128,8 @@ internal sealed partial class MainWindowViewModel
             ? T("Classification: CLEAN_EXIT (not CTD)", "분류: 정상 종료 (CTD 아님)")
             : summary.IsForcedClose
             ? T("Classification: FORCED_CLOSE (not CTD)", "분류: 강제 종료 (CTD 아님)")
+            : summary.IsProcessExitCrash
+            ? T("Classification: PROCESS_EXIT_CRASH", "분류: 프로세스 종료 중 오류")
             : summary.IsSlowShutdown
             ? T("Classification: SLOW_SHUTDOWN (not a freeze in play)", "분류: 느린 종료 (플레이 중 프리징 아님)")
             : string.IsNullOrWhiteSpace(summary.CrashBucketKey)
@@ -148,6 +150,8 @@ internal sealed partial class MainWindowViewModel
 
         ModuleText = summary.IsFilteredCleanExit
             ? T("Fault data retained for diagnostics only", "오류 데이터는 진단 목적으로만 보존됨")
+            : summary.IsProcessExitCrash && !string.IsNullOrWhiteSpace(summary.ModulePlusOffset)
+            ? T("Cleanup fault location: ", "정리 중 오류 위치: ") + summary.ModulePlusOffset
             : string.IsNullOrWhiteSpace(summary.ModulePlusOffset)
             ? T("Fault module: unavailable", "오류 모듈: 없음")
             : T("Fault module: ", "오류 모듈: ") + summary.ModulePlusOffset;
@@ -159,6 +163,10 @@ internal sealed partial class MainWindowViewModel
             ModNameText = T(
                 "No mod attribution from a clean-exit dump",
                 "정상 종료 덤프에서 모드 원인을 판정하지 않음");
+        }
+        else if (summary.IsProcessExitCrash)
+        {
+            ModNameText = string.Empty;
         }
         else if (summary.ActionableCandidates.Count > 0)
         {
@@ -175,19 +183,25 @@ internal sealed partial class MainWindowViewModel
                 : T("Inferred mod: ", "추정 모드: ") + summary.InferredModName;
         }
 
-        QuickPrimaryLabel = summary.IsFilteredCleanExit || summary.IsForcedClose || summary.IsSlowShutdown
+        QuickPrimaryLabel = summary.IsFilteredCleanExit || summary.IsForcedClose || summary.IsProcessExitCrash || summary.IsSlowShutdown
             ? T("Classification", "분류")
             : BuildCrashLoggerContextLabel(summary);
         QuickPrimaryValue = summary.IsFilteredCleanExit
             ? T("Clean exit — not a CTD", "정상 종료 — CTD 아님")
             : summary.IsForcedClose
             ? T("Forced close — not a CTD", "강제 종료 — CTD 아님")
+            : summary.IsProcessExitCrash
+            ? T("Error during process exit", "프로세스 종료 중 오류")
             : summary.IsSlowShutdown
             ? T("Slow shutdown — not a freeze in play", "느린 종료 — 플레이 중 프리징 아님")
             : CrashLoggerContextSummary;
         if (summary.IsFilteredCleanExit)
         {
             QuickConfidenceValue = T("Validated helper evidence", "검증된 헬퍼 증거");
+        }
+        else if (summary.IsProcessExitCrash)
+        {
+            QuickConfidenceValue = T("Shutdown on the call stack", "콜스택에 프로세스 종료 확인");
         }
         else if (summary.ActionableCandidates.Count > 0)
         {
@@ -209,6 +223,16 @@ internal sealed partial class MainWindowViewModel
     private void PopulateSuspects(AnalysisSummary summary)
     {
         Suspects.Clear();
+        if (summary.IsProcessExitCrash)
+        {
+            Suspects.Add(new SuspectItem(
+                T("Confirmed", "확인"),
+                T("Error during process exit", "프로세스 종료 중 오류"),
+                T(
+                    "The exception happened during cleanup. Its location alone cannot identify a mod that caused the game to close.",
+                    "종료 정리 중에 난 오류입니다. 오류가 난 위치만으로 어떤 모드 때문에 게임이 꺼졌는지 알 수 없습니다.")));
+            return;
+        }
         if (summary.IsFilteredCleanExit)
         {
             Suspects.Add(new SuspectItem(

@@ -84,6 +84,20 @@ internal sealed partial class MainWindowViewModel
             lines.Add((_isKorean ? "결론: " : "Conclusion: ") + summary.SummarySentence);
         }
 
+        if (summary.IsProcessExitCrash)
+        {
+            lines.Add(T("Classification: PROCESS_EXIT_CRASH", "분류: 프로세스 종료 중 오류"));
+            if (!string.IsNullOrWhiteSpace(summary.ModulePlusOffset))
+            {
+                lines.Add(T("Cleanup fault location: ", "정리 중 오류 위치: ") + summary.ModulePlusOffset);
+            }
+            if (summary.Recommendations.Count > 0)
+            {
+                lines.Add(T("Next action: ", "다음 조치: ") + BuildNextActionSummary(summary));
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+
         if (!string.IsNullOrWhiteSpace(summary.CrashBucketKey))
         {
             lines.Add((_isKorean ? "크래시 버킷 키: " : "Crash bucket key: ") + summary.CrashBucketKey);
@@ -147,13 +161,17 @@ internal sealed partial class MainWindowViewModel
         // freeze. Every summary the viewer shows has them (NeedsReanalysisFor).
         var isFilteredCleanExit = summary.IsFilteredCleanExit;
         var isForcedClose = !isFilteredCleanExit && summary.IsForcedClose;
-        var isSlowShutdown = !isFilteredCleanExit && !isForcedClose && summary.IsSlowShutdown;
-        var isSnapshotLike = !isFilteredCleanExit && !isForcedClose && !isSlowShutdown && summary.IsSnapshotLike;
-        var isHangLike = !isFilteredCleanExit && !isForcedClose && !isSlowShutdown && !isSnapshotLike && summary.IsHangLike;
+        var isProcessExitCrash = !isFilteredCleanExit && !isForcedClose && summary.IsProcessExitCrash;
+        var usesCaptureKind = !isFilteredCleanExit && !isForcedClose && !isProcessExitCrash;
+        var isSlowShutdown = usesCaptureKind && summary.IsSlowShutdown;
+        var isSnapshotLike = usesCaptureKind && !isSlowShutdown && summary.IsSnapshotLike;
+        var isHangLike = usesCaptureKind && !isSlowShutdown && !isSnapshotLike && summary.IsHangLike;
         lines.Add(isFilteredCleanExit
             ? (_isKorean ? "🟢 Skyrim 정상 종료 진단 리포트 — SkyrimDiag" : "🟢 Skyrim Clean-Exit Diagnostic Report — SkyrimDiag")
             : isForcedClose
             ? (_isKorean ? "⚪ Skyrim 강제 종료 중 오류 리포트 — SkyrimDiag" : "⚪ Skyrim Forced-Close Error Report — SkyrimDiag")
+            : isProcessExitCrash
+            ? T("⚪ Skyrim Process-Exit Error Report — SkyrimDiag", "⚪ Skyrim 프로세스 종료 중 오류 리포트 — SkyrimDiag")
             : isSlowShutdown
             ? (_isKorean ? "⚪ Skyrim 느린 종료 리포트 — SkyrimDiag" : "⚪ Skyrim Slow-Shutdown Report — SkyrimDiag")
             : isSnapshotLike
@@ -172,7 +190,7 @@ internal sealed partial class MainWindowViewModel
             }
         }
 
-        if (summary.ActionableCandidates.Count > 0)
+        if (!isProcessExitCrash && summary.ActionableCandidates.Count > 0)
         {
             var primaryCandidate = summary.ActionableCandidates[0];
             var readingPathLabel = IsStrongStandaloneCallstackCandidate(primaryCandidate)
@@ -188,7 +206,7 @@ internal sealed partial class MainWindowViewModel
                 lines.Add($"⚖️ {BuildConflictCandidateLine(summary.ActionableCandidates[1])}");
             }
         }
-        else if (summary.CulpritRef is { } topEspRef)
+        else if (!isProcessExitCrash && summary.CulpritRef is { } topEspRef)
         {
             var espLabel = !string.IsNullOrWhiteSpace(topEspRef.FormId)
                 ? $"{topEspRef.EspName} [{topEspRef.FormId}]"
@@ -202,14 +220,18 @@ internal sealed partial class MainWindowViewModel
             }
             lines.Add($"🧩 {(_isKorean ? "CrashLogger 기준" : "CrashLogger context")}: {BuildCrashLoggerContextSummary(summary)}");
         }
-        else if (summary.Suspects.Count > 0)
+        else if (!isProcessExitCrash && summary.Suspects.Count > 0)
         {
             var top = summary.Suspects[0];
             var conf = !string.IsNullOrWhiteSpace(top.Confidence) ? top.Confidence : "?";
             lines.Add($"📌 {(_isKorean ? (isSnapshotLike ? "참고 후보" : "유력 후보") : (isSnapshotLike ? "Reference candidate" : "Primary suspect"))}: {top.Module} ({conf})");
         }
 
-        if (!string.IsNullOrWhiteSpace(summary.CrashBucketKey))
+        if (isProcessExitCrash)
+        {
+            lines.Add(T("🔍 Category: PROCESS_EXIT_CRASH", "🔍 분류: 프로세스 종료 중 오류"));
+        }
+        else if (!string.IsNullOrWhiteSpace(summary.CrashBucketKey))
         {
             var typeLabel = isFilteredCleanExit || isForcedClose || isSlowShutdown || isSnapshotLike
                 ? (_isKorean ? "분류" : "Category")
@@ -230,7 +252,8 @@ internal sealed partial class MainWindowViewModel
 
         if (!string.IsNullOrWhiteSpace(summary.ModulePlusOffset))
         {
-            lines.Add($"📍 Module+Offset: {summary.ModulePlusOffset}");
+            var label = isProcessExitCrash ? T("Cleanup fault location", "정리 중 오류 위치") : "Module+Offset";
+            lines.Add($"📍 {label}: {summary.ModulePlusOffset}");
         }
 
         if (!string.IsNullOrWhiteSpace(summary.SummarySentence))
