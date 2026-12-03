@@ -1,7 +1,8 @@
 """Tests for scripts/write_analyzer_build.py (ADR-0020).
 
 The viewer analyzes a dump again when its saved summary has another build id,
-so the id must move with the analyzer's code and data and with nothing else.
+so the id must move with the analyzer's code and data, and not with line
+endings, docs or the viewer.
 """
 
 import sys

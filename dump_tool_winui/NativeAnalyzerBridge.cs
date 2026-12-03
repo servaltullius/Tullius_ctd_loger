@@ -27,8 +27,10 @@ internal static class NativeAnalyzerBridge
         {
             return Marshal.PtrToStringUTF8(SkyrimDiagAnalyzerBuild()) ?? string.Empty;
         }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        catch (Exception ex)
         {
+            // Any failure: Lazy would keep throwing it, and every saved
+            // analysis would be redone each time it is opened.
             Debug.WriteLine($"Analyzer build lookup failed: {ex.GetType().Name}: {ex.Message}");
             return string.Empty;
         }
