@@ -145,6 +145,7 @@ else
     "scripts/release_contract.py"
     "scripts/smoke_release_zip.py"
     "scripts/verify_release_zip.py"
+    "scripts/write_analyzer_build.py"
     "scripts/write_build_provenance.py"
     "scripts/analyze_bucket_quality.py"
     "scripts/verify_release_gate.sh"
