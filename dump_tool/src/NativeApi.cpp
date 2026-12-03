@@ -1,6 +1,7 @@
 #include "NativeApi.h"
 
 #include "Analyzer.h"
+#include "AnalyzerBuild.h"
 #include "DumpToolStartupUtil.h"
 #include "OutputWriter.h"
 #include "Utf.h"
@@ -41,6 +42,11 @@ std::wstring DescribeStdException(const std::exception& ex)
 }
 
 }  // namespace
+
+const char* __stdcall SkyrimDiagAnalyzerBuild()
+{
+  return skydiag::dump_tool::AnalyzerBuild();
+}
 
 int __stdcall SkyrimDiagAnalyzeDumpW(
   const wchar_t* dumpPath,

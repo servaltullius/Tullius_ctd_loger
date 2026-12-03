@@ -1,5 +1,6 @@
 #include "OutputWriterPipeline.h"
 
+#include "AnalyzerBuild.h"
 #include "DumpObjects.h"
 #include "GameLockWait.h"
 #include "JsonValue.h"
@@ -132,6 +133,8 @@ nlohmann::json BuildSummaryJson(
   // The viewer analyzes a dump again when its saved summary is older than
   // itself, so fields added since then show without pressing Analyze.
   summary["analyzer_version"] = kAnalyzerVersion;
+  // Additive: tells builds of one version apart (two RCs), ADR-0020.
+  summary["analyzer_build"] = AnalyzerBuild();
   summary["dump_path"] = WideToUtf8(MaybeRedactPath(r.dump_path, redactPaths));
   summary["dump_identity"] = DumpIdentityJson(r.dump_identity);
   summary["pid"] = r.pid;

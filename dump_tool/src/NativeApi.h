@@ -15,4 +15,7 @@ __declspec(dllexport) int __stdcall SkyrimDiagAnalyzeDumpW(
   wchar_t* errorBuf,
   int errorBufChars);
 
+// The analyzer_build this DLL writes to summaries (ASCII, static storage).
+__declspec(dllexport) const char* __stdcall SkyrimDiagAnalyzerBuild();
+
 }
