@@ -106,15 +106,18 @@ struct Record
 // (0x80000000 range) are what debuggers and some hooks raise on purpose.
 bool IsErrorCode(std::uint32_t code);
 
-// The earliest error exception being dispatched on a walk that starts at the
+enum class Severity { kErrorsOnly, kAny };
+
+// The earliest matching exception being dispatched on a walk that starts at the
 // reported exception's own context. Frame i (i >= 1) is the dispatcher when
 // it may be one, a CONTEXT (CONTEXT_AMD64 with CONTEXT_CONTROL, the user code
 // segment) lies at its stack pointer with a Rip in user space that is frame
 // i+1's pc (any such Rip for the walk's last frame) and a Rsp above it, and
 // the first EXCEPTION_RECORD at that Rip, 8-byte aligned in
-// kRecordSearchBytes after the CONTEXT, has an error code. With more than one
-// dispatcher on the walk, the deepest one (the first exception) wins.
-std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadMemory& read);
+// kRecordSearchBytes after the CONTEXT has the requested severity. With more
+// than one matching dispatcher, the deepest one (the first exception) wins.
+std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadMemory& read,
+                                   Severity severity = Severity::kErrorsOnly);
 
 // True when module (a file name, any case) has frames only on the handler's
 // side of the dispatcher.

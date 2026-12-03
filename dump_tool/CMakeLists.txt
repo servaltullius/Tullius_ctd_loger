@@ -24,6 +24,7 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/AnalyzerInternalsStackScan.cpp
   src/AnalyzerInternalsWct.cpp
   src/AnalyzerInternalsStackwalk.cpp
+  src/ProcessExit.cpp
   src/AnalyzerInternalsStackwalkDumpImage.cpp
   src/AnalyzerInternalsStackwalkFormat.cpp
   src/AnalyzerInternalsStackwalkScoring.cpp

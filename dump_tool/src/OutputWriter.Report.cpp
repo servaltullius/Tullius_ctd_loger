@@ -56,6 +56,9 @@ std::string BuildReportText(
     return recommendation.substr(start);
   };
   const auto buildCrashLoggerReadingPath = [&]() -> std::wstring {
+    if (r.process_exit.detected) {
+      return {};
+    }
     if (r.crash_logger_direct_fault_eligible && !r.crash_logger_direct_fault_module.empty()) {
       return en
         ? (L"Crash Logger frame first (direct DLL fault): " + r.crash_logger_direct_fault_module)
@@ -130,6 +133,10 @@ std::string BuildReportText(
     std::snprintf(seconds, sizeof(seconds), "%.1f", r.forced_close.seconds_before_crash);
     rpt << (en ? "Classification: FORCED_CLOSE (not a CTD; " : "분류: 강제 종료 (CTD 아님; ") << r.forced_close.kind
         << (en ? ", " : ", 오류 ") << seconds << (en ? " s before the error)" : "초 전)") << "\n";
+  }
+  if (r.process_exit.detected) {
+    rpt << (en ? "Classification: PROCESS_EXIT_CRASH"
+               : "분류: 프로세스 종료 중 오류") << "\n";
   }
   if (r.quit_before_freeze.detected) {
     // ADR-0035: a freeze after the game's quit flag, not a freeze in play.
@@ -346,7 +353,10 @@ std::string BuildReportText(
     rpt << "\n";
   }
   if (!r.inferred_mod_name.empty()) {
-    rpt << (en ? "InferredMod: " : "추정 모드: ") << WideToUtf8(r.inferred_mod_name) << "\n";
+    const char* label = r.process_exit.detected
+      ? (en ? "Cleanup fault mod: " : "정리 중 오류가 난 모드: ")
+      : (en ? "InferredMod: " : "추정 모드: ");
+    rpt << label << WideToUtf8(r.inferred_mod_name) << "\n";
   }
   if (!r.crash_logger_log_path.empty()) {
     rpt << (en ? "CrashLoggerLog: " : "Crash Logger 로그: ") << WideToUtf8(MaybeRedactPath(r.crash_logger_log_path, redactPaths)) << "\n";
@@ -468,7 +478,9 @@ std::string BuildReportText(
     rpt << "\n";
   }
   rpt << (en ? "Suspects: " : "후보 개수: ") << r.suspects.size() << "\n";
-  rpt << (en ? "SuspectsFromStackwalk: " : "콜스택 기반 후보: ") << (r.suspects_from_stackwalk ? "1" : "0") << "\n";
+  if (!r.process_exit.detected) {
+    rpt << (en ? "SuspectsFromStackwalk: " : "콜스택 기반 후보: ") << (r.suspects_from_stackwalk ? "1" : "0") << "\n";
+  }
   if (r.freeze_analysis.has_analysis) {
     const auto freezeWct = internal::TryParseWctFreezeSummary(r.wct_json_utf8);
     rpt << "FreezeAnalysis: "

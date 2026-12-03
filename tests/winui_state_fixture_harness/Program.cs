@@ -357,6 +357,7 @@ internal static class Program
             await CheckSecondFaultAndHelperLogResolution(root);
             await CheckDumpIdentityReuseAndSharedRead(root);
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
+            await CheckProcessExitPresentation(root);
 
             Console.WriteLine("winui_state_fixture_harness: OK");
             return 0;
@@ -913,6 +914,72 @@ internal static class Program
         var state = new DumpDiscoveryState { RegisteredRoots = new List<string> { dir } };
         var dumps = DumpDiscoveryService.DiscoverRecentDumps(state, currentDumpPath: null, isKorean: false);
         Require(dumps.Count >= 18, $"default recent-dump discovery cap must show at least 18 dumps, got {dumps.Count}");
+    }
+
+    private static async Task CheckProcessExitPresentation(string root)
+    {
+        var dir = Path.Combine(root, "process_exit");
+        Directory.CreateDirectory(dir);
+        var dump = Path.Combine(dir, "SkyrimDiag_Crash_20261204_035540_780.dmp");
+        await File.WriteAllBytesAsync(dump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        var identity = await DumpIdentityContract.ComputeAsync(dump, CancellationToken.None);
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        node["analysis"]!["is_process_exit_crash"] = true;
+        node["exception"] = new JsonObject
+        {
+            ["module_plus_offset"] = "Precision.dll+0x10",
+            ["inferred_mod_name"] = "Precision",
+        };
+        // Even if a saved summary contains old candidate data, the viewer
+        // should display the classification and the cleanup location.
+        node["suspects"] = new JsonArray(new JsonObject
+        {
+            ["module_filename"] = "Precision.dll",
+            ["confidence"] = "Medium",
+        });
+        node["next_action_index"] = 0;
+        var summaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dump, dir);
+        foreach (var korean in new[] { false, true })
+        {
+            var headline = korean ? "게임이 켜지는 도중에 종료되면서 오류가 났습니다." : "An error happened while the game was closing.";
+            var action = korean ? "작업 관리자에서 SkyrimSE.exe를 끝내고 다시 켜 보세요." : "End SkyrimSE.exe in Task Manager and try again.";
+            node["quick_answer"] = new JsonObject
+            {
+                ["kind"] = "process_exit_crash",
+                ["case"] = "process_exit_crash",
+                ["likelihood"] = "none",
+                ["headline"] = headline,
+                ["action"] = action,
+            };
+            node["summary_sentence"] = headline;
+            node["recommendations"] = new JsonArray((korean ? "[프로세스 종료] " : "[Process exit] ") + action);
+            await File.WriteAllTextAsync(summaryPath, node.ToJsonString());
+            var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
+            var vm = new MainWindowViewModel(isKorean: korean) { CurrentDumpPath = dump };
+            vm.PopulateSummary(summary);
+            var classification = korean ? "프로세스 종료 중 오류" : "PROCESS_EXIT_CRASH";
+            var cleanup = korean ? "정리 중 오류 위치: " : "Cleanup fault location: ";
+            Require(vm.BucketText == (korean ? "분류: " : "Classification: ") + classification && vm.ModuleText == cleanup + "Precision.dll+0x10",
+                "viewer shows the process-exit classification and separates the cleanup location");
+            Require(vm.Suspects.Count == 1 && vm.ModNameText.Length == 0 &&
+                    vm.Suspects[0].Module == (korean ? "프로세스 종료 중 오류" : "Error during process exit") &&
+                    vm.Suspects[0].Reason.Contains(korean ? "오류가 난 위치만으로" : "Its location alone"),
+                "the viewer shows one explanation instead of a module candidate");
+            Require(vm.QuickActionsValue == action, "the viewer shows the process-exit next action");
+            var community = vm.BuildCommunityShareText()!;
+            var clipboard = vm.BuildSummaryClipboardText()!;
+            foreach (var text in new[] { community, clipboard })
+            {
+                Require(text.Contains(classification) && text.Contains(action) &&
+                        text.Contains(cleanup + "Precision.dll+0x10") &&
+                        !text.Contains("Primary suspect") && !text.Contains("유력 후보") &&
+                        !text.Contains(vm.Suspects[0].Reason) &&
+                        !text.Contains("Disable") && !text.Contains("끄거나"),
+                    "sharing retains classification, cleanup location, and shutdown guidance");
+            }
+            Require(!community.Contains("CTD Report") && !clipboard.Contains("Inferred mod"),
+                "sharing names no in-play crash or suspected mod");
+        }
     }
 
     private static void Require(bool condition, string message)

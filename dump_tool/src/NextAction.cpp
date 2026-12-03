@@ -32,6 +32,7 @@ struct PriorityKind
 //   provide (the menu logo of a large load order).
 constexpr PriorityKind kPriorityKinds[] = {
   { "forced_close", 0 },
+  { "process_exit_crash", 0 },
   { "slow_shutdown", 0 },
   { "crash_logger_later_crash", 0 },
   { "known_cause", 1 },

@@ -1031,6 +1031,59 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
     answer.action = en ? L"Nothing to do." : L"따로 할 일은 없습니다.";
     return answer;
   }
+  if (r.process_exit.detected) {
+    using Initiator = ProcessExitInfo::Initiator;
+    const auto& exit = r.process_exit;
+    answer.kind = "process_exit_crash";
+    answer.case_id = "process_exit_crash";
+    if (exit.initiator == Initiator::kModule) {
+      const auto caller = exit.initiator_mod.empty()
+        ? exit.initiator_module
+        : exit.initiator_mod + L" (" + exit.initiator_module + L")";
+      answer.headline = en
+        ? L"An error happened while the game was closing. The call to close it came from " + caller +
+          L". It may have intercepted a request to quit."
+        : L"게임이 종료되는 과정에서 오류가 났습니다. 종료를 호출한 곳은 " + caller +
+          L"입니다. 다른 종료 요청을 가로챈 것일 수도 있습니다.";
+      answer.action = en
+        ? L"Check that mod's log, settings, and required versions. If it keeps happening, share this report."
+        : L"그 모드의 로그와 설정, 필요한 버전을 확인해 보세요. 되풀이되면 이 리포트를 공유하세요.";
+      return answer;
+    }
+
+    const std::wstring unexpectedExit = en
+      ? L"If you closed the game yourself, there is nothing to do. If it closed on its own, share this report."
+      : L"직접 껐다면 따로 할 일은 없습니다. 끄지 않았는데 꺼졌다면 이 리포트를 공유하세요.";
+    const std::wstring existingSkyrim = en
+      ? L"If a Skyrim window is already open, return to it or save and close it before restarting. "
+        L"If there is no window but SkyrimSE.exe is still in Task Manager, end it there."
+      : L"이미 켜진 스카이림 창이 있으면 그쪽으로 돌아가거나, 저장하고 끈 뒤 다시 켜세요. "
+        L"창이 없는데 작업 관리자에 SkyrimSE.exe가 남아 있으면 그때 끝내세요.";
+    if (exit.initiator == Initiator::kUnknown) {
+      answer.headline = en
+        ? L"An error happened while the game was closing. This dump does not show why it closed."
+        : L"게임이 종료되는 도중에 난 오류입니다. 종료된 이유는 이 덤프만으로 알 수 없습니다.";
+      answer.action = unexpectedExit;
+      if (exit.during_startup) {
+        answer.action += (en ? L" One possibility is that Skyrim was already running. "
+                             : L" 다른 스카이림이 이미 켜져 있었을 수 있습니다. ") + existingSkyrim;
+      }
+    } else if (exit.during_startup) {
+      answer.headline = en
+        ? L"The game closed on its own during startup and hit an error while closing. This was not a crash during play."
+        : L"게임이 켜지는 도중에 스스로 종료되면서 난 오류입니다. 플레이 중에 튕긴 CTD가 아닙니다.";
+      answer.action = (en ? L"If Skyrim is already running, a second launch closes right away. "
+                          : L"스카이림이 이미 켜져 있으면 새로 켠 게임은 바로 꺼집니다. ") + existingSkyrim +
+        (en ? L" If it keeps happening, share this report when asking for help."
+            : L" 되풀이되면 도움을 요청할 때 이 리포트를 공유하세요.");
+    } else {
+      answer.headline = en
+        ? L"An error happened while the game was closing. This was not a crash during play. Saves are usually unaffected."
+        : L"게임이 종료되는 과정에서 난 오류입니다. 플레이 중에 튕긴 CTD가 아닙니다. 세이브에는 보통 영향이 없습니다.";
+      answer.action = unexpectedExit;
+    }
+    return answer;
+  }
   if (ctx.isSlowShutdown) {
     // ADR-0035: no lead and no "how it crashed" line, as for a forced close.
     answer.kind = "slow_shutdown";

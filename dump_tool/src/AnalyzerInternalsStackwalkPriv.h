@@ -1,12 +1,14 @@
 #pragma once
 
 #include "AnalyzerInternals.h"
+#include "EarlierException.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -118,15 +120,17 @@ public:
     std::string name;
   };
 
-  DumpImageData(const MinidumpMemoryView& memory, const std::vector<minidump::ModuleInfo>& modules);
+  DumpImageData(const MinidumpMemoryView& memory, const std::vector<minidump::ModuleInfo>& modules,
+                bool allowLocalFallback = false);
 
   // x64 unwind entry covering addr from the dump's .pdata, or nullptr. The
   // pointer stays valid for the next 15 calls.
   const RUNTIME_FUNCTION* FindFunctionEntry(std::uint64_t addr) const;
 
-  // Named exports from the dump's export directory, sorted by RVA; forwarders
-  // are left out.
-  std::vector<Export> ReadExports(const minidump::ModuleInfo& module) const;
+  // Named exports sorted by RVA, from the dump and optionally a matching
+  // local image. Forwarders are left out.
+  std::vector<Export> ReadExports(const minidump::ModuleInfo& module,
+                                  std::span<const std::string_view> wanted = {}) const;
 
 private:
   struct Directories
@@ -142,7 +146,8 @@ private:
   const minidump::ModuleInfo* ModuleFor(std::uint64_t addr) const;
   const Directories& DirectoriesFor(const minidump::ModuleInfo& module) const;
 
-  const MinidumpMemoryView* memory_ = nullptr;  // read via ReadDump (dump ranges only)
+  const MinidumpMemoryView* memory_ = nullptr;
+  bool allow_local_fallback_ = false;
   const std::vector<minidump::ModuleInfo>* modules_ = nullptr;
   mutable std::unordered_map<std::uint64_t, Directories> directories_;
   mutable std::array<RUNTIME_FUNCTION, 16> entries_{};
@@ -174,6 +179,12 @@ struct SymSession
   ~SymSession();
 };
 
+// A return address can be just past the function containing the call.
+constexpr std::uint64_t PcForFunctionLookup(std::uint64_t pc, std::uint64_t moduleBase, bool returnAddress)
+{
+  return returnAddress && pc > moduleBase ? pc - 1u : pc;
+}
+
 // Start of the function containing pc, following chained unwind entries to
 // the primary one (a function split into fragments). Uses the same .pdata as
 // the stack walk: a matching local image, else the dump's own. nullopt for a
@@ -191,6 +202,15 @@ void EnsureDumpExportSymbolsForAddresses(
   const std::vector<std::uint64_t>& pcs,
   std::unordered_set<std::uint64_t>& loadedVirtualBases,
   std::size_t maxFrames = 0);
+
+ProcessExitInfo FindProcessExit(
+  HANDLE process,
+  const MinidumpMemoryView& mem,
+  const std::vector<minidump::ModuleInfo>& modules,
+  const std::vector<std::uint64_t>& pcs,
+  const std::vector<earlier_exception::Frame>& exceptionFrames,
+  const earlier_exception::ReadMemory& readStack,
+  const AnalysisResult& out);
 
 // Why a walk stopped. kWalkEnded and kNoProgress are DbgHelp's own end
 // (normally the thread start); the others cut the stack short.
