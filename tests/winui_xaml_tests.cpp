@@ -605,13 +605,13 @@ static void TestWinUiShowsQuickAnswerFirst()
   RequireContains(cs, "QuickAnswerCard.Visibility = _vm.HasQuickAnswer", "Rendering must show the card only with a quick answer.");
   RequireContains(cs, "T(\"Quick answer\", \"빠른 답\")", "The card label must be localized.");
   RequireContains(cs,
-    "if (summary.NeedsReanalysisFor(\n"
+    "var needsReanalysis = summary.NeedsReanalysisFor(\n"
     "                        typeof(MainWindow).Assembly.GetName().Version,\n"
-    "                        NativeAnalyzerBridge.AnalyzerBuild))",
+    "                        NativeAnalyzerBridge.AnalyzerBuild);",
     "A saved summary from an older analyzer or another build must be analyzed again, not reused.");
   RequireContains(cs, "Path.Combine(outDir, \"crash_history.json\"),",
     "The viewer reads the save-load history next to the summary (ADR-0025).");
-  RequireContains(cs, "summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint)",
+  RequireContains(cs, "summary.DumpIdentity.Sha256) != summary.SaveLoadHistoryFingerprint;",
     "A saved summary judged on another save-load history must be analyzed again (ADR-0025).");
 
   const auto vm = ReadMainWindowViewModelText(repoRoot);
@@ -631,6 +631,22 @@ void TestWinUiAnalysisCancellationAndRootNormalizationGuards()
     analysisCs,
     "bool IsCurrentAnalysis() => ReferenceEquals(_analysisCts, analysisCts);",
     "AnalyzeAsync must guard post-await UI updates against stale superseded invocations.");
+  // A saved analysis that had to be redone is shown when the new one gives no
+  // result, and never over a new result.
+  const auto analyzeStart = analysisCs.find("private async Task AnalyzeAsync(");
+  const auto analyzeEnd = analysisCs.find("private void RenderSummary(", analyzeStart);
+  assert(analyzeStart != std::string::npos && analyzeEnd != std::string::npos);
+  const auto analyzeBody = analysisCs.substr(analyzeStart, analyzeEnd - analyzeStart);
+  RequireNotContains(analyzeBody, "SetBusy(false, T(\"Analysis canceled.\"",
+    "A canceled analysis must fall back to the saved one.");
+  RequireNotContains(analyzeBody, "SetBusy(false, T(\"Analysis failed: \"",
+    "A failed analysis must fall back to the saved one.");
+  const auto replaced = analyzeBody.find("outdated = null;  // replaced from here on");
+  const auto rendered = analyzeBody.find("RenderSummary(summary, postLoad.Companions);");
+  if (replaced == std::string::npos || rendered == std::string::npos || replaced > rendered) {
+    std::cerr << "A new result must not be replaced by the saved analysis.\n";
+    std::exit(1);
+  }
 
   const auto storeCs = ReadAllText(repoRoot / "dump_tool_winui" / "DumpDiscoveryStore.cs");
   const auto serviceCs = ReadAllText(repoRoot / "dump_tool_winui" / "DumpDiscoveryService.cs");
