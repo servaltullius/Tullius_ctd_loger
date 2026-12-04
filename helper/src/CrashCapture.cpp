@@ -39,7 +39,17 @@
 namespace skydiag::helper::internal {
 void WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReason reason, DWORD exitCode)
 {
-  WriteTextFileUtf8(outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt", BuildWerFallbackHintText(reason, exitCode));
+  // Nothing removes the file, so it says when it was written.
+  SYSTEMTIME now{};
+  GetLocalTime(&now);
+  char written[192]{};
+  std::snprintf(
+    written,
+    sizeof(written),
+    "Written %04u-%02u-%02u %02u:%02u:%02u (local time). This file stays after later game sessions, so check that "
+    "this is the session you are looking into.\n",
+    now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+  WriteTextFileUtf8(outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt", written + BuildWerFallbackHintText(reason, exitCode));
 }
 
 namespace {

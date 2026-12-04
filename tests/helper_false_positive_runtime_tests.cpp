@@ -879,8 +879,8 @@ void TestHandleProcessExitTick_DoesNotReReportAReleasedThreadDumpFault()
     log.find("closed while not responding") == std::string::npos,
     "Only Windows' not-responding exit code is called a close");
   Require(
-    log.find("no dump was attempted") == std::string::npos,
-    "A hang was captured, so the log must not claim that no dump was attempted");
+    log.find("no crash dump was attempted") == std::string::npos,
+    "A hang was captured, so the log must not claim that no crash dump was attempted");
 
   CloseHandle(proc.crashEvent);
   proc.crashEvent = nullptr;
@@ -1535,7 +1535,7 @@ void TestHandleProcessExitTick_AbnormalExitHintOnlyForAResponsiveGame()
       Require(log.find("closed while not responding") == std::string::npos, c.name);
       Require(log.find("stopped responding and then exited") == std::string::npos, c.name);
     } else {
-      Require(log.find("no dump was attempted") == std::string::npos, c.name);
+      Require(log.find("no crash dump was attempted") == std::string::npos, c.name);
       if (c.exitCode == 0xCFFFFFFFu) {
         AssertContains(log, "closed while not responding", c.name);
         AssertContains(log, "closed by Windows as not responding", c.name);

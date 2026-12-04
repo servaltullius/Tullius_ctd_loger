@@ -23,6 +23,7 @@ void ResetHangCaptureEpisode(HangCaptureState* state)
     return;
   }
   state->hangCapturedThisEpisode = false;
+  state->hangCaptureFailedThisEpisode = false;
   state->modalDialogSeenThisEpisode = false;
   state->hangSuppressedNotForegroundThisEpisode = false;
   state->hangSuppressedForegroundGraceThisEpisode = false;
@@ -142,6 +143,7 @@ bool SuppressHangAndLogIfNeeded(
   if (hangSup.reason == skydiag::helper::HangSuppressionReason::kForegroundResponsive &&
       skydiag::helper::IsHangSuppressionLiftedByModalDialog(
         hangSup.reason, !skydiag::helper::CaptureModalDialogs(proc.pid).empty())) {
+    state->modalDialogSeenThisEpisode = true;
     if (!state->hangSuppressionLiftedForDialogThisEpisode) {
       state->hangSuppressionLiftedForDialogThisEpisode = true;
       AppendLogLine(
