@@ -7,6 +7,7 @@
 #include "JsonValue.h"
 #include "MainThreadWait.h"
 #include "GpuDriverLog.h"
+#include "DisplayChanges.h"
 #include "MemorySnapshot.h"
 #include "NextAction.h"
 #include "OutputWriterInternals.h"
@@ -536,6 +537,30 @@ nlohmann::json BuildSummaryJson(
       { "problems", GpuDriverProblemCount(log) },
       { "events", std::move(events) },
     };
+  }
+  if (const auto& log = r.display_changes) {
+    auto& record = summary["display_changes"];
+    record = {
+      { "sampled_since_sec", log->sampledSinceSec },
+      { "last_sample_sec", log->lastSampleSec },
+      { "total", log->total },
+      { "covers_last_heartbeat", log->CoversLastHeartbeat() },
+    };
+    if (const auto* change = ReportedDisplayChange(*log)) {
+      const auto modesJson = [](const std::vector<DisplayModeRow>& modes) {
+        auto rows = nlohmann::json::array();
+        for (const auto& mode : modes) {
+          rows.push_back({ { "width", mode.width }, { "height", mode.height }, { "hz", mode.hz }, { "primary", mode.primary } });
+        }
+        return rows;
+      };
+      record["reported_change"] = {
+        { "after_sec", change->afterSec },
+        { "by_sec", change->bySec },
+        { "before", modesJson(change->before) },
+        { "after", modesJson(change->after) },
+      };
+    }
   }
 
   if (!r.problematic_modules.empty()) {

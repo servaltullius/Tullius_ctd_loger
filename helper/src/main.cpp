@@ -17,6 +17,7 @@
 #include "AddressLibraryFile.h"
 #include "CaptureCommon.h"
 #include "CompatibilityPreflight.h"
+#include "DisplayChangeWatcher.h"
 #include "HelperCommon.h"
 #include "HelperMainInternal.h"
 #include "HelperLog.h"
@@ -181,6 +182,7 @@ static int RunHelper(int argc, wchar_t** argv)
     }
 
     skydiag::helper::internal::RegisterManualCaptureHotkeyIfEnabled(cfg, proc, outBase);
+    skydiag::helper::internal::DisplayChanges().Start();
 
     LARGE_INTEGER attachNow{};
     QueryPerformanceCounter(&attachNow);
@@ -221,6 +223,7 @@ static int RunHelper(int argc, wchar_t** argv)
       &adaptiveLoadingThresholdSec,
       attachNowQpc,
       &loopState);
+    skydiag::helper::internal::DisplayChanges().Stop();
     skydiag::helper::internal::ShutdownLoopState(cfg, proc, outBase, &loopState);
   }
   ShutdownRetentionWorker();
