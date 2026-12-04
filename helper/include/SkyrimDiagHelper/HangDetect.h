@@ -13,6 +13,9 @@ struct HangDecision {
   double secondsSinceHeartbeat = 0.0;
   std::uint32_t thresholdSec = 0;
   bool isLoading = false;
+  // When secondsSinceHeartbeat was taken, in QPC seconds; none before the first
+  // heartbeat.
+  std::optional<double> evaluatedAtQpcSec;
 };
 
 HangDecision EvaluateHang(

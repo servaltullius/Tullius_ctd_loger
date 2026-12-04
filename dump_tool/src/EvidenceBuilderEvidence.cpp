@@ -345,6 +345,7 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
   BuildProblematicModuleEvidence(r, lang, ctx);
   BuildMemoryEvidence(r, lang, ctx);
   BuildGpuDriverEvidence(r, lang, ctx);
+  BuildDisplayChangeEvidence(r, lang, ctx);
   BuildHitchAndFreezeEvidence(r, lang, ctx);
   BuildModuleClassificationEvidence(r, lang, ctx);
 

@@ -17,6 +17,7 @@ void BuildResourceEvidence(AnalysisResult& r, i18n::Language lang, const Evidenc
 void BuildProblematicModuleEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildMemoryEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildGpuDriverEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
+void BuildDisplayChangeEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildHitchAndFreezeEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildModuleClassificationEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);

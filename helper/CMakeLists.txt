@@ -11,6 +11,8 @@ add_executable(${PROJECT_NAME}
   src/CrashEtwCapture.cpp
   src/CrashCapture.cpp
   src/CrashObjectMemory.cpp
+  src/DisplayChangeHistory.cpp
+  src/DisplayChangeWatcher.cpp
   src/GpuDriverEvents.cpp
   src/GpuMemory.cpp
   src/ModuleUnwindMemory.cpp
@@ -54,6 +56,8 @@ add_executable(${PROJECT_NAME}
   src/BlackboxCursor.h
   src/CompatibilityPreflight.h
   src/CrashObjectMemory.h
+  src/DisplayChangeHistory.h
+  src/DisplayChangeWatcher.h
   src/EventLogCommon.h
   src/GpuDriverEvents.h
   src/GpuMemory.h
