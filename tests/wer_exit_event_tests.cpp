@@ -490,6 +490,7 @@ void TestQueryStringAndRetryBehavior()
   assert(!ShouldRetryWerExitEventQuery(0xC0000005u, WerExitQueryStatus::kQueryFailed));
   assert(!ShouldRetryWerExitEventQuery(0xBFFFFFFFu, WerExitQueryStatus::kNotFound));
   assert(ShouldRetryWerExitEventQuery(0xC0000000u, WerExitQueryStatus::kNotFound));
+  assert(!ShouldRetryWerExitEventQuery(0xFFFFFFFFu, WerExitQueryStatus::kNotFound));
 }
 
 void TestTargetBranchPolicy()

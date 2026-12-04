@@ -353,6 +353,7 @@ struct HeldHangExit
   bool viewerCleared = false;
   bool heldAtCapture = false;
   bool slowShutdownAtExit = false;
+  bool werHintWritten = false;
   std::string log;
 };
 
@@ -484,6 +485,7 @@ HeldHangExit CaptureHangThenExit(
   result.viewerCleared = loop.pendingHangViewerDumpPath.empty();
   result.heldAtCapture = heldAtCapture;
   result.slowShutdownAtExit = loop.slowShutdownAtExit;
+  result.werHintWritten = skydiag::tests::runtime::FileExists(outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt");
   result.log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
   ShutdownRetentionWorker();
   TerminateChildProcess(&child);
@@ -616,6 +618,32 @@ void TestGameplayCaptureThenTheGamesExitIsASlowShutdown()
   Require(r.slowShutdownAtExit, "seen in its exit, then a normal exit: a slow shutdown");
   AssertContains(r.log, "The game entered its exit after the hang capture", "the exit is noted");
   AssertContains(r.log, "Suppressed hang viewer launch", "no freeze viewer for it");
+}
+
+void TestGameplayCaptureThenTheGameIsTerminatedDuringExit()
+{
+  auto cfg = MakeHangTestConfig();
+  cfg.enableWerDumpFallbackHint = true;
+  cfg.autoOpenViewerOnHang = true;
+  cfg.autoOpenHangAfterProcessExit = true;
+  cfg.autoOpenHangDelayMs = 0u;
+  // An existing directory makes the viewer launch fail without running a viewer.
+  cfg.dumpToolExe = std::filesystem::current_path().wstring();
+
+  for (const DWORD exitCode : { 1ul, 0xFFFFFFFFul }) {
+    const auto r = CaptureHangThenExit(
+      cfg, exitCode, L"skydiag_hang_play_then_terminated", skydiag::kState_None, BeforeExit::kHangTick);
+    const auto& log = r.log;
+    const auto capture = log.find("Hang dump written");
+    const auto queued = log.find("Queued hang dump for viewer auto-open on process exit.");
+    const auto closing = log.find("The game entered its exit after the hang capture (1 thread left)");
+    const auto exited = log.find("The game stopped responding and then exited (exit_code=" + std::to_string(exitCode));
+    Require(capture < queued && queued < closing && closing < exited && exited != std::string::npos,
+            "the game was captured, seen closing, and classified as terminated after a freeze");
+    Require(log.find("while it was still closing") == std::string::npos, "the hang capture was not skipped");
+    Require(!r.slowShutdownAtExit && r.dumps == 1u, "the forced exit keeps the hang dump");
+    Require(!r.werHintWritten, "the forced exit after a hang writes no WER hint");
+  }
 }
 
 static_assert(skydiag::helper::internal::MayBeSlowShutdown(skydiag::kState_InMenu, false, false), "a menu");
@@ -1568,6 +1596,7 @@ int main()
     SKYDIAG_RUN_TEST(TestHeldHangDump_KeptWhenADialogWasVisible);
     SKYDIAG_RUN_TEST(TestHeldHangDump_EpisodeEndsOnlyWhenTheHeartbeatMoves);
     SKYDIAG_RUN_TEST(TestGameplayCaptureThenTheGamesExitIsASlowShutdown);
+    SKYDIAG_RUN_TEST(TestGameplayCaptureThenTheGameIsTerminatedDuringExit);
     SKYDIAG_RUN_TEST(TestHangAfterAQuitIsASlowShutdownWhateverTheFlags);
     SKYDIAG_RUN_TEST(TestHangAfterAQuitKeptForAnEndedGame);
     SKYDIAG_RUN_TEST(TestHangWithoutAQuitFlagIsNotHeld);

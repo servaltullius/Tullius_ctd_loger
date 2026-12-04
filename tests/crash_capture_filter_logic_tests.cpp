@@ -58,6 +58,12 @@ static_assert(!IsCloseOfUnresponsiveGame(3u, false, true, true, true, false), "a
 static_assert(!IsCloseOfUnresponsiveGame(0xC0000409u, false, true, false, true, false), "an NTSTATUS crash exit code");
 static_assert(IsCloseOfUnresponsiveGame(0xBFFFFFFFu, false, true, false, true, false), "below the NTSTATUS error range");
 static_assert(!IsCloseOfUnresponsiveGame(1u, true, true, false, true, false), "a crash on record");
+static_assert(IsCloseOfUnresponsiveGame(0xFFFFFFFFu, false, true, false, false, false), "killed after a hang capture");
+static_assert(IsCloseOfUnresponsiveGame(0xFFFFFFFFu, false, false, false, true, false), "killed with a stalled heartbeat");
+static_assert(!IsCloseOfUnresponsiveGame(0xFFFFFFFFu, false, false, false, false, false), "a responsive game with exit code -1");
+static_assert(!IsCloseOfUnresponsiveGame(0xFFFFFFFFu, false, true, true, true, false), "a dialog at the hang capture");
+static_assert(!IsCloseOfUnresponsiveGame(0xC0000005u, false, true, false, true, false), "an access violation");
+static_assert(!IsCloseOfUnresponsiveGame(0xE06D7363u, false, true, false, true, false), "a C++ exception");
 // The hang capture was held back because the window still answered (e.g. a
 // plugin's error dialog while the game was in the background).
 static_assert(!IsCloseOfUnresponsiveGame(1u, false, false, false, true, true), "a stalled heartbeat, window answering");
