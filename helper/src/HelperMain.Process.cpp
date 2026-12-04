@@ -46,6 +46,12 @@ const wchar_t* DescribeUnrecordedExit(DWORD exitCode, bool wasClosing)
     return L"It was closed by Windows as not responding. No WER LocalDumps hint, since WER cannot capture a frozen "
            L"game that is ended.";
   }
+  if (exitCode != 1u) {
+    return wasClosing
+      ? L"The exit code alone does not identify the cause. No WER LocalDumps hint for this apparent stalled shutdown."
+      : L"The exit code alone does not identify the cause. No WER LocalDumps hint because the game appeared to have "
+        L"been closed while unresponsive.";
+  }
   if (wasClosing) {
     return L"Either it was ended during a stalled exit (Task Manager or a watchdog), or a crash handler ended a "
            L"crash in the exit: Crash Logger ends a crash it reports with exit code 1. Check for a Crash Logger "
@@ -57,9 +63,11 @@ const wchar_t* DescribeUnrecordedExit(DWORD exitCode, bool wasClosing)
 }
 
 // Whether the heartbeat had already stopped long enough to count as a hang
-// when the exit was observed, with HandleHangTick's thresholds (the configured
-// loading threshold stands in for the adaptive one).
-HeartbeatAtExit ReadHeartbeatAtExit(const HelperConfig& cfg, const AttachedProcess& proc)
+// when the exit was observed, with the same current thresholds as HandleHangTick.
+HeartbeatAtExit ReadHeartbeatAtExit(
+  const HelperConfig& cfg,
+  const AttachedProcess& proc,
+  std::optional<std::uint32_t> adaptiveLoadingThresholdSec)
 {
   HeartbeatAtExit result{};
   if (!proc.shm || proc.shm->header.last_heartbeat_qpc == 0 || proc.shm->header.qpc_freq == 0) {
@@ -69,7 +77,7 @@ HeartbeatAtExit ReadHeartbeatAtExit(const HelperConfig& cfg, const AttachedProce
   QueryPerformanceCounter(&now);
   const std::uint32_t stateFlags = proc.shm->header.state_flags;
   const auto thresholds = skydiag::helper::ComputeHangThresholds(
-    cfg, stateFlags, /*haveLoadingSamples=*/false, /*adaptiveLoadingThresholdSec=*/0u);
+    cfg, stateFlags, adaptiveLoadingThresholdSec.has_value(), adaptiveLoadingThresholdSec.value_or(0u));
   const auto decision = skydiag::helper::EvaluateHang(
     static_cast<std::uint64_t>(now.QuadPart),
     proc.shm->header.last_heartbeat_qpc,
@@ -297,7 +305,7 @@ bool DrainCrashEventBeforeExit(
     // A frozen game that was closed, not a crash handler that ended it.
     const bool frozeAfterRelease = !abandonedRearm &&
       (state->hangState.hangCapturedThisEpisode || exitCode == kExitCodeClosedAsNotResponding ||
-       ReadHeartbeatAtExit(cfg, proc).stalled);
+       ReadHeartbeatAtExit(cfg, proc, state->adaptiveLoadingThresholdSec).stalled);
     // ADR-0032: the plugin reported it as not handled after the release.
     const bool reportedUnhandled = !abandonedRearm && ShouldReportReleasedCrashOnUnhandledSignal(
       IsUnhandledExceptionSignaled(UnhandledEventFor(proc, info, &crash)), crash.releasedCrashTick64, nowTick64);
@@ -344,9 +352,10 @@ bool DrainCrashEventBeforeExit(
             + L" was released in Crash Logger's thread dump window, and the game then exited (exit_code="
             + std::to_wstring(exitCode) + L", " + std::to_wstring(secondsSinceRelease)
             + L" s after the release), but no Crash Logger crash log (crash-*.log) written since was found; not "
-              L"recording it. "
-              L"This is most likely a thread dump of a stuck game that was then ended. If the game crashed "
-              L"instead, Crash Logger's crash-*.log from this time has the details.");
+              L"recording it. This is most likely a thread dump of a stuck game that was then ended."
+            + (exitCode == 1u
+                 ? L" If the game crashed instead, Crash Logger's crash-*.log from this time has the details."
+                 : L""));
         return false;
       }
       crashLogEvidence = L", and Crash Logger wrote " + crashLog->filename().wstring();
@@ -1004,15 +1013,19 @@ bool HandleProcessExitTick(
     if (exitCode != 0 && !state->crashCaptured.latched) {
       const auto& crash = state->crashCaptured;
       const auto& hang = state->hangState;
-      const auto heartbeat = ReadHeartbeatAtExit(cfg, proc);
+      const auto heartbeat = ReadHeartbeatAtExit(cfg, proc, state->adaptiveLoadingThresholdSec);
       if (crash.dumpWriteFailedCrashSeq != 0u) {
-        // The hint written when that dump failed is the guidance that applies.
         if (cfg.enableWerDumpFallbackHint) {
+          // A failed replacement can leave a hint from an earlier session.
+          const bool keepingHint = !crash.dumpFailureWerHintWriteFailed &&
+                                   IsRegularFileForIo(outBase / kWerFallbackHintFilename);
           AppendLogLine(
             outBase,
             L"Abnormal process exit (exit_code=" + std::to_wstring(exitCode) + L") after crash_seq="
               + std::to_wstring(crash.dumpWriteFailedCrashSeq)
-              + L", whose dump could not be written; keeping its WER LocalDumps hint.");
+              + (keepingHint
+                   ? L", whose dump could not be written; keeping its WER LocalDumps hint."
+                   : L", whose dump could not be written; its WER LocalDumps hint is unavailable."));
         }
       } else if (crashOnRecord) {
         // The drain just recorded a fault as post-exit metadata, so the hint
@@ -1070,11 +1083,12 @@ bool HandleProcessExitTick(
         }
       } else {
         if (cfg.enableWerDumpFallbackHint) {
-          WriteWerFallbackHint(outBase, WerFallbackReason::kAbnormalExitWithoutCrash, exitCode);
+          const bool hintWritten = WriteWerFallbackHint(outBase, WerFallbackReason::kAbnormalExitWithoutCrash, exitCode);
           AppendLogLine(
             outBase,
-            L"Abnormal process exit without a recorded crash (no crash dump was attempted); wrote WER LocalDumps fallback guidance: "
-              + (outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt").wstring());
+            std::wstring(L"Abnormal process exit without a recorded crash (no crash dump was attempted); ")
+              + (hintWritten ? L"wrote WER LocalDumps fallback guidance: " : L"could not write WER LocalDumps fallback guidance: ")
+              + (outBase / kWerFallbackHintFilename).wstring());
         }
       }
       // ADR-0038: when the exit had no crash on record (and was not Windows'
@@ -1106,7 +1120,7 @@ bool HandleProcessExitTick(
     {
       // Stalled by the threshold the hang was captured at.
       const auto& hang = state->hangState;
-      const auto heartbeat = ReadHeartbeatAtExit(cfg, proc);
+      const auto heartbeat = ReadHeartbeatAtExit(cfg, proc, state->adaptiveLoadingThresholdSec);
       const bool stalledSinceCapture = heartbeat.known && hang.captureThresholdSecThisEpisode != 0u &&
         heartbeat.secondsSince >= static_cast<double>(hang.captureThresholdSecThisEpisode);
       state->slowShutdownAtExit = IsSlowShutdownAtExit(

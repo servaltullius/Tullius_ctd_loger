@@ -1137,6 +1137,13 @@ if(WIN32)
   target_link_libraries(skydiag_wer_exit_runtime_tests PRIVATE skydiag_helper_runtime_test_support)
   add_test(NAME skydiag_wer_exit_runtime_tests COMMAND skydiag_wer_exit_runtime_tests)
 
+  add_executable(skydiag_exit_hint_regression_tests exit_hint_regression_tests.cpp)
+  target_link_libraries(skydiag_exit_hint_regression_tests PRIVATE skydiag_helper_runtime_test_support)
+  foreach(case IN ITEMS hang_dialog exit_hint_write_failure crash_hint_write_failure adaptive_loading
+      adaptive_released_crash held_dump_threshold exit_code_three hint_text)
+    add_test(NAME skydiag_exit_hint_${case} COMMAND skydiag_exit_hint_regression_tests ${case})
+  endforeach()
+
   add_executable(skydiag_save_load_record_tests
     save_load_record_tests.cpp
   )
