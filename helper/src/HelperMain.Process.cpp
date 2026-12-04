@@ -999,7 +999,7 @@ bool HandleProcessExitTick(
             L"Abnormal process exit (exit_code=" + std::to_wstring(exitCode)
               + L") with a crash on record as post-exit metadata; no abnormal-exit WER LocalDumps hint.");
         }
-      } else if (hang.hangSkippedAsClosingThisEpisode && exitCode < 0xC0000000u) {
+      } else if (hang.hangSkippedAsClosingThisEpisode && !IsNtStatusErrorExitCode(exitCode)) {
         // The hang check had seen the game in its exit (IsGameProcessClosing),
         // so this was no freeze during play. An NTSTATUS exit code (a crash
         // WER can capture) still gets the hint below.

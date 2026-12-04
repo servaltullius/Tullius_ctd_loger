@@ -155,7 +155,7 @@ void AssertOrderInLog(const std::string& log, std::string_view first, std::strin
   Require(p1 != std::string::npos && p2 != std::string::npos && p1 < p2, msg);
 }
 
-// Target branch 1: hangSkippedAsClosingThisEpisode && exitCode < 0xC0000000
+// Target branch 1: hangSkippedAsClosingThisEpisode && !IsNtStatusErrorExitCode(exitCode)
 void TestClosingHangBranchLogsWerLineAfterExistingLine()
 {
   for (const bool enableHint : { true, false }) {
@@ -218,6 +218,51 @@ void TestUnresponsiveCloseBranchLogsWerLineAfterExistingLine()
       "The game stopped responding and then exited",
       kFakeWerLineUtf8,
       "WER line must follow the unresponsive-exit log line");
+    std::filesystem::remove_all(outBase);
+  }
+}
+
+void TestMinusOneExitUsesClosingAndDialogEvidence()
+{
+  struct TestCase
+  {
+    bool hangCaptured;
+    bool skippedAsClosing;
+    bool dialogSeen;
+    bool expectHint;
+  };
+  constexpr TestCase cases[] = {
+    { false, false, false, true },  // The game was responsive.
+    { true, false, true, true },    // A dialog was visible at the capture.
+    { false, true, false, false },  // The helper skipped the capture while the game was closing.
+  };
+  for (const auto& test : cases) {
+    ResetFakeLookupState();
+    const auto outBase = MakeTempDir(L"skydiag_wer_rt_minus_one");
+    ClearLog(outBase);
+
+    auto shared = MakeSharedLayout();
+    shared->header.qpc_freq = QpcFreq();
+    shared->header.last_heartbeat_qpc = QpcNow();
+    auto child = MakeExitedChild(0xFFFFFFFFu);
+    auto proc = AttachExitedChild(child, shared.get());
+
+    HelperConfig cfg = MakeTestConfig();
+    cfg.enableWerDumpFallbackHint = true;
+    HelperLoopState state{};
+    state.hangState.hangCapturedThisEpisode = test.hangCaptured;
+    state.hangState.hangSkippedAsClosingThisEpisode = test.skippedAsClosing;
+    state.hangState.modalDialogSeenThisEpisode = test.dialogSeen;
+
+    Require(HandleProcessExitTick(cfg, proc, outBase, &state), "HandleProcessExitTick must return true");
+    Require(FileExists(outBase / "SkyrimDiag_WER_LocalDumps_Hint.txt") == test.expectHint, "The expected WER hint");
+    Require(g_lookupCalls.load() == 1, "The initial WER lookup still runs");
+    const std::string log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+    if (test.expectHint) {
+      AssertContains(log, "wrote WER LocalDumps fallback guidance", "The exit is logged as abnormal");
+    } else {
+      AssertContains(log, "The game exited while it was still closing", "The skipped hang is logged as a stalled exit");
+    }
     std::filesystem::remove_all(outBase);
   }
 }
@@ -457,6 +502,7 @@ int main(int argc, char** argv)
     ScopedWerLookupOverride overrideGuard(&FakeWerLookup);
     SKYDIAG_RUN_TEST(TestClosingHangBranchLogsWerLineAfterExistingLine);
     SKYDIAG_RUN_TEST(TestUnresponsiveCloseBranchLogsWerLineAfterExistingLine);
+    SKYDIAG_RUN_TEST(TestMinusOneExitUsesClosingAndDialogEvidence);
     SKYDIAG_RUN_TEST(TestAbnormalExitBranchLogsWerLineRegardlessOfHintConfig);
     SKYDIAG_RUN_TEST(TestExcludedBranchesNeverInvokeWerLookup);
     SKYDIAG_RUN_TEST(TestExceptionInWerLookupDoesNotInterruptExitTick);
