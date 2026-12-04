@@ -100,7 +100,7 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
     try {
       wctJson["capture"].emplace("displayChanges", std::move(displayChanges));
     } catch (...) {
-      // An optional record must not prevent the dump.
+      OutputDebugStringW(L"[SkyrimDiagHelper] Could not add display changes to the freeze capture.\n");
     }
   }
   // A game in the background can be paused, not stuck: the analyzer takes a

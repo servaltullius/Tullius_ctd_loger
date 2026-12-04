@@ -87,11 +87,8 @@ DisplayChangeWatcher::~DisplayChangeWatcher()
 
 void DisplayChangeWatcher::Start() noexcept
 {
-  try {
-    Start(ReadDesktopDisplayModes, std::chrono::seconds(1));
-  } catch (...) {
-    // A sampler allocation failure leaves capture available.
-  }
+  // Constructing a Sampler from a function pointer cannot throw.
+  Start(&ReadDesktopDisplayModes, std::chrono::seconds(1));
 }
 
 void DisplayChangeWatcher::Start(Sampler sampler, std::chrono::milliseconds interval) noexcept
@@ -114,7 +111,7 @@ void DisplayChangeWatcher::Start(Sampler sampler, std::chrono::milliseconds inte
     CloseHandle(reinterpret_cast<HANDLE>(thread));
     state_ = std::move(state);
   } catch (...) {
-    // This telemetry is optional even when the worker cannot be started.
+    OutputDebugStringW(L"[SkyrimDiagHelper] Display change watcher failed to start.\n");
   }
 }
 
