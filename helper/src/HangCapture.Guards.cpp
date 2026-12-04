@@ -17,14 +17,25 @@
 
 namespace skydiag::helper::internal {
 
-void ResetHangCaptureEpisode(HangCaptureState* state)
+void NoteHangModalDialog(HangCaptureState& state, std::uint64_t heartbeatQpc)
+{
+  state.modalDialogSeenThisEpisode = true;
+  state.modalDialogHeartbeatQpc = heartbeatQpc;
+}
+
+void ResetHangCaptureEpisode(HangCaptureState* state, std::uint64_t heartbeatQpc)
 {
   if (!state) {
     return;
   }
   state->hangCapturedThisEpisode = false;
   state->hangCaptureFailedThisEpisode = false;
-  state->modalDialogSeenThisEpisode = false;
+  // A higher threshold resets hang suppression even if the dialog's heartbeat
+  // is still stalled. Keep the dialog as exit evidence until that beat advances.
+  if (heartbeatQpc > state->modalDialogHeartbeatQpc) {
+    state->modalDialogSeenThisEpisode = false;
+    state->modalDialogHeartbeatQpc = 0;
+  }
   state->hangSuppressedNotForegroundThisEpisode = false;
   state->hangSuppressedForegroundGraceThisEpisode = false;
   state->hangSuppressedForegroundResponsiveThisEpisode = false;
@@ -143,7 +154,7 @@ bool SuppressHangAndLogIfNeeded(
   if (hangSup.reason == skydiag::helper::HangSuppressionReason::kForegroundResponsive &&
       skydiag::helper::IsHangSuppressionLiftedByModalDialog(
         hangSup.reason, !skydiag::helper::CaptureModalDialogs(proc.pid).empty())) {
-    state->modalDialogSeenThisEpisode = true;
+    NoteHangModalDialog(*state, proc.shm->header.last_heartbeat_qpc);
     if (!state->hangSuppressionLiftedForDialogThisEpisode) {
       state->hangSuppressionLiftedForDialogThisEpisode = true;
       AppendLogLine(

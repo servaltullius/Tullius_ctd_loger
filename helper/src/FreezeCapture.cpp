@@ -81,9 +81,11 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
     // stops the heartbeat while its stack only shows bystander modules. The
     // visible dialog itself is the symbol-independent evidence for that state.
     const auto modalDialogs = skydiag::helper::CaptureModalDialogs(proc.pid);
-    wctJson["modal_dialogs"] = skydiag::helper::ModalDialogsToJson(modalDialogs);
-    result.modalDialogCount = modalDialogs.size();
     if (!modalDialogs.empty()) {
+      result.modalDialogHeartbeatQpc = proc.shm->header.last_heartbeat_qpc;
+    }
+    wctJson["modal_dialogs"] = skydiag::helper::ModalDialogsToJson(modalDialogs);
+    if (result.modalDialogHeartbeatQpc) {
       AppendLogLine(
         outBase,
         L"Visible dialog windows at " + lowerName + L" capture: " + std::to_wstring(modalDialogs.size()));

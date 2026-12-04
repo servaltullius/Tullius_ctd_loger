@@ -187,6 +187,9 @@ void RunHelperLoop(
 
     (void)HandleLateRecoveryTick(cfg, proc, outBase, state);
     ExpireReleasedCrashDumpIfOutlived(proc, outBase, state);
+    state->adaptiveLoadingThresholdSec = loadStats->HasSamples()
+      ? std::optional{*adaptiveLoadingThresholdSec}
+      : std::nullopt;
     if (HandleProcessExitTick(cfg, proc, outBase, state)) {
       break;
     }

@@ -66,8 +66,8 @@ Tullius complements CrashLogger rather than replacing it. There is no reviewed r
 - To redirect: set `OutputDir=` in `SkyrimDiagHelper.ini`
   Leaving it blank uses the default `Tullius Ctd Logs` subfolder. Explicit values should be plain paths without quotes. Absolute paths work; relative paths are resolved from the helper folder.
 - Startup compatibility snapshot: `SkyrimDiag_Preflight.json` (`EnableCompatibilityPreflight=1`)
-- Dump failure fallback hint: `SkyrimDiag_WER_LocalDumps_Hint.txt` (`EnableWerDumpFallbackHint=1`)
-- When the game ends with a non-zero exit code and no crash was recorded, `SkyrimDiagHelper.log` also gets one line with what Windows Error Reporting recorded for that exit (Application log, event 1000: exception code, module, version and offset). That is where the process ended, not necessarily where the problem began (ADR-0038).
+- WER LocalDumps hint: `SkyrimDiag_WER_LocalDumps_Hint.txt` (`EnableWerDumpFallbackHint=1`). Written when a crash was recorded but its dump could not be written, and when the game ended with a non-zero exit code and no crash on record. Not written when the game appears to have been closed while frozen or quitting.
+- When the game ends with a non-zero exit code, no crash was recorded, and the helper finds Windows Error Reporting's event for that exit (Application log, event 1000), `SkyrimDiagHelper.log` also gets one line with its exception code, module, version and offset. Not for `0xCFFFFFFF` (Windows closed the game as not responding). That is where the process ended, not necessarily where the problem began (ADR-0038).
 
 ## Mod Organizer 2: Nothing Appears After a Crash
 
@@ -147,7 +147,7 @@ Helper diagnostics options (`SkyrimDiagHelper.ini`):
 | Option | Default | Note |
 |--------|---------|------|
 | `EnableCompatibilityPreflight` | `1` | Writes startup compatibility checks to `SkyrimDiag_Preflight.json`. |
-| `EnableWerDumpFallbackHint` | `1` | Writes WER LocalDumps setup hint when dump capture fails. |
+| `EnableWerDumpFallbackHint` | `1` | Writes `SkyrimDiag_WER_LocalDumps_Hint.txt` (how to turn on WER LocalDumps) when a crash's dump could not be written, or when the game ended with a non-zero exit code and no crash on record. Not when the game appears to have been closed while frozen or quitting. |
 | `DumpAllModuleCode` | `0` | With `DumpMode=1` a dump holds the game executable's code whole and, of other modules, the code the threads' stacks point at (an estimated 50–100 MB a dump on a large load order). `1` writes every module's code and, in crash dumps, every module's headers and resources, as up to v0.2.71 (0.5–0.9 GB), for reverse-engineering tools that read only the dump. |
 
 ## Retention / Disk Cleanup

@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -37,7 +37,7 @@ struct FreezeCaptureRequest
 struct FreezeCaptureResult
 {
   bool dumpWritten = false;
-  std::size_t modalDialogCount = 0;
+  std::optional<std::uint64_t> modalDialogHeartbeatQpc;
   bool pssRequested = false;
   bool pssUsed = false;
   std::uint32_t pssCaptureMs = 0;
