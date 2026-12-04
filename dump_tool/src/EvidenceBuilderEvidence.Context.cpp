@@ -1,6 +1,8 @@
 #include "EvidenceBuilderEvidencePipeline.h"
 
+#include "DisplayChanges.h"
 #include "GpuDriverLog.h"
+#include "MainThreadWait.h"
 #include "MemorySnapshot.h"
 #include "ProblematicModules.h"
 #include "Utf.h"
@@ -293,6 +295,30 @@ void BuildMemoryEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceB
     : (en ? L"Memory at capture time" : L"캡처 당시 메모리");
   e.details = JoinList(parts, parts.size(), L" | ");
   r.evidence.push_back(std::move(e));
+}
+
+// ADR-0042: Windows' display settings changed about when the game froze. Only
+// evidence: most such changes are harmless.
+void BuildDisplayChangeEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
+{
+  if (!r.display_changes || !ctx.isHangLike || ctx.isCrashLike || ctx.isSlowShutdown) {
+    return;
+  }
+  const auto* change = LastDisplayChangeBeforeResponse(*r.display_changes);
+  if (!change || change->bySec < -kDisplayChangeNearFreezeSec) {
+    return;
+  }
+
+  EvidenceItem item{};
+  item.confidence_level = IsGpuWait(r.main_thread_wait) ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+  item.confidence = ConfidenceText(lang, item.confidence_level);
+  item.title = ctx.en ? L"Display settings changed about when the game froze" : L"게임이 멈출 무렵 화면 설정이 바뀜";
+  item.details = DescribeDisplayChange(*change, ctx.en) + (ctx.en
+    ? L". A remote connection, plugging in a monitor, or switching to or from fullscreen changes them. The timing alone "
+      L"does not make it the cause. To check, finish such changes before you start the game and see whether it still freezes."
+    : L". 원격 접속, 모니터 연결, 전체 화면 전환이 화면 설정을 바꿉니다. 시각이 겹친다는 것만으로 원인이라고 단정할 수 "
+      L"없습니다. 확인하려면 그런 변경을 게임을 켜기 전에 마치고 같은 프리징이 나는지 보세요.");
+  r.evidence.push_back(std::move(item));
 }
 
 // ADR-0026: what the display drivers logged while the game ran. None is worth

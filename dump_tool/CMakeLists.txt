@@ -90,6 +90,8 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/AddressResolver.h
   src/CrashHistory.cpp
   src/CrashHistory.h
+  src/DisplayChanges.cpp
+  src/DisplayChanges.h
   src/GpuDriverLog.cpp
   src/GpuDriverLog.h
   src/LoadedSaves.cpp

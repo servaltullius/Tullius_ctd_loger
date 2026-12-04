@@ -2,6 +2,7 @@
 
 #include "CandidateConsensus.h"
 #include "CrashLoggerParseCore.h"
+#include "DisplayChanges.h"
 #include "DumpObjects.h"
 #include "GameLockWait.h"
 #include "MainThreadWait.h"
@@ -469,6 +470,10 @@ std::string BuildReportText(
   }
   if (const auto driver = DescribeGpuDriverLog(r.gpu_driver_log, r.dump_capture_unix, en); !driver.empty()) {
     rpt << (en ? "GPU driver events: " : "그래픽 드라이버 기록: ") << WideToUtf8(driver) << "\n";
+  }
+  if (r.display_changes) {
+    rpt << (en ? "Display settings changes: " : "화면 설정 변경: ")
+        << WideToUtf8(DescribeDisplayChanges(*r.display_changes, en)) << "\n";
   }
   if (!r.problematic_modules.empty()) {
     rpt << (en ? "ProblematicModules: " : "문제 모듈: ");

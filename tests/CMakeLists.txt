@@ -24,6 +24,13 @@ add_executable(skydiag_assertions_enabled_tests
 )
 add_test(NAME skydiag_assertions_enabled_tests COMMAND skydiag_assertions_enabled_tests)
 
+add_executable(skydiag_display_change_history_tests
+  display_change_history_tests.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/DisplayChangeHistory.cpp"
+)
+target_include_directories(skydiag_display_change_history_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src")
+add_test(NAME skydiag_display_change_history_tests COMMAND skydiag_display_change_history_tests)
+
 add_executable(skydiag_hang_suppression_tests
   hang_suppression_tests.cpp
 )
@@ -223,6 +230,11 @@ if(WIN32)
     NAME skydiag_freeze_context_report_tests
     COMMAND skydiag_freeze_context_report_tests
   )
+
+  add_executable(skydiag_display_changes_report_tests display_changes_report_tests.cpp)
+  target_include_directories(skydiag_display_changes_report_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src")
+  target_link_libraries(skydiag_display_changes_report_tests PRIVATE SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_display_changes_report_tests COMMAND skydiag_display_changes_report_tests)
 
   add_executable(skydiag_mo2_providers_source_tests
     mo2_providers_source_tests.cpp
@@ -1037,6 +1049,8 @@ if(WIN32)
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/CrashCapture.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/CrashEtwCapture.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/CrashObjectMemory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/DisplayChangeHistory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/DisplayChangeWatcher.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/GpuDriverEvents.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/GpuMemory.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/ModuleUnwindMemory.cpp"
@@ -1110,6 +1124,12 @@ if(WIN32)
   )
   target_link_libraries(skydiag_gpu_driver_events_tests PRIVATE skydiag_helper_runtime_test_support)
   add_test(NAME skydiag_gpu_driver_events_tests COMMAND skydiag_gpu_driver_events_tests)
+
+  add_executable(skydiag_display_change_capture_tests display_change_capture_tests.cpp)
+  target_include_directories(skydiag_display_change_capture_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src")
+  target_link_libraries(skydiag_display_change_capture_tests PRIVATE skydiag_helper_runtime_test_support SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_display_change_capture_tests COMMAND skydiag_display_change_capture_tests)
+  set_tests_properties(skydiag_display_change_capture_tests PROPERTIES TIMEOUT 90)
 
   add_executable(skydiag_wer_exit_runtime_tests
     wer_exit_runtime_tests.cpp

@@ -2,6 +2,7 @@
 
 #include "Bucket.h"
 #include "CrashHistory.h"
+#include "DisplayChanges.h"
 #include "DumpIdentity.h"
 #include "EarlierException.h"
 #include "FaultInstruction.h"
@@ -754,6 +755,7 @@ struct AnalysisResult
   std::vector<FreezeThreadObjects> freeze_thread_objects;
   MemorySnapshot memory;
   GpuDriverLog gpu_driver_log;
+  std::optional<DisplayChangeLog> display_changes;
   std::vector<ProblematicModule> problematic_modules;
 
   // Heuristic: suspects inferred from stack/module scanning
