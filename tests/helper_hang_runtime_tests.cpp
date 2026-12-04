@@ -49,6 +49,8 @@ using skydiag::helper::internal::RunHelperLoop;
 using skydiag::helper::internal::ShutdownRetentionWorker;
 using skydiag::tests::runtime::AssertContains;
 using skydiag::tests::runtime::CloseAttachedProcess;
+using skydiag::tests::runtime::CloseDialogAndJoin;
+using skydiag::tests::runtime::FileExists;
 using skydiag::tests::runtime::FindSingleFileByPrefix;
 using skydiag::tests::runtime::FindSingleFileWithExt;
 using skydiag::tests::runtime::LaunchSleepingChildProcess;
@@ -1134,6 +1136,46 @@ void TestExecuteConfirmedHangCapture_AGameEndedDuringTheCaptureIsNotClosing()
   std::filesystem::remove_all(outBase);
 }
 
+void TestFailedHangDumpIsReportedAtExitAndClearedOnRecovery()
+{
+  const auto outBase = MakeTempDir(L"skydiag_failed_hang_at_exit");
+  ClearLog(outBase);
+  auto shared = MakeStaleHeartbeatLayout(32u);
+  auto child = LaunchSuspendedChildProcess();
+  auto proc = MakeAttachedProcessForChild(child, shared.get());
+  const auto cfg = MakeHangTestConfig();
+  HelperLoopState loop{};
+  Require(TerminateProcess(child.pi.hProcess, 1u) != FALSE, "TerminateProcess failed");
+  Require(WaitForSingleObject(child.pi.hProcess, 5000) == WAIT_OBJECT_0, "the child did not exit");
+
+  HangDecision decision{};
+  decision.isHang = true;
+  decision.secondsSinceHeartbeat = 32.0;
+  decision.thresholdSec = 10u;
+  (void)ExecuteConfirmedHangCapture(
+    cfg, proc, outBase, decision, skydiag::kState_None, &loop.pendingHangViewerDumpPath, &loop.hangState);
+  Require(loop.hangState.hangCapturedThisEpisode, "a failed dump still counts as a capture attempt");
+  Require(loop.hangState.hangCaptureFailedThisEpisode, "the failed dump is recorded in this episode");
+  Require(CountFilesWithExt(outBase, L".dmp") == 0u, "the capture cannot dump an exited process");
+  Require(HandleProcessExitTick(cfg, proc, outBase, &loop), "the exit tick handles the exit");
+
+  const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+  AssertContains(log, ", hang capture failed", "the exit line reports the failed capture");
+  Require(log.find(", hang captured") == std::string::npos, "no successful capture on the exit line");
+
+  // A heartbeat advance ends the episode and clears its capture evidence.
+  shared->header.last_heartbeat_qpc = QpcNow();
+  LoadStats loadStats;
+  std::uint32_t adaptiveLoadingThresholdSec = cfg.hangThresholdLoadingSec;
+  (void)HandleHangTick(
+    cfg, proc, outBase, &loadStats, outBase / L"SkyrimDiag_LoadStats.json", &adaptiveLoadingThresholdSec, QpcNow(),
+    &loop.pendingHangViewerDumpPath, &loop.hangState);
+  Require(!loop.hangState.hangCapturedThisEpisode, "the recovered heartbeat ends the capture episode");
+  Require(!loop.hangState.hangCaptureFailedThisEpisode, "the next episode starts without a dump failure");
+  TerminateChildProcess(&child);
+  std::filesystem::remove_all(outBase);
+}
+
 // ADR-0027: the Address Library file SKSE plugins load for a game version.
 void TestAddressLibraryFileName()
 {
@@ -1281,6 +1323,65 @@ void TestHandleHangTick_LeavesAnExitDuringTheGraceWaitToTheExitTick()
   AssertContains(log, "Target process exited (exit_code=1)", "the exit is classified");
   TerminateChildProcess(&child);
   std::filesystem::remove_all(outBase);
+}
+
+// A plugin's error dialog that is dismissed, and the game ended by the plugin,
+// before the hang capture looks for dialogs: the dialog seen when the hang was
+// detected keeps the abnormal-exit hint. Without one it is a frozen game that
+// was ended.
+void TestHandleHangTick_NotesADialogBeforeTheGraceWait()
+{
+  constexpr wchar_t kTitle[] = L"SkyrimDiag hang grace period dialog";
+  for (const bool showDialog : { false, true }) {
+    const auto outBase = MakeTempDir(L"skydiag_hang_grace_dialog_exit");
+    ClearLog(outBase);
+    auto shared = MakeStaleHeartbeatLayout(30u);
+    auto child = LaunchSleepingChildProcess();
+    auto proc = MakeAttachedProcessForChild(child, shared.get());
+    // The dialog is this process's; the process that exits is the child.
+    proc.pid = GetCurrentProcessId();
+    // Already gone when the grace wait starts, which then ends at once.
+    Require(TerminateProcess(child.pi.hProcess, 0xFFFFFFFFu) != FALSE, "TerminateProcess failed");
+    Require(WaitForSingleObject(child.pi.hProcess, 5000) == WAIT_OBJECT_0, "the child did not exit");
+
+    std::thread dialog;
+    bool dialogVisible = false;
+    if (showDialog) {
+      dialog = std::thread([&] { MessageBoxW(nullptr, L"Plugin failed to load.", kTitle, MB_OK); });
+      for (int attempt = 0; attempt < 200 && !dialogVisible; ++attempt) {
+        const HWND hwnd = FindWindowW(L"#32770", kTitle);
+        dialogVisible = hwnd && IsWindowVisible(hwnd);
+        if (!dialogVisible) {
+          Sleep(50);
+        }
+      }
+    }
+
+    auto cfg = MakeHangTestConfig();
+    cfg.enableWerDumpFallbackHint = true;
+    LoadStats loadStats;
+    std::uint32_t adaptiveLoadingThresholdSec = cfg.hangThresholdLoadingSec;
+    HelperLoopState loop{};
+    const auto result = HandleHangTick(
+      cfg, proc, outBase, &loadStats, outBase / L"SkyrimDiag_LoadStats.json", &adaptiveLoadingThresholdSec, QpcNow(),
+      &loop.pendingHangViewerDumpPath, &loop.hangState);
+    if (showDialog) {
+      Require(CloseDialogAndJoin(dialog, kTitle), "the error dialog did not close");
+    }
+    Require(dialogVisible == showDialog, "the error dialog is on screen when the hang is detected");
+    Require(result == HangTickResult::kContinue, "the exit is left to the loop's exit tick");
+    Require(CountFilesWithExt(outBase, L".dmp") == 0u, "the game exited before the hang capture");
+    Require(loop.hangState.modalDialogSeenThisEpisode == showDialog, "the dialog is noted before the wait");
+    Require(HandleProcessExitTick(cfg, proc, outBase, &loop), "the exit tick handles the exit");
+
+    const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+    AssertContains(log, "exited during grace period", "the skipped hang is logged");
+    Require(
+      FileExists(outBase / "SkyrimDiag_WER_LocalDumps_Hint.txt") == showDialog,
+      "only the exit after a dialog writes the WER hint");
+    TerminateChildProcess(&child);
+    std::filesystem::remove_all(outBase);
+  }
 }
 
 // A crash published while a hang is being confirmed goes first: no hang dump,
@@ -1573,6 +1674,8 @@ int main()
     SKYDIAG_RUN_TEST(TestExecuteConfirmedHangCapture_TellsAFailedDumpOfAClosingGame);
     SKYDIAG_RUN_TEST(TestExecuteConfirmedHangCapture_AGameEndedDuringTheCaptureIsNotClosing);
     SKYDIAG_RUN_TEST(TestHandleHangTick_LeavesAnExitDuringTheGraceWaitToTheExitTick);
+    SKYDIAG_RUN_TEST(TestHandleHangTick_NotesADialogBeforeTheGraceWait);
+    SKYDIAG_RUN_TEST(TestFailedHangDumpIsReportedAtExitAndClearedOnRecovery);
     SKYDIAG_RUN_TEST(TestHandleHangTick_YieldsToACrashEvent);
     SKYDIAG_RUN_TEST(TestPssSnapshotWorksFromTheAttachHandle);
     SKYDIAG_RUN_TEST(TestManualCaptureWritesItsArtifacts);

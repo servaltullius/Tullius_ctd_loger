@@ -44,10 +44,13 @@ HangTickResult ExecuteConfirmedHangCapture(
   request.dumpPath = dumpPath;
   request.captureModalDialogs = true;
   const auto capture = CaptureFreezeDumpAndWct(cfg, proc, outBase, decision, stateFlags, request);
-  if (capture.modalDialogCount != 0u && state) {
-    state->modalDialogSeenThisEpisode = true;
-  }
   const bool dumpWritten = capture.dumpWritten;
+  if (state) {
+    state->hangCaptureFailedThisEpisode = !dumpWritten;
+    if (capture.modalDialogCount != 0u) {
+      state->modalDialogSeenThisEpisode = true;
+    }
+  }
 
   // A failed dump of a game that is gone or going. Gone: it exited while the
   // dump was written, which a frozen game ended from Task Manager does too,

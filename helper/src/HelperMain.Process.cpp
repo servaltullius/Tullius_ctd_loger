@@ -32,6 +32,30 @@ struct HeartbeatAtExit
   double secondsSince = 0.0;
 };
 
+// What may have ended a game that had stopped responding (`wasClosing`: in its
+// exit) with no crash on record, for the helper log. Crash Logger ends a crash
+// it reports with exit code 1, also one SkyrimDiag does not record.
+const wchar_t* DescribeUnrecordedExit(DWORD exitCode, bool wasClosing)
+{
+  if (exitCode == kExitCodeMinusOne) {
+    return L"Most likely another program or a script ended it: PowerShell Stop-Process and .NET Process.Kill leave "
+           L"this exit code. Code inside the game that exits with -1 leaves the same one. No WER LocalDumps hint, "
+           L"since WER cannot capture a game that is ended this way.";
+  }
+  if (exitCode == kExitCodeClosedAsNotResponding) {
+    return L"It was closed by Windows as not responding. No WER LocalDumps hint, since WER cannot capture a frozen "
+           L"game that is ended.";
+  }
+  if (wasClosing) {
+    return L"Either it was ended during a stalled exit (Task Manager or a watchdog), or a crash handler ended a "
+           L"crash in the exit: Crash Logger ends a crash it reports with exit code 1. Check for a Crash Logger "
+           L"crash-*.log from this time. Not a freeze during play; no WER LocalDumps hint, since WER captures neither case.";
+  }
+  return L"Either it was closed (Task Manager or a watchdog), or a crash handler ended it: Crash Logger ends a crash "
+         L"it reports with exit code 1, also an exception SkyrimDiag does not record. Check for a Crash Logger "
+         L"crash-*.log from this time. No WER LocalDumps hint, since WER captures neither case.";
+}
+
 // Whether the heartbeat had already stopped long enough to count as a hang
 // when the exit was observed, with HandleHangTick's thresholds (the configured
 // loading threshold stands in for the adaptive one).
@@ -999,10 +1023,12 @@ bool HandleProcessExitTick(
             L"Abnormal process exit (exit_code=" + std::to_wstring(exitCode)
               + L") with a crash on record as post-exit metadata; no abnormal-exit WER LocalDumps hint.");
         }
-      } else if (hang.hangSkippedAsClosingThisEpisode && !IsNtStatusErrorExitCode(exitCode)) {
+      } else if (hang.hangSkippedAsClosingThisEpisode && !hang.modalDialogSeenThisEpisode &&
+                 !IsNtStatusErrorExitCode(exitCode)) {
         // The hang check had seen the game in its exit (IsGameProcessClosing),
-        // so this was no freeze during play. An NTSTATUS exit code (a crash
-        // WER can capture) still gets the hint below.
+        // so this was no freeze during play. An exit after a dialog was seen
+        // (a plugin's error message) and an NTSTATUS exit code (a crash WER can
+        // capture) still get the hint below.
         std::wstring evidence;
         if (heartbeat.known) {
           evidence += L", no heartbeat for " + std::to_wstring(static_cast<std::uint64_t>(heartbeat.secondsSince)) + L" s";
@@ -1010,10 +1036,7 @@ bool HandleProcessExitTick(
         AppendLogLine(
           outBase,
           L"The game exited while it was still closing (exit_code=" + std::to_wstring(exitCode) + evidence
-            + L"; the hang check had seen one thread left). Either it was ended during a stalled exit (Task "
-              L"Manager or a watchdog), or a crash handler ended a crash in the exit: Crash Logger ends a crash "
-              L"it reports with exit code 1. Check for a Crash Logger crash-*.log from this time. Not a freeze "
-              L"during play; no WER LocalDumps hint, since WER captures neither case.");
+            + L"; the hang check had seen one thread left). " + DescribeUnrecordedExit(exitCode, /*wasClosing=*/true));
       } else if (IsCloseOfUnresponsiveGame(
                    exitCode,
                    crashOnRecord,
@@ -1030,7 +1053,7 @@ bool HandleProcessExitTick(
             + std::to_wstring(static_cast<std::uint64_t>(heartbeat.secondsSince)) + L" s";
         }
         if (hang.hangCapturedThisEpisode) {
-          evidence += L", hang captured";
+          evidence += hang.hangCaptureFailedThisEpisode ? L", hang capture failed" : L", hang captured";
         }
         if (exitCode == kExitCodeClosedAsNotResponding) {
           evidence += L", closed by Windows as not responding";
@@ -1040,22 +1063,17 @@ bool HandleProcessExitTick(
               + L") with no unhandled crash on record; no WER LocalDumps hint, since WER cannot capture a "
                 L"frozen game that is ended.");
         } else {
-          // Crash Logger ends a crash it reports with exit code 1, also one
-          // SkyrimDiag does not record, so this may have been a crash.
           AppendLogLine(
             outBase,
             L"The game stopped responding and then exited (exit_code=" + std::to_wstring(exitCode) + evidence
-              + L") with no crash SkyrimDiag recorded. Either it was closed (Task Manager or a watchdog), or a "
-                L"crash handler ended it: Crash Logger ends a crash it reports with exit code 1, also an "
-                L"exception SkyrimDiag does not record. Check for a Crash Logger crash-*.log from this time. "
-                L"No WER LocalDumps hint, since WER captures neither case.");
+              + L") with no crash SkyrimDiag recorded. " + DescribeUnrecordedExit(exitCode, /*wasClosing=*/false));
         }
       } else {
         if (cfg.enableWerDumpFallbackHint) {
           WriteWerFallbackHint(outBase, WerFallbackReason::kAbnormalExitWithoutCrash, exitCode);
           AppendLogLine(
             outBase,
-            L"Abnormal process exit without a recorded crash (no dump was attempted); wrote WER LocalDumps fallback guidance: "
+            L"Abnormal process exit without a recorded crash (no crash dump was attempted); wrote WER LocalDumps fallback guidance: "
               + (outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt").wstring());
         }
       }
