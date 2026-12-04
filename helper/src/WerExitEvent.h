@@ -21,7 +21,6 @@ inline constexpr std::size_t kWerExitEventMaxEvents = 200u;
 inline constexpr std::uint64_t kWerExitEventReadBudgetMs = 500u;
 inline constexpr std::uint32_t kWerExitEventNextTimeoutMs = 500u;
 inline constexpr std::uint32_t kWerExitEventRetryDelayMs = 1000u;
-inline constexpr std::uint32_t kWerExitEventRetryMinExitCode = 0xC0000000u;
 
 struct WerExitEvent
 {
@@ -63,10 +62,10 @@ constexpr bool ShouldQueryWerExitEvent(
 }
 
 // ADR-0038 Decision 3: retry once after 1 s only when the first query succeeded
-// without finding an event and the exit code is an NTSTATUS error (>= 0xC0000000).
+// without finding an event and the exit code is an NTSTATUS error.
 constexpr bool ShouldRetryWerExitEventQuery(std::uint32_t exitCode, WerExitQueryStatus firstStatus) noexcept
 {
-  return firstStatus == WerExitQueryStatus::kNotFound && exitCode >= kWerExitEventRetryMinExitCode;
+  return firstStatus == WerExitQueryStatus::kNotFound && IsNtStatusErrorExitCode(exitCode);
 }
 
 // XPath query for Application Error event 1000 within the last `lookbackMs`.
