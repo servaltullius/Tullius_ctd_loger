@@ -82,8 +82,10 @@ constexpr bool MayBeSlowShutdown(std::uint32_t stateFlags, bool isLoading, bool 
 struct HangCaptureState
 {
   bool hangCapturedThisEpisode = false;
-  // A dialog window was on screen at this episode's hang capture (e.g. a
-  // plugin's error dialog that may then end the game).
+  // The dump write failed during this episode's capture attempt.
+  bool hangCaptureFailedThisEpisode = false;
+  // A dialog was visible during hang detection or capture in this episode
+  // (e.g. a plugin's error dialog that may end the game once dismissed).
   bool modalDialogSeenThisEpisode = false;
   bool warnedHeartbeatNotInitialized = false;
 

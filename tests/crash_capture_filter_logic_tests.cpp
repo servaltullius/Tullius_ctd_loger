@@ -462,9 +462,23 @@ static void TestWerFallbackHintTellsTheTwoCasesApart()
   assert(failed.find("LocalDumps\\SkyrimSE.exe") != std::string::npos);
 }
 
+static void TestAbnormalExitHintExplainsExternalTermination()
+{
+  using skydiag::helper::internal::BuildWerFallbackHintText;
+  using skydiag::helper::internal::WerFallbackReason;
+
+  const auto hint = BuildWerFallbackHintText(WerFallbackReason::kAbnormalExitWithoutCrash, 3u);
+  assert(hint.find("You or another program") != std::string::npos);
+  assert(hint.find("Task Manager") != std::string::npos);
+  assert(hint.find("script") != std::string::npos);
+  assert(hint.find("launcher") != std::string::npos);
+  assert(hint.find("ignore this file") != std::string::npos);
+}
+
 int main()
 {
   TestWerFallbackHintTellsTheTwoCasesApart();
+  TestAbnormalExitHintExplainsExternalTermination();
   TestClassifyExitCodeVerdict_DeleteBenignOnWeakZeroExit();
   TestClassifyExitCodeVerdict_DeleteBenignOnStrongZeroExit();
   TestClassifyExitCodeVerdict_KeepDumpInMenuNonZeroExit();
