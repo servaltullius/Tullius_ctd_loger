@@ -715,6 +715,15 @@ void WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReaso
 // chose to close it ("stopped interacting with Windows and was closed").
 inline constexpr std::uint32_t kExitCodeClosedAsNotResponding = 0xCFFFFFFFu;
 
+// TerminateProcess callers such as .NET Process.Kill pass -1, which looks
+// like an NTSTATUS error in the unsigned exit code.
+inline constexpr std::uint32_t kExitCodeMinusOne = 0xFFFFFFFFu;
+
+constexpr bool IsNtStatusErrorExitCode(std::uint32_t exitCode) noexcept
+{
+  return exitCode >= 0xC0000000u && exitCode != kExitCodeMinusOne;
+}
+
 // A non-zero exit with no crash on record, after the game had stopped
 // responding (a hang was captured in this episode, the heartbeat had stalled
 // past the hang threshold, or Windows closed it as not responding), is a
@@ -743,7 +752,7 @@ constexpr bool IsCloseOfUnresponsiveGame(
   if (exitCode == kExitCodeClosedAsNotResponding) {
     return true;
   }
-  return exitCode < 0xC0000000u &&
+  return !IsNtStatusErrorExitCode(exitCode) &&
          (hangCapturedThisEpisode || (heartbeatStalled && !hangSuppressedAsResponsiveThisEpisode));
 }
 
