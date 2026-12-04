@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +50,8 @@ struct HelperLoopState
 {
   CrashCaptureState crashCaptured{};
   HangCaptureState hangState{};
+  // The hang detector's current adaptive threshold, when it has load samples.
+  std::optional<std::uint32_t> adaptiveLoadingThresholdSec;
   std::wstring pendingHangViewerDumpPath;
   std::wstring pendingCrashViewerDumpPath;
   std::wstring capturedCrashDumpPath;

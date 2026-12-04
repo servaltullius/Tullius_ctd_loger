@@ -43,7 +43,7 @@ Runtime prerequisites for release distribution:
 - Outputs:
   - Dumps/WCT/stats are written by the helper. Set `OutputDir` in `SkyrimDiagHelper.ini` for an easy-to-find folder.
   - Startup preflight output: `SkyrimDiag_Preflight.json` (`EnableCompatibilityPreflight=1`)
-  - Dump-failure fallback hint: `SkyrimDiag_WER_LocalDumps_Hint.txt` (`EnableWerDumpFallbackHint=1`)
+  - WER LocalDumps hint: `SkyrimDiag_WER_LocalDumps_Hint.txt` (`EnableWerDumpFallbackHint=1`), written when a crash's dump could not be written, or when the game ended with a non-zero exit code and no crash on record (not when the game appears to have been closed while frozen or quitting)
 - Manual capture:
   - `Ctrl+Shift+Backspace` (`ManualCaptureHotkey` in `SkyrimDiagHelper.ini`) writes a dump + WCT JSON (snapshot / capture evidence during a problematic moment).
   - Not `Ctrl+Shift+F12` (the default up to v0.2.68-rc3): Crash Logger polls those keys for its thread dump, which can deadlock the game, and fires on any chord that holds them all. The preflight check `CRASH_LOGGER_HOTKEY_COLLISION` warns when the configured hotkey does.

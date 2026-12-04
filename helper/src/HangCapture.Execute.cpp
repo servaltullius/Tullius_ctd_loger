@@ -47,8 +47,8 @@ HangTickResult ExecuteConfirmedHangCapture(
   const bool dumpWritten = capture.dumpWritten;
   if (state) {
     state->hangCaptureFailedThisEpisode = !dumpWritten;
-    if (capture.modalDialogCount != 0u) {
-      state->modalDialogSeenThisEpisode = true;
+    if (capture.modalDialogHeartbeatQpc) {
+      NoteHangModalDialog(*state, *capture.modalDialogHeartbeatQpc);
     }
   }
 

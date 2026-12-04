@@ -314,6 +314,7 @@ struct CrashCaptureState {
   // is not its crash (DrainCrashEventBeforeExit).
   std::uint32_t dumpWriteFailedCrashSeq = 0;
   bool dumpWriteFailedProcessExited = false;
+  bool dumpFailureWerHintWriteFailed = false;
   std::uint64_t dumpWriteFailedTick64 = 0;
   // ADR-0032: the crash generation the plugin said was not handled (it
   // reached the top-level exception filter). 0: none.
@@ -669,6 +670,20 @@ void DrainSecondFault(
   const std::filesystem::path& outBase,
   const CrashCaptureState& crashState,
   SecondFaultDrain when = SecondFaultDrain::kTick) noexcept;
+
+// The exit code of a program Windows ended as not responding, after the user
+// chose to close it ("stopped interacting with Windows and was closed").
+inline constexpr std::uint32_t kExitCodeClosedAsNotResponding = 0xCFFFFFFFu;
+
+// TerminateProcess callers such as .NET Process.Kill pass -1, which looks
+// like an NTSTATUS error in the unsigned exit code.
+inline constexpr std::uint32_t kExitCodeMinusOne = 0xFFFFFFFFu;
+
+constexpr bool IsNtStatusErrorExitCode(std::uint32_t exitCode) noexcept
+{
+  return exitCode >= 0xC0000000u && exitCode != kExitCodeMinusOne && exitCode != kExitCodeClosedAsNotResponding;
+}
+
 // Why the WER LocalDumps hint is being written. The two cases need different
 // first steps, so the hint must not claim a failed capture when none was tried.
 enum class WerFallbackReason
@@ -692,13 +707,36 @@ inline std::string BuildWerFallbackHintText(WerFallbackReason reason, DWORD exit
     std::snprintf(code, sizeof(code), "0x%08X", static_cast<unsigned int>(exitCode));
     text =
       "The game exited abnormally (exit code " + std::to_string(exitCode) + " / " + code +
-      ") without an exception that SkyrimDiag records, so no crash dump was taken. This is not a failed capture.\n"
-      "This usually means the game was ended on purpose: a plugin showed an error dialog (for example an "
-      "incompatible Address Library or game version) and closed the game, or code called abort() or "
-      "TerminateProcess. Look for such a dialog and the plugin's own log first.\n"
-      "You or another program may also have ended the game, for example with Task Manager, a script, "
-      "or a launcher. If you ended the game yourself, you can ignore this file.\n"
-      "If the game was crashing instead, Windows Error Reporting LocalDumps can capture it:\n";
+      ") without an exception that SkyrimDiag records, so no crash dump was taken. This is not a failed capture.\n";
+    if (IsNtStatusErrorExitCode(exitCode) && exitCode != skydiag::kStatusControlCExit) {
+      text +=
+        "This Windows error status usually means the game crashed in a way SkyrimDiag could not record, such as "
+        "a fail-fast crash. Windows Error Reporting LocalDumps can capture the next one:\n";
+    } else if (exitCode == skydiag::kStatusBreakpoint) {
+      text +=
+        "This exit code usually means the game crashed on an unhandled breakpoint. Windows Error Reporting LocalDumps "
+        "can capture the next one:\n";
+    } else if (exitCode == kExitCodeClosedAsNotResponding) {
+      text +=
+        "Windows closed the game because it was not responding. The game had shown a dialog before that: check "
+        "that dialog and the plugin's own log first.\n"
+        "If the game was crashing instead, Windows Error Reporting LocalDumps can capture it:\n";
+    } else if (exitCode == kExitCodeMinusOne) {
+      text +=
+        "Another program or script may have ended the game, for example with PowerShell Stop-Process or .NET "
+        "Process.Kill. If you ended the game yourself, you can ignore this file.\n"
+        "Code in the game can also exit with -1. If you saw an error dialog, check it and the plugin's own log "
+        "first.\n"
+        "If the game was crashing instead, Windows Error Reporting LocalDumps can capture it:\n";
+    } else {
+      text +=
+        "This usually means the game was ended on purpose: a plugin showed an error dialog (for example an "
+        "incompatible Address Library or game version) and closed the game, or code called abort() or "
+        "TerminateProcess. Look for such a dialog and the plugin's own log first.\n"
+        "You or another program may also have ended the game, for example with Task Manager, a script, "
+        "or a launcher. If you ended the game yourself, you can ignore this file.\n"
+        "If the game was crashing instead, Windows Error Reporting LocalDumps can capture it:\n";
+    }
   }
   text +=
     "Registry path:\n"
@@ -711,20 +749,8 @@ inline std::string BuildWerFallbackHintText(WerFallbackReason reason, DWORD exit
   return text;
 }
 
-void WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReason reason, DWORD exitCode);
-
-// The exit code of a program Windows ended as not responding, after the user
-// chose to close it ("stopped interacting with Windows and was closed").
-inline constexpr std::uint32_t kExitCodeClosedAsNotResponding = 0xCFFFFFFFu;
-
-// TerminateProcess callers such as .NET Process.Kill pass -1, which looks
-// like an NTSTATUS error in the unsigned exit code.
-inline constexpr std::uint32_t kExitCodeMinusOne = 0xFFFFFFFFu;
-
-constexpr bool IsNtStatusErrorExitCode(std::uint32_t exitCode) noexcept
-{
-  return exitCode >= 0xC0000000u && exitCode != kExitCodeMinusOne && exitCode != kExitCodeClosedAsNotResponding;
-}
+inline constexpr wchar_t kWerFallbackHintFilename[] = L"SkyrimDiag_WER_LocalDumps_Hint.txt";
+bool WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReason reason, DWORD exitCode);
 
 // A non-zero exit with no crash on record, after the game had stopped
 // responding (a hang was captured in this episode, the heartbeat had stalled

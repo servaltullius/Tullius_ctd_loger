@@ -37,7 +37,7 @@
 #include "SkyrimDiagShared.h"
 
 namespace skydiag::helper::internal {
-void WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReason reason, DWORD exitCode)
+bool WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReason reason, DWORD exitCode)
 {
   // Nothing removes the file, so it says when it was written.
   SYSTEMTIME now{};
@@ -49,7 +49,7 @@ void WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReaso
     "Written %04u-%02u-%02u %02u:%02u:%02u (local time). This file stays after later game sessions, so check that "
     "this is the session you are looking into.\n",
     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-  WriteTextFileUtf8(outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt", written + BuildWerFallbackHintText(reason, exitCode));
+  return WriteTextFileUtf8(outBase / kWerFallbackHintFilename, written + BuildWerFallbackHintText(reason, exitCode));
 }
 
 namespace {
@@ -1992,11 +1992,13 @@ void HandleCrashDumpWriteFailure(
 {
   AppendLogLine(outBase, L"Crash dump failed: " + dumpErr);
   std::wcerr << L"[SkyrimDiagHelper] Crash dump failed: " << dumpErr << L"\n";
+  bool werHintWriteFailed = false;
   if (cfg.enableWerDumpFallbackHint) {
-    WriteWerFallbackHint(outBase, WerFallbackReason::kDumpWriteFailed, 0);
+    werHintWriteFailed = !WriteWerFallbackHint(outBase, WerFallbackReason::kDumpWriteFailed, 0);
     AppendLogLine(
       outBase,
-      L"Wrote WER LocalDumps fallback hint: " + (outBase / L"SkyrimDiag_WER_LocalDumps_Hint.txt").wstring());
+      (werHintWriteFailed ? L"Could not write WER LocalDumps fallback hint: " : L"Wrote WER LocalDumps fallback hint: ")
+        + (outBase / kWerFallbackHintFilename).wstring());
   }
   std::error_code ec;
   std::filesystem::remove(dumpPath, ec);
@@ -2020,6 +2022,7 @@ void HandleCrashDumpWriteFailure(
   if (crashState) {
     crashState->latched = false;
     crashState->dumpWriteFailedCrashSeq = info.crashSeq;
+    crashState->dumpFailureWerHintWriteFailed = werHintWriteFailed;
     crashState->dumpWriteFailedProcessExited =
       proc.process && WaitForSingleObject(proc.process, 0) == WAIT_OBJECT_0;
     crashState->dumpWriteFailedTick64 = GetTickCount64();

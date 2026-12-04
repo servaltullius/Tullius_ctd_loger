@@ -16,7 +16,8 @@
 
 namespace skydiag::helper::internal {
 
-void ResetHangCaptureEpisode(HangCaptureState* state);
+void NoteHangModalDialog(HangCaptureState& state, std::uint64_t heartbeatQpc);
+void ResetHangCaptureEpisode(HangCaptureState* state, std::uint64_t heartbeatQpc);
 
 void EnsureTargetWindowForPid(HangCaptureState* state, std::uint32_t pid);
 
