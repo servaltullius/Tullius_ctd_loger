@@ -87,6 +87,8 @@ struct HangCaptureState
   // A dialog was visible during hang detection or capture in this episode
   // (e.g. a plugin's error dialog that may end the game once dismissed).
   bool modalDialogSeenThisEpisode = false;
+  // The heartbeat read just after the dialog was seen.
+  std::uint64_t modalDialogHeartbeatQpc = 0;
   bool warnedHeartbeatNotInitialized = false;
 
   bool hangSuppressedNotForegroundThisEpisode = false;

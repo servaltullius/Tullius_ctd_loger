@@ -83,8 +83,8 @@ Tullius는 CrashLogger를 대체하는 도구가 아니라 서로 다른 근거�
 - 변경: `SkyrimDiagHelper.ini`에서 `OutputDir=` 설정
   비워 두면 기본 `Tullius Ctd Logs` 폴더를 사용합니다. 직접 지정할 때는 따옴표 없이 경로 문자열만 적으면 됩니다. 절대경로를 써도 되고, 상대경로는 헬퍼 폴더 기준으로 해석됩니다.
 - 시작 시 호환성 점검 결과: `SkyrimDiag_Preflight.json` (설정 `EnableCompatibilityPreflight=1`)
-- 덤프 실패 fallback 힌트: `SkyrimDiag_WER_LocalDumps_Hint.txt` (설정 `EnableWerDumpFallbackHint=1`)
-- 게임이 0이 아닌 종료 코드로 끝났는데 기록된 크래시가 없으면, `SkyrimDiagHelper.log`에 Windows 오류 보고가 그 종료에 적은 내용(Application 로그 이벤트 1000의 예외 코드, 모듈, 버전, 오프셋)이 한 줄 남습니다. 프로세스가 끝난 위치이지 문제가 시작된 위치가 아닐 수 있습니다(ADR-0038).
+- WER LocalDumps 안내: `SkyrimDiag_WER_LocalDumps_Hint.txt` (설정 `EnableWerDumpFallbackHint=1`). 크래시를 기록했지만 덤프를 쓰지 못했을 때와, 기록된 크래시 없이 게임이 0이 아닌 종료 코드로 끝났을 때 생깁니다. 멈췄거나 종료 중이던 게임을 끈 것으로 보이면 만들지 않습니다.
+- 게임이 0이 아닌 종료 코드로 끝났는데 기록된 크래시가 없고 Windows 오류 보고에서 그 종료의 기록(Application 로그 이벤트 1000)을 찾으면, `SkyrimDiagHelper.log`에 그 예외 코드, 모듈, 버전, 오프셋이 한 줄 남습니다. Windows가 응답 없음으로 닫은 종료(`0xCFFFFFFF`)는 제외합니다. 프로세스가 끝난 위치이지 문제가 시작된 위치가 아닐 수 있습니다(ADR-0038).
 
 ## Linux (Wine / Proton)
 
@@ -182,7 +182,7 @@ Helper 진단 옵션 (`SkyrimDiagHelper.ini`):
 | 옵션 | 기본값 | 참고 |
 |------|--------|------|
 | `EnableCompatibilityPreflight` | `1` | 시작 시 `SkyrimDiag_Preflight.json` 생성(호환성 사전 점검). |
-| `EnableWerDumpFallbackHint` | `1` | 덤프 실패 시 `SkyrimDiag_WER_LocalDumps_Hint.txt` 생성. |
+| `EnableWerDumpFallbackHint` | `1` | 크래시의 덤프를 쓰지 못했거나, 기록된 크래시 없이 게임이 0이 아닌 종료 코드로 끝나면 `SkyrimDiag_WER_LocalDumps_Hint.txt`(WER LocalDumps를 켜는 방법) 생성. 멈췄거나 종료 중이던 게임을 끈 것으로 보이면 제외. |
 | `DumpAllModuleCode` | `0` | `DumpMode=1` 덤프는 게임 EXE의 코드는 전부, 다른 모듈은 스레드 스택이 가리키는 코드만 담습니다(큰 모드팩에서 덤프 하나에 약 50\~100MB로 추정). `1`이면 v0.2.71까지처럼 모든 모듈의 코드와, 크래시 덤프에는 모든 모듈의 헤더·리소스까지 담습니다(0.5\~0.9GB). 덤프만 보는 역공학 도구용입니다. |
 
 ## 덤프 보관 / 디스크 정리

@@ -95,9 +95,10 @@ HangTickResult HandleHangTick(
 
   const auto thresholds = skydiag::helper::ComputeHangThresholds(
     cfg, stateFlags, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
+  const auto heartbeatQpc = proc.shm->header.last_heartbeat_qpc;
   const auto decision = skydiag::helper::EvaluateHang(
     static_cast<std::uint64_t>(now.QuadPart),
-    proc.shm->header.last_heartbeat_qpc,
+    heartbeatQpc,
     proc.shm->header.qpc_freq,
     stateFlags,
     thresholds.inGameSec,
@@ -117,7 +118,7 @@ HangTickResult HandleHangTick(
     }
     // A freeze the game came back from: not a slow shutdown.
     ReleaseHeldHangDump(cfg, outBase, L"the game recovered", state);
-    ResetHangCaptureEpisode(state);
+    ResetHangCaptureEpisode(state, proc.shm->header.last_heartbeat_qpc);
     return HangTickResult::kContinue;
   }
 
@@ -153,7 +154,7 @@ HangTickResult HandleHangTick(
     // The user may dismiss a plugin's error dialog and the game may exit
     // before the capture can see it.
     if (!state->modalDialogSeenThisEpisode && !skydiag::helper::CaptureModalDialogs(proc.pid).empty()) {
-      state->modalDialogSeenThisEpisode = true;
+      NoteHangModalDialog(*state, proc.shm->header.last_heartbeat_qpc);
     }
     const DWORD w = WaitForCrashOrProcess(proc.crashEvent, proc.process, 1500);
     if (w == WAIT_OBJECT_0 && proc.crashEvent) {
@@ -177,16 +178,22 @@ HangTickResult HandleHangTick(
   const auto stateFlags2 = proc.shm->header.state_flags;
   const auto thresholds2 = skydiag::helper::ComputeHangThresholds(
     cfg, stateFlags2, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
+  const auto heartbeatQpc2 = proc.shm->header.last_heartbeat_qpc;
   const auto decision2 = skydiag::helper::EvaluateHang(
     static_cast<std::uint64_t>(now2.QuadPart),
-    proc.shm->header.last_heartbeat_qpc,
+    heartbeatQpc2,
     proc.shm->header.qpc_freq,
     stateFlags2,
     thresholds2.inGameSec,
     thresholds2.loadingSec);
   if (!decision2.isHang) {
-    AppendLogLine(outBase, L"Hang detected but recovered during grace period; skipping hang dump.");
-    ResetHangCaptureEpisode(state);
+    AppendLogLine(
+      outBase,
+      heartbeatQpc2 > heartbeatQpc
+        ? L"Hang detected but recovered during grace period; skipping hang dump."
+        : L"Heartbeat did not advance during the grace period, but the stall is below the hang threshold; "
+          L"skipping hang dump.");
+    ResetHangCaptureEpisode(state, proc.shm->header.last_heartbeat_qpc);
     return HangTickResult::kContinue;
   }
 
