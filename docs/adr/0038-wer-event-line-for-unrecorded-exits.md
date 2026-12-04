@@ -16,18 +16,19 @@ Accepted (2026-11-27, 2판). 사용자가 ADR-0037과 함께 고른 방향입니
 - Helper에는 이미 Windows 이벤트 로그를 읽는 코드가 있습니다(`helper/src/GpuDriverEvents.cpp`, ADR-0026: `EvtQuery`, `EvtRenderEventXml`, XML 도우미, 읽기 시간 예산과 건수 상한).
 
 ## Decision
-1. **대상 갈래.** `exitCode != 0 && !crashCaptured.latched`에서 다음 셋에만 한 줄을 더합니다. 그 갈래가 지금 쓰는 줄과 안내 파일은 그대로 두고 그 뒤에 씁니다.
-   - 종료 중 멈춤으로 본 갈래(`hangSkippedAsClosingThisEpisode && !IsNtStatusErrorExitCode(exitCode)`).
-   - 응답하지 않다가 끝난 갈래(`IsCloseOfUnresponsiveGame`). 다만 Windows가 응답 없음으로 닫은 경우(`kExitCodeClosedAsNotResponding`)는 빼냅니다. 그 경우는 이벤트 1002라 다루지 않습니다.
+1. **대상 갈래.** `exitCode != 0 && !crashCaptured.latched`에서 다음 셋에만 한 줄을 더합니다. 종료 분류와 안내 처리를 마친 뒤에 씁니다.
+   - 종료 중 멈춤으로 본 갈래. 종료 중이라고 보고 덤프를 건너뛰었고, 해당 에피소드에 오류 창이 보이지 않았으며, 종료 코드가 NTSTATUS 오류가 아닌 경우입니다.
+   - 응답하지 않다가 끝난 갈래(`IsCloseOfUnresponsiveGame`). 해당 에피소드에 오류 창이 보이면 비정상 종료 갈래로 갑니다.
    - 기록된 크래시 없는 비정상 종료 갈래(마지막 `else`). `EnableWerDumpFallbackHint`가 0이어도 줄은 씁니다(그 설정은 안내 파일을 쓸지 정함).
    - 빼는 갈래: 덤프 쓰기에 실패한 크래시가 있는 갈래(`dumpWriteFailedCrashSeq != 0`), 종료 뒤 기록이 있는 갈래(`crashOnRecord`). 이미 기록된 크래시가 있습니다.
+   - Windows가 응답 없음으로 닫은 종료 코드(`0xCFFFFFFF`)는 어느 갈래에서든 조회하지 않습니다. 그 경우는 이벤트 1002입니다.
 2. **이 게임의 이벤트만 씁니다.**
    - 조건: 이벤트의 `ProcessId`가 게임 PID와 같고, `ProcessCreationTime`이 게임 프로세스의 생성 시각(`GetProcessTimes`의 FILETIME, 64비트)과 같을 때. PID만으로는 재사용된 PID의 다른 프로세스를 잡을 수 있습니다. 생성 시각을 얻지 못했으면(0) 찾지 않습니다.
    - 값 읽기: 렌더링한 XML(`EvtRenderEventXml`, `GpuDriverEvents.cpp`의 도우미를 함께 씀)에서 `<Data>`를 순서대로 읽고, `Name`이 있으면 이름으로, 없으면 위 순서의 위치로 필드를 정합니다.
    - 수: `ProcessId`, `ProcessCreationTime`, `ExceptionCode`, `FaultingOffset`은 모두 16진수로 읽습니다(`0x`/`0X` 접두는 있어도 없어도 됨, 64비트, 앞의 0 허용). 10진수로 읽지 않습니다(`8074`가 16진수인 표기를 10진수로 읽으면 다른 PID와 맞아 버림). 읽을 수 없는 값이면 그 이벤트는 쓰지 않습니다.
 3. **찾는 방법과 때.**
    - 질의: Application 채널, `Provider[@Name='Application Error'] and EventID=1000`, 최근 10분, 최신부터(`EvtQueryReverseDirection`). 한 번 찾을 때 최대 200건, 읽기 시간 500ms, `EvtNext` 시간 제한을 둡니다(`GpuDriverEvents.cpp`와 같은 방식). `EvtNext`는 한 번에 1건씩 받습니다. 여러 건을 달라고 하면 이벤트 로그 서비스가 그만큼 채우려고 오래된 이벤트까지 훑을 수 있기 때문입니다. `EvtNext`가 끝(`ERROR_NO_MORE_ITEMS`)이나 시간 제한(`ERROR_TIMEOUT`)이 아닌 오류로 실패하면 질의 실패와 같이 다룹니다.
-   - 종료를 본 때 한 번 찾습니다. 못 찾았고 종료 코드가 NTSTATUS 오류(`0xC0000000` 이상, 강제 종료가 남기는 `0xFFFFFFFF`는 제외)이면, 1초 뒤 한 번 더 찾습니다(이벤트가 늦게 기록되는 경우를 위한 여유, 총 지연 최대 약 2초). 그 밖의 종료 코드(`exit(1)`, Crash Logger의 종료 코드 1 등)는 다시 찾지 않습니다.
+   - 종료를 본 때 한 번 찾습니다. 못 찾았고 종료 코드가 NTSTATUS 오류(`0xC0000000` 이상, 강제 종료의 `0xFFFFFFFF`와 Windows 응답 없음 닫기의 `0xCFFFFFFF`는 제외)이면, 1초 뒤 한 번 더 찾습니다(이벤트가 늦게 기록되는 경우를 위한 여유, 총 지연 최대 약 2초). 그 밖의 종료 코드(`exit(1)`, Crash Logger의 종료 코드 1 등)는 다시 찾지 않습니다.
    - `EvtQuery` 자체가 실패하면(이벤트 로그 서비스 꺼짐, 권한, Wine) 다시 찾지 않고 넘어갑니다.
    - 이 지연은 Helper의 종료 처리를 늦춥니다. 그 갈래 뒤에 프리징 덤프의 뷰어(`LaunchDeferredViewersAfterExit`)가 있으면 그만큼 늦게 뜹니다.
 4. **줄의 내용(영어, Helper 로그의 다른 줄과 같이).** Windows가 적었다는 것, 예외 코드, 모듈 이름과 버전, 오프셋, 그리고 "프로세스가 끝난 위치이지 원인이 아닐 수 있다"는 말.

@@ -46,11 +46,9 @@ struct WerExitQueryResult
 };
 
 // ADR-0038 Decision 1: target exit branches for WER event 1000 lookup.
-// Applies to unrecorded non-zero exits (closing-hang, unresponsive close other
-// than Windows' not-responding close 0xCFFFFFFF, and abnormal exit without a
-// recorded crash), regardless of EnableWerDumpFallbackHint. Skips normal exit,
-// captured crash, dump-write-failed crash, post-exit crash on record, and
-// 0xCFFFFFFF (event 1002).
+// Applies to unrecorded non-zero exits regardless of EnableWerDumpFallbackHint.
+// Skips normal exit, captured crash, dump-write-failed crash, post-exit crash
+// on record, and Windows' not-responding close 0xCFFFFFFF (event 1002).
 constexpr bool ShouldQueryWerExitEvent(
   std::uint32_t exitCode,
   bool crashCapturedLatched,

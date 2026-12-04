@@ -10,7 +10,9 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <optional>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -155,7 +157,7 @@ void AssertOrderInLog(const std::string& log, std::string_view first, std::strin
   Require(p1 != std::string::npos && p2 != std::string::npos && p1 < p2, msg);
 }
 
-// Target branch 1: hangSkippedAsClosingThisEpisode && !IsNtStatusErrorExitCode(exitCode)
+// Target branch 1: a closing hang without dialog evidence or an NTSTATUS error.
 void TestClosingHangBranchLogsWerLineAfterExistingLine()
 {
   for (const bool enableHint : { true, false }) {
@@ -222,49 +224,111 @@ void TestUnresponsiveCloseBranchLogsWerLineAfterExistingLine()
   }
 }
 
-void TestMinusOneExitUsesClosingAndDialogEvidence()
+void TestUnrecordedExitUsesClosingAndDialogEvidence()
 {
-  struct TestCase
+  enum class Outcome
   {
+    kClosing,
+    kUnresponsive,
+    kWindowsClose,
+    kHint,
+  };
+  using enum Outcome;
+  struct Evidence
+  {
+    const char* name;
     bool hangCaptured;
     bool skippedAsClosing;
     bool dialogSeen;
-    bool expectHint;
+    Outcome outcomes[4];
   };
-  constexpr TestCase cases[] = {
-    { false, false, false, true },  // The game was responsive.
-    { true, false, true, true },    // A dialog was visible at the capture.
-    { false, true, false, false },  // The helper skipped the capture while the game was closing.
+  constexpr DWORD exitCodes[] = { 1u, 0xFFFFFFFFu, kExitCodeClosedAsNotResponding, 0xC0000005u };
+  constexpr Evidence cases[] = {
+    { "closing", false, true, false, { kClosing, kClosing, kClosing, kHint } },
+    { "closing with dialog", false, true, true, { kHint, kHint, kHint, kHint } },
+    { "hang captured", true, false, false, { kUnresponsive, kUnresponsive, kWindowsClose, kHint } },
+    { "hang captured with dialog", true, false, true, { kHint, kHint, kHint, kHint } },
+    { "responsive", false, false, false, { kHint, kHint, kWindowsClose, kHint } },
   };
+  constexpr std::string_view messages[] = {
+    "The game exited while it was still closing",
+    "The game stopped responding and then exited (exit_code=",
+    "closed while not responding",
+    "wrote WER LocalDumps fallback guidance",
+  };
+  bool allPassed = true;
   for (const auto& test : cases) {
-    ResetFakeLookupState();
-    const auto outBase = MakeTempDir(L"skydiag_wer_rt_minus_one");
-    ClearLog(outBase);
+    for (std::size_t i = 0; i < std::size(exitCodes); ++i) {
+      const auto exitCode = exitCodes[i];
+      const auto outcome = test.outcomes[i];
+      ResetFakeLookupState();
+      const auto outBase = MakeTempDir(L"skydiag_wer_rt_exit_evidence");
+      ClearLog(outBase);
 
-    auto shared = MakeSharedLayout();
-    shared->header.qpc_freq = QpcFreq();
-    shared->header.last_heartbeat_qpc = QpcNow();
-    auto child = MakeExitedChild(0xFFFFFFFFu);
-    auto proc = AttachExitedChild(child, shared.get());
+      auto shared = MakeSharedLayout();
+      shared->header.qpc_freq = QpcFreq();
+      shared->header.last_heartbeat_qpc = QpcNow();
+      auto child = MakeExitedChild(exitCode);
+      auto proc = AttachExitedChild(child, shared.get());
 
-    HelperConfig cfg = MakeTestConfig();
-    cfg.enableWerDumpFallbackHint = true;
-    HelperLoopState state{};
-    state.hangState.hangCapturedThisEpisode = test.hangCaptured;
-    state.hangState.hangSkippedAsClosingThisEpisode = test.skippedAsClosing;
-    state.hangState.modalDialogSeenThisEpisode = test.dialogSeen;
+      HelperConfig cfg = MakeTestConfig();
+      cfg.enableWerDumpFallbackHint = true;
+      HelperLoopState state{};
+      state.hangState.hangCapturedThisEpisode = test.hangCaptured;
+      state.hangState.hangSkippedAsClosingThisEpisode = test.skippedAsClosing;
+      state.hangState.modalDialogSeenThisEpisode = test.dialogSeen;
 
-    Require(HandleProcessExitTick(cfg, proc, outBase, &state), "HandleProcessExitTick must return true");
-    Require(FileExists(outBase / "SkyrimDiag_WER_LocalDumps_Hint.txt") == test.expectHint, "The expected WER hint");
-    Require(g_lookupCalls.load() == 1, "The initial WER lookup still runs");
-    const std::string log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
-    if (test.expectHint) {
-      AssertContains(log, "wrote WER LocalDumps fallback guidance", "The exit is logged as abnormal");
-    } else {
-      AssertContains(log, "The game exited while it was still closing", "The skipped hang is logged as a stalled exit");
+      Require(HandleProcessExitTick(cfg, proc, outBase, &state), "HandleProcessExitTick must return true");
+      const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+      const auto check = [&](bool condition, const char* message) {
+        if (!condition) {
+          std::fprintf(stderr, "%s, exit 0x%08lX: %s\n%s\n", test.name, exitCode, message, log.c_str());
+          allPassed = false;
+        }
+      };
+      check(FileExists(outBase / "SkyrimDiag_WER_LocalDumps_Hint.txt") == (outcome == kHint), "unexpected hint state");
+      check(g_lookupCalls.load() == (exitCode == kExitCodeClosedAsNotResponding ? 0 : 1), "unexpected WER lookup count");
+      check(log.find(messages[static_cast<std::size_t>(outcome)]) != std::string::npos, "missing exit classification");
+      if (exitCode == 1u && outcome != kHint) {
+        check(log.find("crash-*.log") != std::string::npos, "missing Crash Logger guidance");
+      }
+      if (exitCode == 0xFFFFFFFFu && outcome != kHint) {
+        check(log.find("Stop-Process") != std::string::npos && log.find("Process.Kill") != std::string::npos &&
+                log.find("-1") != std::string::npos,
+              "missing explanation of exit code -1");
+        check(log.find("Crash Logger") == std::string::npos && log.find("crash-*.log") == std::string::npos,
+              "exit code -1 must not suggest a Crash Logger log");
+      }
+      if (exitCode == kExitCodeClosedAsNotResponding && outcome != kHint) {
+        check(log.find("closed by Windows as not responding") != std::string::npos, "missing Windows close evidence");
+      }
+      std::filesystem::remove_all(outBase);
     }
-    std::filesystem::remove_all(outBase);
   }
+  Require(allPassed, "Unrecorded exits must follow the closing and dialog evidence");
+}
+
+void TestWerFallbackHintFilesStartWithLocalWriteTime()
+{
+  using skydiag::helper::internal::WerFallbackReason;
+  using skydiag::helper::internal::WriteWerFallbackHint;
+
+  const auto outBase = MakeTempDir(L"skydiag_wer_rt_hint_time");
+  const auto hintPath = outBase / "SkyrimDiag_WER_LocalDumps_Hint.txt";
+  const std::regex writeTime(R"(^Written [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \(local time\)[^\r\n]*\r?\n)");
+
+  WriteWerFallbackHint(outBase, WerFallbackReason::kAbnormalExitWithoutCrash, 3u);
+  const auto abnormal = ReadAllTextUtf8(hintPath);
+  WriteWerFallbackHint(outBase, WerFallbackReason::kDumpWriteFailed, 0u);
+  const auto failed = ReadAllTextUtf8(hintPath);
+
+  const bool abnormalHasTime = std::regex_search(abnormal, writeTime);
+  const bool failedHasTime = std::regex_search(failed, writeTime);
+  if (!abnormalHasTime || !failedHasTime) {
+    std::fprintf(stderr, "Local write time present: abnormal exit=%d, dump failure=%d\n", abnormalHasTime, failedHasTime);
+  }
+  Require(abnormalHasTime && failedHasTime, "Both hint files must start with their local write time");
+  std::filesystem::remove_all(outBase);
 }
 
 // Target branch 3: Abnormal exit without recorded crash, with EnableWerDumpFallbackHint=1 and =0.
@@ -502,7 +566,8 @@ int main(int argc, char** argv)
     ScopedWerLookupOverride overrideGuard(&FakeWerLookup);
     SKYDIAG_RUN_TEST(TestClosingHangBranchLogsWerLineAfterExistingLine);
     SKYDIAG_RUN_TEST(TestUnresponsiveCloseBranchLogsWerLineAfterExistingLine);
-    SKYDIAG_RUN_TEST(TestMinusOneExitUsesClosingAndDialogEvidence);
+    SKYDIAG_RUN_TEST(TestUnrecordedExitUsesClosingAndDialogEvidence);
+    SKYDIAG_RUN_TEST(TestWerFallbackHintFilesStartWithLocalWriteTime);
     SKYDIAG_RUN_TEST(TestAbnormalExitBranchLogsWerLineRegardlessOfHintConfig);
     SKYDIAG_RUN_TEST(TestExcludedBranchesNeverInvokeWerLookup);
     SKYDIAG_RUN_TEST(TestExceptionInWerLookupDoesNotInterruptExitTick);

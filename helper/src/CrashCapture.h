@@ -692,10 +692,12 @@ inline std::string BuildWerFallbackHintText(WerFallbackReason reason, DWORD exit
     std::snprintf(code, sizeof(code), "0x%08X", static_cast<unsigned int>(exitCode));
     text =
       "The game exited abnormally (exit code " + std::to_string(exitCode) + " / " + code +
-      ") without an exception that SkyrimDiag records, so no dump was taken. This is not a failed capture.\n"
+      ") without an exception that SkyrimDiag records, so no crash dump was taken. This is not a failed capture.\n"
       "This usually means the game was ended on purpose: a plugin showed an error dialog (for example an "
       "incompatible Address Library or game version) and closed the game, or code called abort() or "
       "TerminateProcess. Look for such a dialog and the plugin's own log first.\n"
+      "You or another program may also have ended the game, for example with Task Manager, a script, "
+      "or a launcher. If you ended the game yourself, you can ignore this file.\n"
       "If the game was crashing instead, Windows Error Reporting LocalDumps can capture it:\n";
   }
   text +=
@@ -721,7 +723,7 @@ inline constexpr std::uint32_t kExitCodeMinusOne = 0xFFFFFFFFu;
 
 constexpr bool IsNtStatusErrorExitCode(std::uint32_t exitCode) noexcept
 {
-  return exitCode >= 0xC0000000u && exitCode != kExitCodeMinusOne;
+  return exitCode >= 0xC0000000u && exitCode != kExitCodeMinusOne && exitCode != kExitCodeClosedAsNotResponding;
 }
 
 // A non-zero exit with no crash on record, after the game had stopped
@@ -733,9 +735,9 @@ constexpr bool IsNtStatusErrorExitCode(std::uint32_t exitCode) noexcept
 // than the hang threshold. Only kExitCodeClosedAsNotResponding tells a close
 // apart. The abnormal-exit hint would point at a plugin's error dialog and at
 // WER LocalDumps, which captures neither case. It still applies when a dialog
-// was on screen at the hang capture (a plugin's error dialog that then ends the
-// game), and for an NTSTATUS error exit code such as a fail-fast, which WER
-// does capture. A stalled heartbeat does not count when the helper held back
+// was on screen during hang detection or capture (a plugin's error dialog that
+// then ends the game), and for an NTSTATUS error exit code such as a fail-fast,
+// which WER does capture. A stalled heartbeat does not count when the helper held back
 // this episode's hang capture because the game window still answered: a
 // plugin's error dialog keeps the window answering while the heartbeat stops.
 constexpr bool IsCloseOfUnresponsiveGame(
@@ -783,18 +785,17 @@ constexpr bool IsHangDuringNormalShutdown(std::uint32_t exitCode, bool hangEpiso
 // - the heartbeat was still stalled at the exit, so a freeze the game came
 //   back from just before a quick quit (before a hang tick saw the recovery)
 //   is not taken for one.
-// - no dialog window of the game was visible at the capture. A game that is
-//   quitting shows none, and a dump with one says whose it was (a plugin's
-//   error message that ends the game with code 0 once it is dismissed).
+// - no dialog window of the game was visible during hang detection or capture
+//   (e.g. a plugin's error message that ends the game with code 0 once dismissed).
 constexpr bool IsSlowShutdownAtExit(
   std::uint32_t exitCode,
   bool hangEpisodeOpenAtExit,
   bool gameWasQuitting,
   bool heartbeatStalledAtExit,
-  bool dialogSeenAtCapture) noexcept
+  bool dialogSeenThisEpisode) noexcept
 {
   return IsHangDuringNormalShutdown(exitCode, hangEpisodeOpenAtExit) && gameWasQuitting && heartbeatStalledAtExit &&
-         !dialogSeenAtCapture;
+         !dialogSeenThisEpisode;
 }
 
 // The held dump of a released crash is renamed from SkyrimDiag_Crash_<ts>.dmp

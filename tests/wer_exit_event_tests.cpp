@@ -512,6 +512,19 @@ void TestTargetBranchPolicy()
   assert(ShouldQueryWerExitEvent(0xC0000409u, false, 0u, false) && "Fail-fast unrecorded exit must query");
 }
 
+void TestNtStatusErrorExitCodeExcludesForcedCloseCodes()
+{
+  using skydiag::helper::internal::IsNtStatusErrorExitCode;
+
+  assert(!IsNtStatusErrorExitCode(0xCFFFFFFFu) && "Windows' not-responding close is not an NTSTATUS error");
+  assert(!IsNtStatusErrorExitCode(0xFFFFFFFFu));
+  assert(IsNtStatusErrorExitCode(0xC0000000u));
+  assert(IsNtStatusErrorExitCode(0xC0000005u));
+  assert(IsNtStatusErrorExitCode(0xE06D7363u));
+  assert(!IsNtStatusErrorExitCode(0xBFFFFFFFu));
+  assert(!ShouldRetryWerExitEventQuery(0xCFFFFFFFu, WerExitQueryStatus::kNotFound));
+}
+
 #ifdef _WIN32
 void TestWindowsProcessCreationTimeAndLiveQuerySmoke()
 {
@@ -597,6 +610,7 @@ int main(int argc, char** argv)
   TestFormattingEdgeCasesAndSanitization();
   TestQueryStringAndRetryBehavior();
   TestTargetBranchPolicy();
+  TestNtStatusErrorExitCodeExcludesForcedCloseCodes();
 #ifdef _WIN32
   TestWindowsProcessCreationTimeAndLiveQuerySmoke();
 #endif

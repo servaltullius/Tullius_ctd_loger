@@ -14,6 +14,7 @@
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/HangDetect.h"
 #include "SkyrimDiagHelper/LoadStats.h"
+#include "SkyrimDiagHelper/ModalDialogProbe.h"
 #include "SkyrimDiagShared.h"
 
 namespace skydiag::helper::internal {
@@ -149,6 +150,11 @@ HangTickResult HandleHangTick(
   // loop's next iteration: the crash capture comes first, and the exit tick
   // drains the crash record, classifies the exit and opens deferred viewers.
   if (proc.process) {
+    // The user may dismiss a plugin's error dialog and the game may exit
+    // before the capture can see it.
+    if (!state->modalDialogSeenThisEpisode && !skydiag::helper::CaptureModalDialogs(proc.pid).empty()) {
+      state->modalDialogSeenThisEpisode = true;
+    }
     const DWORD w = WaitForCrashOrProcess(proc.crashEvent, proc.process, 1500);
     if (w == WAIT_OBJECT_0 && proc.crashEvent) {
       AppendLogLine(outBase, L"Hang detected but a crash event arrived during the grace period; handling the crash first.");
