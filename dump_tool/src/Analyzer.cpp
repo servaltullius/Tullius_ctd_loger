@@ -925,6 +925,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   if (ReadStreamSized(dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_WctJson, &wctPtr, &wctSize) && wctPtr && wctSize > 0) {
     out.has_wct = true;
     out.wct_json_utf8.assign(static_cast<const char*>(wctPtr), static_cast<std::size_t>(wctSize));
+    out.display_changes = TryParseDisplayChanges(out.wct_json_utf8);
   }
 
   // RAM, commit and VRAM at capture time

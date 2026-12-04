@@ -6,11 +6,13 @@
 #include <iostream>
 #include <string>
 #include <system_error>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "CaptureCommon.h"
 #include "CrashCapture.h"
+#include "DisplayChangeWatcher.h"
 #include "HelperCommon.h"
 #include "HelperLog.h"
 #include "PssSnapshot.h"
@@ -45,6 +47,10 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   std::uint32_t stateFlags,
   const FreezeCaptureRequest& request)
 {
+  nlohmann::json displayChanges;
+  if (decision.evaluatedAtQpcSec) {
+    displayChanges = DisplayChanges().TryCaptureJson(*decision.evaluatedAtQpcSec - decision.secondsSinceHeartbeat);
+  }
   FreezeCaptureResult result{};
   const std::wstring lowerName = LowerAscii(request.logName);
 
@@ -90,6 +96,13 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   wctJson["capture"]["thresholdSec"] = decision.thresholdSec;
   wctJson["capture"]["isLoading"] = decision.isLoading;
   wctJson["capture"]["stateFlags"] = stateFlags;
+  if (!displayChanges.is_null()) {
+    try {
+      wctJson["capture"].emplace("displayChanges", std::move(displayChanges));
+    } catch (...) {
+      OutputDebugStringW(L"[SkyrimDiagHelper] Could not add display changes to the freeze capture.\n");
+    }
+  }
   // A game in the background can be paused, not stuck: the analyzer takes a
   // manual capture for a stuck game when its window was in front, or when
   // its window no longer answered. A frozen game is not always the

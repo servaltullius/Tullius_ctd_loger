@@ -28,6 +28,9 @@ HangDecision EvaluateHang(
     const auto delta = nowQpc - lastHeartbeatQpc;
     d.secondsSinceHeartbeat = static_cast<double>(delta) / static_cast<double>(qpcFreq);
   }
+  if (lastHeartbeatQpc != 0u) {
+    d.evaluatedAtQpcSec = static_cast<double>(nowQpc) / static_cast<double>(qpcFreq);
+  }
 
   d.isHang = d.thresholdSec > 0 && d.secondsSinceHeartbeat >= static_cast<double>(d.thresholdSec);
   return d;
