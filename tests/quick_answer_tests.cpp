@@ -982,6 +982,81 @@ void TestFreezeStackScanIsWeak()
   Require(Contains(qa.why_not_certain, L"only seen nearby"), "why it is weak");
 }
 
+// A loader stall or a deadlock with a suspect from the pointer scan alone (the
+// stack walk named no candidate) calls it only seen nearby, at Low, in the
+// quick answer and the summary, hook framework or not. A walked suspect keeps
+// the stall's own wording and grade, and a scan suspect from a main thread
+// that sat in an engine wait stays unnamed.
+void TestStallStackScanSuspectIsNearby()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const std::wstring nearby = en
+      ? L"This mod was only seen nearby in memory when the game froze, which is a weak clue."
+      : L"이 모드는 게임이 멈출 때 메모리 근처에서 보였을 뿐이라 약한 단서입니다.";
+    // The freeze is High and the suspect Medium, so each grade can only come
+    // from its own place.
+    const std::wstring freezeConf = en ? L" (Confidence: High)" : L" (신뢰도: 높음)";
+    for (const auto& stateId : { std::string("loader_stall_likely"), std::string("deadlock_likely") }) {
+      const bool deadlock = stateId == "deadlock_likely";
+      for (const std::wstring file : { L"skse64_1_6_1170.dll", L"ExampleMod.dll" }) {
+        AnalysisResult r{};
+        r.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001224_509.dmp";
+        r.freeze_analysis.has_analysis = true;
+        r.freeze_analysis.state_id = stateId;
+        r.freeze_analysis.confidence_level = i18n::ConfidenceLevel::kHigh;
+        SuspectItem s{};
+        s.module_filename = file;
+        s.score = 1u;
+        s.confidence_level = i18n::ConfidenceLevel::kMedium;
+        s.confidence = i18n::ConfidenceText(lang, s.confidence_level);
+        r.suspects.push_back(s);
+        r.suspects_from_main_thread = true;
+
+        r.suspects_from_stackwalk = false;
+        const auto scan = BuildQuickAnswer(r, lang, FreezeContext(en));
+        Require(scan.suspect_file == file && scan.likelihood == "low" && scan.why_not_certain == nearby,
+          "a stall's pointer-scan suspect is only seen nearby, at Low");
+        auto scanned = r;
+        BuildEvidenceAndSummary(scanned, lang);
+        const std::wstring scanLead = en
+          ? (L" Stack candidate: " + file +
+              L" (Low; a weak clue from the pointer scan, as the stack walk named no candidate).")
+          : (L" 스택 후보: " + file + L"(낮음, 정식 스택 분석은 후보를 내지 못해 포인터 스캔으로 잡은 약한 단서).");
+        Require(Contains(scanned.summary_sentence, scanLead + freezeConf),
+          "the summary names the scan suspect as a weak clue at Low, then the freeze's grade");
+        Require(scanned.quick_answer.why_not_certain == nearby, "the built quick answer agrees");
+
+        // The main thread sat in an engine wait: its scan suspect is not named.
+        auto waiting = r;
+        waiting.main_thread_wait.kind = "engine_wait";
+        waiting.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+        const auto hidden = BuildQuickAnswer(waiting, lang, FreezeContext(en));
+        Require(hidden.suspect_file.empty() && hidden.why_not_certain.empty(),
+          "an engine-waiting main thread's scan suspect is no lead");
+        BuildEvidenceAndSummary(waiting, lang);
+        Require(!Contains(waiting.summary_sentence, file), "nor is it in the summary");
+
+        r.suspects_from_stackwalk = true;
+        const auto walked = BuildQuickAnswer(r, lang, FreezeContext(en));
+        const std::wstring walkedWhy = deadlock
+          ? (en ? L"Parts of the game were waiting on each other" : L"게임의 여러 작업이 서로를 기다리다")
+          : (en ? L"This mod was busy when the game froze" : L"게임이 멈출 때 이 모드가 동작 중이었지만");
+        Require(walked.suspect_file == file && walked.likelihood == "medium" &&
+                  Contains(walked.why_not_certain, walkedWhy),
+          "a walked suspect keeps the stall's wording and grade");
+        BuildEvidenceAndSummary(r, lang);
+        const std::wstring walkedLead = deadlock
+          ? (en ? (L" The stack of a waiting thread points to " + file + L" (Medium).")
+                : (L" 기다리던 스레드의 스택은 " + file + L"을(를) 가리킵니다(중간)."))
+          : (en ? (L" Stack candidate: " + file + L" (Medium).") : (L" 스택 후보: " + file + L"(중간)."));
+        Require(Contains(r.summary_sentence, walkedLead + freezeConf),
+          "the summary keeps the walked wording, the suspect's grade and the freeze's grade");
+      }
+    }
+  }
+}
+
 void TestSnapshotsAndCleanExit()
 {
   for (const auto lang : kLanguages) {
@@ -3461,6 +3536,7 @@ int main()
     TestModalDialogNamesNoSingleModule();
     TestLoadingFreezeWithoutSuspect();
     TestFreezeStackScanIsWeak();
+    TestStallStackScanSuspectIsNearby();
     TestSnapshotsAndCleanExit();
     TestSummaryAndReportStartWithIt();
     TestFaultInstructionClue();

@@ -508,8 +508,15 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
   if (r.freeze_analysis.state_id == "deadlock_likely" || r.freeze_analysis.state_id == "loader_stall_likely") {
     const bool nameSuspect = topSuspect && !(IsBystanderWait(wait) && r.suspects_from_main_thread);
     if (nameSuspect && IsModModule(r, topSuspect->module_filename)) {
-      lead = SuspectLead(r, *topSuspect, suspectLevel(*topSuspect));
-      lead.doubt = r.freeze_analysis.state_id == "deadlock_likely" ? Doubt::kDeadlock : Doubt::kFreezeRunning;
+      if (!r.suspects_from_stackwalk) {
+        // The stack walk named no module, so the suspect is from the pointer
+        // scan: only seen nearby, at Low, as in the last branch below.
+        lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+        lead.doubt = Doubt::kNearbyOnly;
+      } else {
+        lead = SuspectLead(r, *topSuspect, suspectLevel(*topSuspect));
+        lead.doubt = r.freeze_analysis.state_id == "deadlock_likely" ? Doubt::kDeadlock : Doubt::kFreezeRunning;
+      }
     }
     return lead;
   }
