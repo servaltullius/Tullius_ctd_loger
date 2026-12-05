@@ -220,7 +220,8 @@ internal sealed partial class MainWindowViewModel
             }
             lines.Add($"🧩 {(_isKorean ? "CrashLogger 기준" : "CrashLogger context")}: {BuildCrashLoggerContextSummary(summary)}");
         }
-        else if (!isProcessExitCrash && summary.Suspects.Count > 0)
+        else if (!isProcessExitCrash && summary.Suspects.Count > 0 &&
+                 !(summary.IsHangLike && !summary.IsCrashLike && !summary.IsSlowShutdown && summary.QuickAnswer is not null))
         {
             var top = summary.Suspects[0];
             var conf = !string.IsNullOrWhiteSpace(top.Confidence) ? top.Confidence : "?";
