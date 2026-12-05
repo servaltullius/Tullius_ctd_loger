@@ -4,6 +4,7 @@
 #include "CandidateConsensus.h"
 #include "CrashHistory.h"
 #include "CrashLoggerParseCore.h"
+#include "EvidenceBuilderPrivate.h"
 #include "JsonValue.h"
 #include "LoadedSaves.h"
 #include "MainThreadWait.h"
@@ -388,17 +389,26 @@ void AppendCrashHistoryEntry(
   entry.dump_file = WideToUtf8(std::filesystem::path(dumpPath).filename().wstring());
   entry.dump_identity_key = CrashHistoryIdentityKey(out);
   entry.bucket_key = WideToUtf8(out.crash_bucket_key);
-  if (!out.suspects.empty()) {
-    entry.top_suspect = WideToUtf8(out.suspects[0].module_filename);
+
+  const SuspectItem* topSuspect = nullptr;
+  if (out.quick_answer.kind == "freeze" || out.quick_answer.kind == "loading") {
+    if (out.quick_answer.case_id != "none") {
+      topSuspect = internal::FindFreezeDisplaySuspect(out);
+    }
+  } else if (!out.suspects.empty()) {
+    topSuspect = &out.suspects.front();
+  }
+  if (topSuspect) {
+    entry.top_suspect = WideToUtf8(topSuspect->module_filename);
     // The grade the report and the quick answer's candidate show, not the
     // callstack-only one (FindActionableCandidateForModule).
-    const auto* candidate = FindActionableCandidateForModule(out, out.suspects[0].module_filename);
+    const auto* candidate = FindActionableCandidateForModule(out, topSuspect->module_filename);
     entry.confidence = WideToUtf8(candidate && !candidate->confidence.empty() ? candidate->confidence
-                                                                               : out.suspects[0].confidence);
-    for (const auto& s : out.suspects) {
-      if (!s.module_filename.empty()) {
-        entry.all_suspects.push_back(WideToUtf8(s.module_filename));
-      }
+                                                                               : topSuspect->confidence);
+  }
+  for (const auto& s : out.suspects) {
+    if (!s.module_filename.empty()) {
+      entry.all_suspects.push_back(WideToUtf8(s.module_filename));
     }
   }
   if (out.signature_match) {

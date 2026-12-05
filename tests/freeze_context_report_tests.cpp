@@ -924,6 +924,121 @@ void TestSuspectGradeFollowsTheCandidate()
   }
 }
 
+skydiag::dump_tool::SuspectItem HistorySuspect(
+  std::wstring_view module, std::uint32_t score, i18n::ConfidenceLevel confidence)
+{
+  skydiag::dump_tool::SuspectItem suspect{};
+  suspect.module_filename = module;
+  suspect.score = score;
+  suspect.confidence_level = confidence;
+  suspect.confidence = i18n::ConfidenceText(i18n::Language::kEnglish, confidence);
+  return suspect;
+}
+
+nlohmann::json AppendAndReadHistoryEntry(
+  const std::filesystem::path& path, const char* timestamp, AnalysisResult& r)
+{
+  skydiag::dump_tool::AppendCrashHistoryEntry(path, r.dump_path, timestamp, r);
+  std::ifstream in(path, std::ios::binary);
+  const auto history = nlohmann::json::parse(in);
+  const auto& entry = history.at("entries").back();
+  Require(entry.at("dump_file") == WideToUtf8(std::filesystem::path(r.dump_path).filename().wstring()),
+    "history saved the new dump");
+  return entry;
+}
+
+void TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance()
+{
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "skydiag_loading_top_history_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const fs::path path = dir / "crash_history.json";
+  const auto skse = HistorySuspect(L"skse64_1_6_1170.dll", 8, i18n::ConfidenceLevel::kMedium);
+
+  auto loading = MakeHang();
+  loading.freeze_analysis.state_id = "loader_stall_likely";
+  loading.suspects_from_stackwalk = false;
+  loading.suspects = { skse };
+  BuildEvidenceAndSummary(loading, i18n::Language::kEnglish);
+  Require(loading.quick_answer.kind == "loading" && loading.quick_answer.case_id == "none",
+    "loading scan has no quick-answer lead");
+  const auto loadingEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:12:00Z", loading);
+  Require(loadingEntry.at("top_suspect") == "" && loadingEntry.at("confidence") == "",
+    "loading with no lead records no top suspect or grade");
+  Require(loadingEntry.at("all_suspects") == std::vector<std::string>{ "skse64_1_6_1170.dll" },
+    "the passive hook is still recorded as seen");
+
+  AnalysisResult crash{};
+  crash.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261205_001300_000.dmp";
+  crash.exc_code = 0xC0000005u;
+  crash.suspects = { skse, HistorySuspect(L"A.dll", 2, i18n::ConfidenceLevel::kLow) };
+  BuildEvidenceAndSummary(crash, i18n::Language::kEnglish);
+  Require(crash.quick_answer.kind == "crash", "the second dump is a crash");
+  const auto crashEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:13:00Z", crash);
+  Require(crashEntry.at("top_suspect") == "skse64_1_6_1170.dll", "the crash still records the first suspect");
+
+  skydiag::dump_tool::CrashHistory history;
+  Require(history.LoadFromFile(path) && history.Size() == 2u, "both dumps were saved");
+  const auto stats = history.GetModuleStats();
+  const auto skseStats = std::find_if(stats.begin(), stats.end(), [](const auto& module) {
+    return module.module_name == "skse64_1_6_1170.dll";
+  });
+  Require(skseStats != stats.end() && skseStats->as_top_suspect == 1u && skseStats->total_appearances == 2u,
+    "the passive hook appears in both dumps but is the top suspect only in the crash");
+  fs::remove_all(dir, ec);
+}
+
+void TestFreezeHistoryUsesTheDisplaySuspect()
+{
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "skydiag_freeze_top_history_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const fs::path path = dir / "crash_history.json";
+  const auto exampleMod = HistorySuspect(L"ExampleMod.dll", 2, i18n::ConfidenceLevel::kLow);
+
+  auto scan = MakeHang();
+  scan.suspects_from_stackwalk = false;
+  scan.suspects = { HistorySuspect(L"skse64_1_6_1170.dll", 8, i18n::ConfidenceLevel::kMedium), exampleMod };
+  BuildEvidenceAndSummary(scan, i18n::Language::kEnglish);
+  Require(scan.quick_answer.kind == "freeze" && scan.quick_answer.case_id == "suspect" &&
+            scan.quick_answer.suspect_file == exampleMod.module_filename,
+    "the quick answer names the mod from the pointer scan");
+  const auto scanEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:12:00Z", scan);
+  Require(scanEntry.at("top_suspect") == WideToUtf8(scan.quick_answer.suspect_file),
+    "pointer-scan history names the same module as the quick answer");
+  Require(scanEntry.at("confidence") == WideToUtf8(exampleMod.confidence),
+    "the pointer-scan suspect keeps its own grade when there is no actionable candidate");
+
+  auto walked = MakeHang();
+  walked.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001300_000.dmp";
+  auto hdt = HistorySuspect(L"hdtsmp64.dll", 20, i18n::ConfidenceLevel::kMedium);
+  hdt.first_depth = 0;
+  walked.suspects = { hdt, exampleMod };
+  BuildEvidenceAndSummary(walked, i18n::Language::kEnglish);
+  Require(walked.quick_answer.kind == "freeze" && walked.quick_answer.case_id != "none",
+    "the walked freeze has a quick-answer lead");
+  const auto walkedEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:13:00Z", walked);
+  Require(walkedEntry.at("top_suspect") == "hdtsmp64.dll", "history keeps the first stackwalk suspect");
+
+  auto waiting = MakeHang();
+  waiting.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001400_000.dmp";
+  waiting.suspects_from_stackwalk = false;
+  waiting.suspects = { exampleMod };
+  waiting.main_thread_wait.kind = "engine_wait";
+  waiting.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+  BuildEvidenceAndSummary(waiting, i18n::Language::kEnglish);
+  Require(waiting.quick_answer.kind == "freeze" && waiting.quick_answer.case_id == "none",
+    "the engine-waiting main thread's scan produces no quick-answer lead");
+  const auto waitingEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:14:00Z", waiting);
+  Require(waitingEntry.at("top_suspect") == "" && waitingEntry.at("confidence") == "",
+    "history leaves the top suspect and grade empty even when the scan saw a mod");
+  fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main()
@@ -952,6 +1067,8 @@ int main()
     TestCellIsNotACandidate();
     TestCrashesAreUntouched();
     TestSuspectGradeFollowsTheCandidate();
+    TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance();
+    TestFreezeHistoryUsesTheDisplaySuspect();
     std::puts("freeze context report tests passed");
     return 0;
   } catch (const std::exception& ex) {
