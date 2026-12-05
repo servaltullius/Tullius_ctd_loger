@@ -201,14 +201,17 @@ def test_freeze_scan_preserves_the_referenced_esp() -> None:
 
 
 def test_freeze_scan_without_a_quick_answer_suspect_shows_the_empty_list_message() -> None:
-    actual = _run_harness("freeze_scan_passive_hook_summary.json", "suspect-list")
+    fixture = "freeze_scan_passive_hook_summary.json"
+    actual = _run_harness(fixture, "suspect-list")
     assert actual.splitlines() == ["Unknown: No strong suspect was extracted."], actual
+    assert _run_harness(fixture, "confidence") == "Unrated"
 
 
 def test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect() -> None:
     fixture = "freeze_scan_esp_reference_summary.json"
     actual = _run_harness(fixture, "suspect-list")
     assert actual.splitlines() == ["ESP ref (high): A.esp"], actual
+    assert _run_harness(fixture, "confidence") == "ESP ref (high)"
     for mode in ("community", "clipboard"):
         shared = _run_harness(fixture, mode)
         assert "A.esp [0x0A000800]" in shared and "CrashLogger context:" in shared, shared
@@ -216,8 +219,58 @@ def test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect() -> None:
 
 
 def test_freeze_scan_with_a_quick_answer_suspect_keeps_the_raw_dll_suspects() -> None:
-    actual = _run_harness("freeze_scan_named_dll_summary.json", "suspect-list")
-    assert actual.splitlines() == ["Low: hdtsmp64.dll", "Low: skse64_1_6_1170.dll"], actual
+    fixture = "freeze_gpu_driver_summary.json"
+    actual = _run_harness(fixture, "suspect-list")
+    assert actual.splitlines() == [
+        "Low: EngineFixes.dll",
+        "Low: SkyrimUpscaler.dll",
+        "Low: CommunityShaders.dll",
+        "Low: HitchHunter.dll",
+        "Low: hdtsmp64.dll",
+    ], actual
+    assert _run_harness(fixture, "confidence") == "Low"
+
+
+def test_freeze_scan_with_a_known_issue_keeps_the_raw_dll_suspects() -> None:
+    def with_known_issue(summary: dict) -> None:
+        summary["quick_answer"].update(
+            case="known_issue",
+            headline="The game froze on a loading screen. It matches a known problem that has a known fix.",
+            action="Install the fix for this known engine deadlock.",
+        )
+
+    actual = _run_harness_on_modified("freeze_scan_passive_hook_summary.json", with_known_issue, "suspect-list")
+    assert actual.splitlines() == ["Low: skse64_1_6_1170.dll"], actual
+
+
+def test_freeze_scan_with_an_unnamed_modal_dialog_keeps_the_raw_dll_suspects() -> None:
+    def with_dialog(summary: dict) -> None:
+        summary["quick_answer"].update(
+            case="modal_dialog",
+            headline="The game froze on a loading screen. It was waiting for a dialog to be dismissed.",
+            action="Find and read the dialog behind the game window.",
+        )
+
+    actual = _run_harness_on_modified("freeze_scan_passive_hook_summary.json", with_dialog, "suspect-list")
+    assert actual.splitlines() == ["Low: skse64_1_6_1170.dll"], actual
+
+
+def test_freeze_quick_answer_with_both_signals_leaves_the_mod_unnamed() -> None:
+    def with_crash_signal(summary: dict) -> None:
+        summary["analysis"]["is_crash_like"] = True
+
+    fixture = "freeze_scan_passive_hook_summary.json"
+    actual = _run_harness_on_modified(fixture, with_crash_signal, "suspect-list")
+    assert actual.splitlines() == ["Unknown: No strong suspect was extracted."], actual
+    assert _run_harness_on_modified(fixture, with_crash_signal, "mod-name") == "Inferred mod: unavailable"
+    for mode in ("community", "clipboard"):
+        shared = _run_harness_on_modified(fixture, with_crash_signal, mode)
+        assert "Primary suspect" not in shared and "skse64_1_6_1170.dll" not in shared, shared
+
+        esp_fixture = "freeze_scan_esp_reference_summary.json"
+        shared = _run_harness_on_modified(esp_fixture, with_crash_signal, mode)
+        assert "A.esp [0x0A000800]" in shared, shared
+        assert "DLL suspect:" not in shared and "skse64_1_6_1170.dll" not in shared, shared
 
 
 def test_crash_scan_keeps_the_raw_dll_suspects() -> None:
@@ -235,8 +288,10 @@ def test_crash_scan_keeps_the_raw_dll_suspects() -> None:
             why_not_certain="",
         )
 
-    actual = _run_harness_on_modified("freeze_scan_named_dll_summary.json", as_crash, "suspect-list")
-    assert actual.splitlines() == ["Low: hdtsmp64.dll", "Low: skse64_1_6_1170.dll"], actual
+    fixture = "freeze_gpu_driver_summary.json"
+    actual = _run_harness_on_modified(fixture, as_crash, "suspect-list")
+    assert actual == _run_harness(fixture, "suspect-list"), actual
+    assert _run_harness_on_modified(fixture, as_crash, "confidence") == "Low"
 
 
 def test_crash_scan_keeps_the_original_primary_suspect() -> None:
@@ -252,21 +307,10 @@ def test_crash_scan_keeps_the_original_primary_suspect() -> None:
 
 
 def test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod() -> None:
-    def with_gpu_cause(summary: dict) -> None:
-        summary["quick_answer"].update(
-            kind="freeze",
-            case="gpu_driver",
-            suspect_mod="the graphics driver",
-            suspect_file="nvwgf2umx.dll",
-            likelihood="low",
-            likelihood_text="weak",
-            headline="The game froze. Suspected cause: the graphics driver (nvwgf2umx.dll)",
-        )
-
-    fixture = "freeze_scan_passive_hook_summary.json"
-    clipboard = _run_harness_on_modified(fixture, with_gpu_cause, "clipboard")
+    fixture = "freeze_gpu_driver_summary.json"
+    clipboard = _run_harness(fixture, "clipboard")
     assert "Suspected cause: the graphics driver" in clipboard and "Inferred mod:" not in clipboard, clipboard
-    assert _run_harness_on_modified(fixture, with_gpu_cause, "mod-name") == "Inferred mod: unavailable"
+    assert _run_harness(fixture, "mod-name") == "Inferred mod: unavailable"
 
 
 def test_recommendation_classes_decide_the_sections() -> None:
@@ -497,6 +541,9 @@ if __name__ == "__main__":
     test_freeze_scan_without_a_quick_answer_suspect_shows_the_empty_list_message()
     test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect()
     test_freeze_scan_with_a_quick_answer_suspect_keeps_the_raw_dll_suspects()
+    test_freeze_scan_with_a_known_issue_keeps_the_raw_dll_suspects()
+    test_freeze_scan_with_an_unnamed_modal_dialog_keeps_the_raw_dll_suspects()
+    test_freeze_quick_answer_with_both_signals_leaves_the_mod_unnamed()
     test_crash_scan_keeps_the_raw_dll_suspects()
     test_crash_scan_keeps_the_original_primary_suspect()
     test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod()
