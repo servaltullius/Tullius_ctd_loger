@@ -233,6 +233,11 @@ internal sealed class AnalysisSummary
                 ReadString(quickAnswerElement, "how_it_crashed"))
             : null;
 
+        var isCrashLike = ReadBool(analysis, "is_crash_like");
+        var isHangLike = ReadBool(analysis, "is_hang_like");
+        var isSlowShutdown = ReadBool(analysis, "is_slow_shutdown");
+        var hasFreezeQuickAnswer = isHangLike && !isCrashLike && !isSlowShutdown && quickAnswer is not null;
+
         return new AnalysisSummary
         {
             SummarySentence = ReadString(root, "summary_sentence"),
@@ -244,9 +249,9 @@ internal sealed class AnalysisSummary
             InferredModName = FirstNonEmpty(
                 (crashLoggerPairingAmbiguous ? null : crashLoggerRefs.FirstOrDefault(r => !r.IsLocation)?.EspName) ?? string.Empty,
                 ReadString(exception, "inferred_mod_name"),
-                suspects.FirstOrDefault()?.Module ?? string.Empty),
-            IsCrashLike = ReadBool(analysis, "is_crash_like"),
-            IsHangLike = ReadBool(analysis, "is_hang_like"),
+                hasFreezeQuickAnswer ? string.Empty : suspects.FirstOrDefault()?.Module ?? string.Empty),
+            IsCrashLike = isCrashLike,
+            IsHangLike = isHangLike,
             IsSnapshotLike = ReadBool(analysis, "is_snapshot_like"),
             IsManualCapture = ReadBool(analysis, "is_manual_capture"),
             DumpIdentity = DumpIdentityContract.FromJson(root),
@@ -263,7 +268,7 @@ internal sealed class AnalysisSummary
                               forcedCloseNode.ValueKind == JsonValueKind.Object
                 ? ReadString(forcedCloseNode, "kind")
                 : string.Empty,
-            IsSlowShutdown = ReadBool(analysis, "is_slow_shutdown"),
+            IsSlowShutdown = isSlowShutdown,
             Suspects = suspects,
             Recommendations = recommendations,
             RecommendationClasses = recommendationClasses.Count == recommendations.Count

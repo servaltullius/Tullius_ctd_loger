@@ -442,7 +442,7 @@ Lead GpuLead(std::wstring_view driver, i18n::ConfidenceLevel level, bool en)
 // The freeze branches of BuildSummarySentence, in the same order.
 Lead FreezeLead(const AnalysisResult& r, bool en)
 {
-  const SuspectItem* topSuspect = r.suspects.empty() ? nullptr : &r.suspects[0];
+  const SuspectItem* suspect = FindFreezeDisplaySuspect(r);
   const SuspectItem* nonHookSuspect = nullptr;
   for (const auto& s : r.suspects) {
     if (IsActionableSuspect(s)) {
@@ -506,15 +506,15 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
     return lead;
   }
   if (r.freeze_analysis.state_id == "deadlock_likely" || r.freeze_analysis.state_id == "loader_stall_likely") {
-    const bool nameSuspect = topSuspect && !(IsBystanderWait(wait) && r.suspects_from_main_thread);
-    if (nameSuspect && IsModModule(r, topSuspect->module_filename)) {
+    const bool nameSuspect = suspect && !(IsBystanderWait(wait) && r.suspects_from_main_thread);
+    if (nameSuspect && IsModModule(r, suspect->module_filename)) {
       if (!r.suspects_from_stackwalk) {
         // The stack walk named no module, so the suspect is from the pointer
         // scan: only seen nearby, at Low, as in the last branch below.
-        lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+        lead = SuspectLead(r, *suspect, i18n::ConfidenceLevel::kLow);
         lead.doubt = Doubt::kNearbyOnly;
       } else {
-        lead = SuspectLead(r, *topSuspect, suspectLevel(*topSuspect));
+        lead = SuspectLead(r, *suspect, suspectLevel(*suspect));
         lead.doubt = r.freeze_analysis.state_id == "deadlock_likely" ? Doubt::kDeadlock : Doubt::kFreezeRunning;
       }
     }
@@ -532,7 +532,7 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
     }
     return lead;
   }
-  if (IsBystanderWait(wait) && (r.suspects_from_main_thread || !topSuspect || HasBlockedGameThread(wait))) {
+  if (IsBystanderWait(wait) && (r.suspects_from_main_thread || r.suspects.empty() || HasBlockedGameThread(wait))) {
     if (wait.kind == "graphics_driver_wait") {
       return GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, en);
     }
@@ -552,19 +552,19 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
     }
     return lead;
   }
-  if (topSuspect) {
-    const bool topIsHookOrSystem = minidump::IsKnownHookFramework(topSuspect->module_filename) ||
-      minidump::IsSystemishModuleAt(topSuspect->module_filename, topSuspect->module_path);
+  if (suspect) {
+    const bool topIsHookOrSystem = minidump::IsKnownHookFramework(suspect->module_filename) ||
+      minidump::IsSystemishModuleAt(suspect->module_filename, suspect->module_path);
     if (!r.suspects_from_stackwalk) {
-      if (IsModModule(r, topSuspect->module_filename)) {
-        lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
+      if (IsModModule(r, suspect->module_filename)) {
+        lead = SuspectLead(r, *suspect, i18n::ConfidenceLevel::kLow);
         lead.doubt = Doubt::kNearbyOnly;
       }
     } else if (topIsHookOrSystem && nonHookSuspect) {
       lead = SuspectLead(r, *nonHookSuspect, suspectLevel(*nonHookSuspect));
       lead.doubt = Doubt::kFreezeRunning;
-    } else if (IsModModule(r, topSuspect->module_filename)) {
-      lead = SuspectLead(r, *topSuspect, suspectLevel(*topSuspect));
+    } else if (IsModModule(r, suspect->module_filename)) {
+      lead = SuspectLead(r, *suspect, suspectLevel(*suspect));
       lead.doubt = Doubt::kFreezeRunning;
     }
   }

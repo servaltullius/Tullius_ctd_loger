@@ -181,6 +181,55 @@ def test_summary_without_quick_answer_keeps_its_share_texts() -> None:
         assert "Quick answer" not in actual, actual
 
 
+def test_freeze_scan_without_a_quick_answer_suspect_leaves_the_mod_unnamed() -> None:
+    fixture = "freeze_scan_passive_hook_summary.json"
+    community = _run_harness(fixture, "community")
+    assert "The tool could not name a mod." in community, community
+    assert "Share this report when asking for help." in community, community
+    clipboard = _run_harness(fixture, "clipboard")
+    for text in (community, clipboard):
+        assert "📌 Primary suspect" not in text and "skse64_1_6_1170.dll" not in text, text
+    assert "Inferred mod:" not in clipboard, clipboard
+    assert _run_harness(fixture, "mod-name") == "Inferred mod: unavailable"
+
+
+def test_freeze_scan_preserves_the_referenced_esp() -> None:
+    fixture = "freeze_scan_esp_reference_summary.json"
+    assert _run_harness(fixture, "mod-name") == "Referenced mod: A.esp"
+    community = _run_harness(fixture, "community")
+    assert "📌 Referenced mod (ESP): A.esp [0x0A000800]" in community.splitlines(), community
+
+
+def test_crash_scan_keeps_the_original_primary_suspect() -> None:
+    def as_crash(summary: dict) -> None:
+        summary["summary_sentence"] = "Dump alone isn't enough to identify a top suspect. (Confidence: Low)"
+        summary["analysis"].update(is_hang_like=False, is_crash_like=True)
+        summary["quick_answer"].update(
+            kind="crash", headline="The game crashed to desktop (CTD). The tool could not name a mod."
+        )
+
+    community = _run_harness_on_modified("freeze_scan_passive_hook_summary.json", as_crash, "community")
+    assert "📌 Primary suspect: skse64_1_6_1170.dll (Low)" in community.splitlines(), community
+
+
+def test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod() -> None:
+    def with_gpu_cause(summary: dict) -> None:
+        summary["quick_answer"].update(
+            kind="freeze",
+            case="gpu_driver",
+            suspect_mod="the graphics driver",
+            suspect_file="nvwgf2umx.dll",
+            likelihood="low",
+            likelihood_text="weak",
+            headline="The game froze. Suspected cause: the graphics driver (nvwgf2umx.dll)",
+        )
+
+    fixture = "freeze_scan_passive_hook_summary.json"
+    clipboard = _run_harness_on_modified(fixture, with_gpu_cause, "clipboard")
+    assert "Suspected cause: the graphics driver" in clipboard and "Inferred mod:" not in clipboard, clipboard
+    assert _run_harness_on_modified(fixture, with_gpu_cause, "mod-name") == "Inferred mod: unavailable"
+
+
 def test_recommendation_classes_decide_the_sections() -> None:
     # ADR-0018: the analyzer's recommendation_classes place each line, whatever
     # its text tag; a group this viewer does not know falls back to the text,
@@ -404,6 +453,10 @@ if __name__ == "__main__":
     test_gpu_wait_hang_follows_report_next_action()
     test_quick_answer_leads_the_share_texts()
     test_summary_without_quick_answer_keeps_its_share_texts()
+    test_freeze_scan_without_a_quick_answer_suspect_leaves_the_mod_unnamed()
+    test_freeze_scan_preserves_the_referenced_esp()
+    test_crash_scan_keeps_the_original_primary_suspect()
+    test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod()
     test_recommendation_classes_decide_the_sections()
     test_forced_close_is_not_shared_as_a_ctd()
     test_slow_shutdown_is_not_shared_as_a_freeze()
