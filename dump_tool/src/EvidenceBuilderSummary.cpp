@@ -449,21 +449,32 @@ std::wstring DescribeExplainedStall(
   const std::wstring conf = ConfidenceText(lang, level);
   const bool nameSuspect =
     !suspectWho.empty() && !(IsBystanderWait(r.main_thread_wait) && r.suspects_from_main_thread);
-  if (r.freeze_analysis.state_id == "deadlock_likely") {
-    const std::wstring lead = nameSuspect
-      ? (en ? (L" The stack of a waiting thread points to " + suspectWho + L" (" + suspectConf + L").")
-            : (L" 기다리던 스레드의 스택은 " + suspectWho + L"을(를) 가리킵니다(" + suspectConf + L")."))
-      : std::wstring{};
+  const bool deadlock = r.freeze_analysis.state_id == "deadlock_likely";
+  std::wstring lead;
+  if (nameSuspect && !r.suspects_from_stackwalk) {
+    // The stack walk named no candidate, so the suspect is from the pointer
+    // scan (of the main thread, when it is known): a weak clue at Low. The
+    // module may still be on the walked stack, which skips SKSE below the
+    // top frame, so the sentence does not say the walk did not see it.
+    const std::wstring low = ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
+    lead = en ? (L" Stack candidate: " + suspectWho + L" (" + low +
+                  L"; a weak clue from the pointer scan, as the stack walk named no candidate).")
+              : (L" 스택 후보: " + suspectWho + L"(" + low +
+                  L", 정식 스택 분석은 후보를 내지 못해 포인터 스캔으로 잡은 약한 단서).");
+  } else if (nameSuspect && deadlock) {
+    lead = en ? (L" The stack of a waiting thread points to " + suspectWho + L" (" + suspectConf + L").")
+              : (L" 기다리던 스레드의 스택은 " + suspectWho + L"을(를) 가리킵니다(" + suspectConf + L").");
+  } else if (nameSuspect) {
+    lead = en ? (L" Stack candidate: " + suspectWho + L" (" + suspectConf + L").")
+              : (L" 스택 후보: " + suspectWho + L"(" + suspectConf + L").");
+  }
+  if (deadlock) {
     return en
       ? (L"Windows Wait Chain Traversal found threads waiting on each other in a cycle, so a deadlock is the main "
           L"interpretation." + lead + L" (Confidence: " + conf + L")")
       : (L"Windows 대기 체인(WCT)에서 스레드끼리 서로를 기다리는 순환이 확인되어 데드락이 가장 유력한 해석입니다." + lead +
           L" (신뢰도: " + conf + L")");
   }
-  const std::wstring lead = nameSuspect
-    ? (en ? (L" Stack candidate: " + suspectWho + L" (" + suspectConf + L").")
-          : (L" 스택 후보: " + suspectWho + L"(" + suspectConf + L")."))
-    : std::wstring{};
   return en
     ? (L"It froze while loading, so a loader stall (meshes, animations, physics or precaching) is the main "
         L"interpretation rather than a generic DLL." + lead + L" (Confidence: " + conf + L")")
