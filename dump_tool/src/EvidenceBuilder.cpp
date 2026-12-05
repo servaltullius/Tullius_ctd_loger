@@ -377,8 +377,8 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
     }
   }
   r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
-  internal::BuildEvidenceItems(r, lang, ctx);
   r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
+  internal::BuildEvidenceItems(r, lang, ctx);
   if (r.is_second_fault_capture) {
     internal::MarkSecondFaultDumpAnswer(r.quick_answer, en);
   }
