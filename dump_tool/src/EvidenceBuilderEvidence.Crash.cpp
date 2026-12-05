@@ -343,16 +343,19 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
       }
     }
 
+    const bool nonModuleCause = IsFreezeWithNonModuleCause(r.quick_answer);
     EvidenceItem e{};
-    if (selectedTop) {
+    if (selectedTop && !nonModuleCause) {
       e.confidence_level = selectedTop->confidence_level;
       e.confidence = selectedTop->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : selectedTop->confidence;
     } else {
       e.confidence_level = i18n::ConfidenceLevel::kLow;
       e.confidence = ConfidenceText(lang, e.confidence_level);
     }
-    if (!selectedTop) {
-      e.title = en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)";
+    if (!selectedTop || (nonModuleCause && !r.modal_dialog_wait.detected)) {
+      e.title = r.suspects_from_stackwalk
+        ? (en ? L"Modules on the call stack (not cause candidates)" : L"콜스택에서 본 모듈(원인 후보 아님)")
+        : (en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)");
     } else if (r.modal_dialog_wait.detected) {
       e.title = en
         ? L"Stack modules on the waiting main thread (not the hang cause)"

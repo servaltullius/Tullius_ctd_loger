@@ -215,6 +215,7 @@ internal sealed partial class MainWindowViewModel
         {
             var primarySuspect = summary.Suspects.FirstOrDefault();
             QuickConfidenceValue = summary.IsFreezeWithoutQuickAnswerSuspect ||
+                                   summary.IsFreezeWithNonModuleCause ||
                                    primarySuspect is null || string.IsNullOrWhiteSpace(primarySuspect.Confidence)
                 ? T("Unrated", "미평가")
                 : primarySuspect.Confidence;
@@ -264,7 +265,7 @@ internal sealed partial class MainWindowViewModel
                     espRef.EspName,
                     BuildEspRefReason(espRef)));
             }
-            if (!summary.IsFreezeWithoutQuickAnswerSuspect)
+            if (!summary.IsFreezeWithoutQuickAnswerSuspect && !summary.IsFreezeWithNonModuleCause)
             {
                 var dllSlots = Math.Max(0, 7 - Suspects.Count);
                 foreach (var suspect in summary.Suspects.Take(dllSlots))
@@ -273,7 +274,17 @@ internal sealed partial class MainWindowViewModel
                 }
             }
         }
-        if (Suspects.Count == 0)
+        if (Suspects.Count == 0 && summary.IsFreezeWithNonModuleCause)
+        {
+            var cause = summary.QuickAnswer?.SuspectMod;
+            Suspects.Add(new SuspectItem(
+                T("No mod candidate", "모드 후보 없음"),
+                string.IsNullOrWhiteSpace(cause) ? T("See the quick answer", "빠른 답 참고") : cause,
+                T(
+                    "The quick answer names a cause that is not a mod. The modules seen on the stack are listed in the evidence.",
+                    "빠른 답이 모드가 아닌 원인을 댑니다. 스택에서 본 모듈은 근거 목록에 있습니다.")));
+        }
+        else if (Suspects.Count == 0)
         {
             Suspects.Add(new SuspectItem(
                 T("Unknown", "알 수 없음"),

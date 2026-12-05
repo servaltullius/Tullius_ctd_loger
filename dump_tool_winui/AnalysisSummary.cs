@@ -71,6 +71,9 @@ internal sealed class AnalysisSummary
         QuickAnswer is { IsFreezeKind: true, Case: "none" } quickAnswer &&
         string.IsNullOrWhiteSpace(quickAnswer.SuspectMod) &&
         string.IsNullOrWhiteSpace(quickAnswer.SuspectFile);
+    public bool IsFreezeWithNonModuleCause =>
+        QuickAnswer is { IsFreezeKind: true, Case: not "none" } quickAnswer &&
+        (string.IsNullOrWhiteSpace(quickAnswer.SuspectFile) || quickAnswer.Case == "gpu_driver");
 
     public required IReadOnlyList<SuspectItem> Suspects { get; init; }
     public required IReadOnlyList<string> Recommendations { get; init; }
