@@ -68,7 +68,7 @@ struct PublishOnceModuleRange
 
 PublishOnceModuleRange g_crashLoggerRange{};
 PublishOnceModuleRange g_crashLoggerSseRange{};
-std::atomic<bool> g_crashLoggerRangesPublished{false};
+std::atomic<bool> g_crashLoggerLookupsFinal{false};
 
 constexpr std::uint32_t kFirstChancePerSecondLimit = 8;
 
@@ -123,6 +123,9 @@ std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_installTimeUnhandledExceptionFilter{
 std::atomic<std::uint32_t> g_unhandledCrashHoldMs{ kDefaultUnhandledCrashHoldMs };
 // Set once the top-level filter is installed (mode 1).
 std::atomic<bool> g_topLevelFilterInstalled{ false };
+// Installed during plugin load, then moved on the SKSE lifecycle thread.
+PVOID g_reclaimHandler = nullptr;
+PVOID g_pendingReclaimRemoval = nullptr;
 std::atomic<std::uint32_t> g_topLevelFilterThreads[kTopLevelFilterThreadSlotCount]{};
 // How many times the filter is running on a slot's thread beyond the first;
 // only that thread touches it.
@@ -169,9 +172,12 @@ struct StackOverflowGuardActiveScope
   }
 };
 
-CrashHandlerModuleRange QueryLoadedModuleRange(const wchar_t* moduleName) noexcept
+CrashHandlerModuleRange QueryLoadedModuleRange(const wchar_t* moduleName, bool* absent = nullptr) noexcept
 {
   const HMODULE module = GetModuleHandleW(moduleName);
+  if (absent) {
+    *absent = !module && GetLastError() == ERROR_MOD_NOT_FOUND;
+  }
   if (!module) {
     return {};
   }
@@ -969,7 +975,7 @@ std::uint32_t PublishSecondFaultAndHold(
 {
   const auto* record = ep->ExceptionRecord;
   if (record->ExceptionCode == EXCEPTION_STACK_OVERFLOW || !IsFatalExceptionCode(record->ExceptionCode) ||
-      !g_crashLoggerRangesPublished.load(std::memory_order_acquire)) {
+      !g_crashLoggerLookupsFinal.load(std::memory_order_acquire)) {
     return 0;
   }
 
@@ -1229,15 +1235,50 @@ void NoteCrashLoggerModuleRangesFinal() noexcept
   // once both names were looked up with every SKSE plugin loaded. A range
   // known from the install-time lookup alone could leave the other name's
   // image, loaded later, outside every known range.
-  RefreshCrashLoggerModuleRanges();
-  if (g_crashLoggerRange.IsPublished() || g_crashLoggerSseRange.IsPublished()) {
-    g_crashLoggerRangesPublished.store(true, std::memory_order_release);
-  }
+  const auto publishedOrAbsent = [](PublishOnceModuleRange& range, const wchar_t* name) {
+    bool absent = false;
+    range.PublishOnce(QueryLoadedModuleRange(name, &absent));
+    return range.IsPublished() || absent;
+  };
+  const bool standard = publishedOrAbsent(g_crashLoggerRange, L"CrashLogger.dll");
+  const bool sse = publishedOrAbsent(g_crashLoggerSseRange, L"CrashLoggerSSE.dll");
+  g_crashLoggerLookupsFinal.store(standard && sse, std::memory_order_release);
 }
 
 void SetUnhandledCrashHoldMs(std::uint32_t holdMs) noexcept
 {
   g_unhandledCrashHoldMs.store((std::min)(holdMs, kMaxUnhandledCrashHoldMs), std::memory_order_relaxed);
+}
+
+bool IsUnhandledHoldConfigured(std::uint32_t crashHookMode, std::uint32_t heartbeatIntervalMs) noexcept
+{
+  return crashHookMode == 1 && heartbeatIntervalMs <= kMaxRecoveryFirstHeartbeatIntervalMs &&
+    g_unhandledCrashHoldMs.load(std::memory_order_relaxed) >= kMinUnhandledHoldForRecoveryFirstMs;
+}
+
+bool MoveReclaimTopLevelFilterToEnd() noexcept
+{
+  if (!g_topLevelFilterInstalled.load(std::memory_order_acquire)) {
+    return false;
+  }
+  if (g_pendingReclaimRemoval) {
+    if (!RemoveVectoredExceptionHandler(g_pendingReclaimRemoval)) {
+      SetUnhandledHoldReady(false);
+      return false;
+    }
+    g_pendingReclaimRemoval = nullptr;
+  }
+  PVOID next = AddVectoredExceptionHandler(/*First=*/0, ReclaimTopLevelFilterHandler);
+  if (!next || (g_reclaimHandler && !RemoveVectoredExceptionHandler(g_reclaimHandler))) {
+    SetUnhandledHoldReady(false);
+    if (next && !RemoveVectoredExceptionHandler(next)) {
+      g_pendingReclaimRemoval = next;
+    }
+    return false;
+  }
+  g_reclaimHandler = next;
+  SetUnhandledHoldReady(g_crashLoggerLookupsFinal.load(std::memory_order_acquire));
+  return true;
 }
 
 StackOverflowGuardMoveResult MoveStackOverflowGuardToFront() noexcept
@@ -1299,7 +1340,7 @@ bool InstallCrashHandler(std::uint32_t crashHookMode)
     g_previousUnhandledExceptionFilter.store(presentAtInstall, std::memory_order_release);
     g_topLevelFilterInstalled.store(true, std::memory_order_release);
     // Failing to add it leaves the filter as it was before ADR-0032.
-    AddVectoredExceptionHandler(/*First=*/0, ReclaimTopLevelFilterHandler);
+    g_reclaimHandler = AddVectoredExceptionHandler(/*First=*/0, ReclaimTopLevelFilterHandler);
     const AbortSignalHandlerFn previousAbort = std::signal(SIGABRT, AbortSignalHandler);
     g_previousAbortSignalHandler.store(previousAbort == SIG_ERR ? nullptr : previousAbort, std::memory_order_release);
   }

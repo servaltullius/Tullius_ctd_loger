@@ -16,6 +16,7 @@ inline constexpr wchar_t kKernelObjectSuffix_HelperMutex[] = L"_HELPER_MUTEX";
 // the plugin holds the crashing thread until then. Both are manual-reset and
 // are reset by the helper when it lets go of the incident.
 inline constexpr wchar_t kKernelObjectSuffix_UnhandledEvent[] = L"_UNHANDLED";
+inline constexpr wchar_t kKernelObjectSuffix_UnhandledHold[] = L"_UNHANDLED_HOLD";
 inline constexpr wchar_t kKernelObjectSuffix_DumpSettledEvent[] = L"_DUMP_SETTLED";
 
 // Custom minidump user stream types must be > MINIDUMP_STREAM_TYPE::LastReservedStream (0xffff).

@@ -47,7 +47,7 @@ int main()
     crashCapture,
     "bool HandleCrashEventTick(",
     { "ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(",
-      "RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(",
+      "RecoveryCheckOutcome CheckRecoveryBeforeDump(",
       "bool WriteCrashDumpWithRetries(",
       "void HandleCrashDumpWriteFailure(",
       "void ReleaseFilteredCrashDump(" });
@@ -143,6 +143,10 @@ int main()
     "WriteCrashDumpWithRetries(",
     "SetEvent(proc.dumpSettledEvent)",
     "The plugin's hold must be ended once the dump write is over.");
+  AssertOrdered(crashTickBody, "scanBeforeSettlement = CollectPluginScanInputs(proc)",
+    "ProcessSecondFault(proc, outBase, info, dumpOk", "Collect scan inputs before settling a posted B.");
+  AssertOrdered(crashTickBody, "ProcessSecondFault(proc, outBase, info, dumpOk", "SetEvent(proc.dumpSettledEvent)",
+    "A's lower filter can exit the game as soon as its hold ends. Finish a posted B first.");
   AssertOrdered(
     crashTickBody,
     "SetEvent(proc.dumpSettledEvent)",
@@ -477,7 +481,7 @@ int main()
     "The early thread dump window release must be marked for the exit path.");
   const std::string repeatedFaultCheckBody = ExtractFunctionBody(
     crashCapture,
-    "RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(");
+    "RecoveryCheckOutcome CheckRecoveryBeforeDump(");
   AssertOrdered(
     repeatedFaultCheckBody,
     "IsRepeatedRecoveredFault(",
@@ -489,7 +493,7 @@ int main()
     "A repeated handled fault release must not require Crash Logger's crash log at exit.");
   assert(
     repeatedFaultCheckBody.find("releasedInThreadDumpWindow = true") == std::string::npos &&
-    "CheckRepeatedRecoveredFault must never set releasedInThreadDumpWindow.");
+    "CheckRecoveryBeforeDump must never set releasedInThreadDumpWindow.");
   AssertContains(
     repeatedFaultCheckBody,
     "NoteRecoveredFault(&crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr);",

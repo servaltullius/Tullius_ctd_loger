@@ -7,6 +7,7 @@
 #include <string>
 
 #include "SkyrimDiag/Blackbox.h"
+#include "SkyrimDiag/CrashHandler.h"
 #include "SkyrimDiagProtocol.h"
 #include "SkyrimDiagSecondFault.h"
 #include "SkyrimDiagShared.h"
@@ -17,6 +18,7 @@ namespace {
 HANDLE g_mapping = nullptr;
 HANDLE g_crashEvent = nullptr;
 HANDLE g_unhandledEvent = nullptr;
+HANDLE g_unhandledHold = nullptr;
 wchar_t g_dumpSettledEventName[64]{};
 HANDLE g_secondFaultMapping = nullptr;
 HANDLE g_secondFaultPostedEvent = nullptr;
@@ -88,7 +90,7 @@ std::wstring MakeKernelName(const wchar_t* suffix)
   return name;
 }
 
-bool InitSharedMemory()
+bool InitSharedMemory(std::uint32_t crashHookMode, std::uint32_t heartbeatIntervalMs)
 {
   if (g_shared) {
     return true;
@@ -136,8 +138,21 @@ bool InitSharedMemory()
   }
 
   InitSecondFault();
+  if (IsUnhandledHoldConfigured(crashHookMode, heartbeatIntervalMs)) {
+    // The helper can attach before kPostLoad. Readiness starts cleared.
+    const auto holdName = MakeKernelName(skydiag::protocol::kKernelObjectSuffix_UnhandledHold);
+    g_unhandledHold = CreateEventW(nullptr, TRUE, FALSE,
+      holdName.c_str());
+    if (g_unhandledHold && GetLastError() == ERROR_ALREADY_EXISTS) {
+      ResetEvent(g_unhandledHold);
+    }
+  }
   g_crashEvent = CreateEventW(nullptr, /*bManualReset=*/TRUE, /*bInitialState=*/FALSE, crashEventName.c_str());
   if (!g_crashEvent) {
+    if (g_unhandledHold) {
+      CloseHandle(g_unhandledHold);
+      g_unhandledHold = nullptr;
+    }
     ShutdownSecondFault();
     if (g_unhandledEvent) {
       CloseHandle(g_unhandledEvent);
@@ -176,6 +191,11 @@ bool InitSharedMemory()
 
 void ShutdownSharedMemory()
 {
+  if (g_unhandledHold) {
+    ResetEvent(g_unhandledHold);
+    CloseHandle(g_unhandledHold);
+    g_unhandledHold = nullptr;
+  }
   ShutdownSecondFault();
   if (g_shared) {
     UnmapViewOfFile(g_shared);
@@ -213,6 +233,17 @@ HANDLE GetCrashEvent() noexcept
 HANDLE GetUnhandledEvent() noexcept
 {
   return g_unhandledEvent;
+}
+
+void SetUnhandledHoldReady(bool ready) noexcept
+{
+  if (g_unhandledHold) {
+    if (ready) {
+      SetEvent(g_unhandledHold);
+    } else {
+      ResetEvent(g_unhandledHold);
+    }
+  }
 }
 
 const wchar_t* GetDumpSettledEventName() noexcept

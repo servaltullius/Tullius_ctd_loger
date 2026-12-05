@@ -636,7 +636,7 @@ int RunChild(const char* mode, const char* goEventName)
     return 97;
   }
   const std::uint32_t hookMode = soMode0 ? 0u : (soMode2 ? 2u : 1u);
-  if (!skydiag::plugin::InitSharedMemory() || !skydiag::plugin::InstallCrashHandler(hookMode)) {
+  if (!skydiag::plugin::InitSharedMemory(hookMode) || !skydiag::plugin::InstallCrashHandler(hookMode)) {
     return 90;
   }
   if (soMode0) {
@@ -1069,7 +1069,8 @@ void TestSecondFaultChild(const char* mode, const char* crashLoggerPath)
     const bool stackOverflow = std::strcmp(mode, "stack-overflow") == 0;
     const bool shortHold = std::strcmp(mode, "short-hold") == 0;
     const bool stateSettle = std::strcmp(mode, "state-settle") == 0;
-    const bool expectPost = sameThread || differentThread || zeroHold || reentered || shortHold || stateSettle;
+    const bool expectPost = sameThread || differentThread || zeroHold || reentered || shortHold || stateSettle ||
+      std::strcmp(mode, "range-unpublished") == 0;
     const bool haveHelper = std::strcmp(mode, "no-helper") != 0;
     if (haveHelper) {
       const auto name = skydiag::protocol::MakeKernelName(pi.dwProcessId, fault::kSettledSuffix);
@@ -2635,10 +2636,62 @@ void RunStackOverflowFrontGuardTests()
   TestRemovingActiveStackOverflowGuardRegistration();
 }
 
+int RunHoldReadinessChild(std::string_view scenario)
+{
+  using namespace skydiag::plugin;
+  const auto name = MakeKernelName(skydiag::protocol::kKernelObjectSuffix_UnhandledHold);
+  const bool eligible = scenario == "ready";
+  const unsigned mode = scenario == "mode2" ? 2u : 1u;
+  HANDLE stale = eligible ? CreateEventW(nullptr, TRUE, TRUE, name.c_str()) : nullptr;
+  if (eligible && !stale) return 201;
+  SetUnhandledCrashHoldMs(scenario == "short" ? 1999 : 2000);
+  if (!InitSharedMemory(mode, scenario == "slow" ? 501 : 500)) return 202;
+  if (!InstallCrashHandler(mode)) return 203;
+  HANDLE hold = OpenEventW(SYNCHRONIZE, FALSE, name.c_str());
+  if (eligible && (!hold || WaitForSingleObject(hold, 0) != WAIT_TIMEOUT)) return 204;
+  if (!eligible && (hold || GetLastError() != ERROR_FILE_NOT_FOUND)) return 205;
+  NoteCrashLoggerModuleRangesFinal();
+  if (MoveReclaimTopLevelFilterToEnd() != (mode == 1)) return 206;
+  if (eligible && WaitForSingleObject(hold, 0) != WAIT_OBJECT_0) return 207;
+  ShutdownSharedMemory();
+  if (hold) {
+    if (WaitForSingleObject(hold, 0) != WAIT_TIMEOUT) return 208;
+    CloseHandle(hold);
+    CloseHandle(stale);
+  }
+  if (OpenEventW(SYNCHRONIZE, FALSE, name.c_str()) || GetLastError() != ERROR_FILE_NOT_FOUND) return 209;
+  return 0;
+}
+
+void TestHoldReadinessLifecycle()
+{
+  char exe[MAX_PATH]{};
+  Require(GetModuleFileNameA(nullptr, exe, MAX_PATH) != 0, "Readiness child executable path");
+  for (const auto scenario : {"ready", "short", "slow", "mode2"}) {
+    std::string command = std::string("\"") + exe + "\" --hold-readiness " + scenario;
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    Require(CreateProcessA(exe, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi),
+      "Start readiness child");
+    DWORD code = STILL_ACTIVE;
+    if (WaitForSingleObject(pi.hProcess, 10000) != WAIT_OBJECT_0) {
+      TerminateProcess(pi.hProcess, 210);
+    }
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (code) throw std::runtime_error(std::string("Hold readiness: ") + scenario + ", exit " + std::to_string(code));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
+  if (argc == 3 && std::strcmp(argv[1], "--hold-readiness") == 0) {
+    return RunHoldReadinessChild(argv[2]);
+  }
   if (argc == 5 && std::strcmp(argv[1], "--child-second-fault") == 0) {
     return RunSecondFaultChild(argv[2], argv[3], argv[4]);
   }
@@ -2653,6 +2706,7 @@ int main(int argc, char** argv)
       return 0;
     }
     if (argc == 3 && std::strcmp(argv[2], "--second-fault") == 0) {
+      TestHoldReadinessLifecycle();
       fault_tests::TestCandidateRule();
       fault_tests::TestCandidateTableOwnershipAndSaturation();
       fault_tests::TestCandidateTableConcurrentClaims();

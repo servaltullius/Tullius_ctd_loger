@@ -45,3 +45,4 @@ ADR index:
 - `0040-deep-frames-and-weak-stack-clues.md`
 - `0041-crash-while-the-process-exits.md`
 - `0042-display-changes-in-freeze-captures.md`
+- `0043-check-recovery-before-crash-dump.md`
