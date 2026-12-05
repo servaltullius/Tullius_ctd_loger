@@ -67,6 +67,12 @@ internal sealed class AnalysisSummary
     // not a freeze in play. The analysis is still shown.
     public bool IsSlowShutdown { get; init; }
     public bool IsProcessExitCrash { get; init; }
+    public bool IsFreezeWithoutQuickAnswerSuspect =>
+        IsHangLike && !IsCrashLike && !IsSlowShutdown &&
+        QuickAnswer is { } quickAnswer &&
+        string.IsNullOrWhiteSpace(quickAnswer.SuspectMod) &&
+        string.IsNullOrWhiteSpace(quickAnswer.SuspectFile);
+
     public required IReadOnlyList<SuspectItem> Suspects { get; init; }
     public required IReadOnlyList<string> Recommendations { get; init; }
     // The analyzer's group and tag id for each entry of Recommendations (same
