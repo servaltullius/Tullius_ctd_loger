@@ -6,7 +6,7 @@ internal static class Program
     {
         if (args.Length != 2)
         {
-            Console.Error.WriteLine("usage: ShareTextFixtureHarness <summary.json> <community|clipboard|cleared|groups|classification|mod-name|suspect-list>");
+            Console.Error.WriteLine("usage: ShareTextFixtureHarness <summary.json> <community|clipboard|cleared|groups|classification|mod-name|suspect-list|confidence>");
             return 2;
         }
 
@@ -52,6 +52,7 @@ internal static class Program
             "clipboard" => vm.BuildSummaryClipboardText(),
             "mod-name" => vm.ModNameText,
             "suspect-list" => string.Join("\n", vm.Suspects.Select(item => $"{item.Confidence}: {item.Module}")),
+            "confidence" => vm.QuickConfidenceValue,
             "cleared" => ClearedShareText(vm),
             "groups" => RecommendationGroupsText(vm),
             // The classification line and the summary card's first row.

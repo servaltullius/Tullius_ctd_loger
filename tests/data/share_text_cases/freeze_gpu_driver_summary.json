@@ -1,0 +1,48 @@
+{
+  "summary_sentence": "Hang detected (capture=hang, heartbeatAge=11.7s >= 10s). The game main thread was waiting for the GPU: the engine was polling a Direct3D query (ID3D11DeviceContext::GetData) in a Sleep loop (SkyrimSE.exe, KERNELBASE.dll!SleepEx) until the GPU finished its work. That points to the GPU side - the driver, graphics mods (ENB, ReShade, upscalers, shader mods) or video memory - rather than to the plugins on the stack (EngineFixes.dll, SkyrimUpscaler.dll, CommunityShaders.dll, HitchHunter.dll, hdtsmp64.dll). (Confidence: Low)",
+  "analysis": {
+    "is_crash_like": false,
+    "is_hang_like": true,
+    "is_slow_shutdown": false
+  },
+  "quick_answer": {
+    "kind": "freeze",
+    "case": "gpu_driver",
+    "suspect_mod": "the graphics driver",
+    "suspect_file": "",
+    "likelihood": "low",
+    "likelihood_text": "weak",
+    "headline": "The game froze. Suspected cause: the graphics driver",
+    "action": "Update or clean-install the graphics driver, then play again with frame generation and upscalers turned off.",
+    "why_not_certain": "The game was waiting on the graphics driver when it froze, but graphics mods or running out of video memory can look the same.",
+    "how_it_crashed": ""
+  },
+  "actionable_candidates": [],
+  "suspects": [
+    {
+      "module_filename": "EngineFixes.dll",
+      "confidence": "Low",
+      "score": 4
+    },
+    {
+      "module_filename": "SkyrimUpscaler.dll",
+      "confidence": "Low",
+      "score": 3
+    },
+    {
+      "module_filename": "CommunityShaders.dll",
+      "confidence": "Low",
+      "score": 1
+    },
+    {
+      "module_filename": "HitchHunter.dll",
+      "confidence": "Low",
+      "score": 1
+    },
+    {
+      "module_filename": "hdtsmp64.dll",
+      "confidence": "Low",
+      "score": 1
+    }
+  ]
+}
