@@ -68,8 +68,7 @@ internal sealed class AnalysisSummary
     public bool IsSlowShutdown { get; init; }
     public bool IsProcessExitCrash { get; init; }
     public bool IsFreezeWithoutQuickAnswerSuspect =>
-        IsHangLike && !IsCrashLike && !IsSlowShutdown &&
-        QuickAnswer is { } quickAnswer &&
+        QuickAnswer is { IsFreezeKind: true, Case: "none" } quickAnswer &&
         string.IsNullOrWhiteSpace(quickAnswer.SuspectMod) &&
         string.IsNullOrWhiteSpace(quickAnswer.SuspectFile);
 
@@ -242,7 +241,7 @@ internal sealed class AnalysisSummary
         var isCrashLike = ReadBool(analysis, "is_crash_like");
         var isHangLike = ReadBool(analysis, "is_hang_like");
         var isSlowShutdown = ReadBool(analysis, "is_slow_shutdown");
-        var hasFreezeQuickAnswer = isHangLike && !isCrashLike && !isSlowShutdown && quickAnswer is not null;
+        var hasFreezeQuickAnswer = quickAnswer?.IsFreezeKind == true;
 
         return new AnalysisSummary
         {
@@ -478,6 +477,8 @@ public sealed record QuickAnswerItem(
     // What the faulting instruction did (ADR-0019); empty when not decoded.
     string HowItCrashed)
 {
+    public bool IsFreezeKind => Kind is "freeze" or "loading";
+
     // "<headline> — <likelihood>", as the report's first line shows it.
     public string HeadlineLine => string.IsNullOrWhiteSpace(LikelihoodText)
         ? Headline

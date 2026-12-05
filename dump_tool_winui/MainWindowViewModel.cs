@@ -214,7 +214,8 @@ internal sealed partial class MainWindowViewModel
         else
         {
             var primarySuspect = summary.Suspects.FirstOrDefault();
-            QuickConfidenceValue = primarySuspect is null || string.IsNullOrWhiteSpace(primarySuspect.Confidence)
+            QuickConfidenceValue = summary.IsFreezeWithoutQuickAnswerSuspect ||
+                                   primarySuspect is null || string.IsNullOrWhiteSpace(primarySuspect.Confidence)
                 ? T("Unrated", "미평가")
                 : primarySuspect.Confidence;
         }
