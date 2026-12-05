@@ -42,6 +42,7 @@ struct CrashEventInfo {
   std::uint32_t crashSeq = 0;
   bool isStrong = false;
   bool inMenu = false;
+  std::uint32_t exceptionFlags = 0;
 };
 
 enum class CleanExitDumpState {
@@ -50,6 +51,7 @@ enum class CleanExitDumpState {
   kPreserved,
   kDeleteFailed,
   kNotCaptured,
+  kNotWrittenBeforeExit,
 };
 
 struct CleanExitDumpIdentity {
@@ -156,6 +158,47 @@ constexpr bool ShouldHoldHangDetectionForCapturedCrash(
   std::uint64_t heartbeatQpc) noexcept
 {
   return latched && heartbeatQpc <= latchedHeartbeatQpc;
+}
+
+enum class RecoveryCheckPath { kDumpFirst, kFirstOccurrence, kRepeated };
+
+constexpr RecoveryCheckPath SelectRecoveryCheckPath(bool repeated, bool firstOccurrenceEligible) noexcept
+{
+  if (repeated) {
+    return RecoveryCheckPath::kRepeated;
+  }
+  return firstOccurrenceEligible ? RecoveryCheckPath::kFirstOccurrence : RecoveryCheckPath::kDumpFirst;
+}
+
+// A fault the heartbeat filter releases as handled is often one that the game
+// or a mod raises intentionally. ADR-0043 checks these first on their first
+// occurrence when the plugin can hold an unhandled fault for a dump.
+constexpr bool ShouldCheckFirstOccurrenceBeforeDump(
+  std::uint32_t code, bool signalAndSettledReady, bool holdReady, bool enabled, bool preserveFiltered,
+  bool noncontinuable = false) noexcept
+{
+  if (!signalAndSettledReady || !holdReady || !enabled || preserveFiltered || noncontinuable) {
+    return false;
+  }
+  switch (code) {
+    case 0xC0000005u:  // ACCESS_VIOLATION
+    case 0xC0000006u:  // IN_PAGE_ERROR
+    case 0xC000001Du:  // ILLEGAL_INSTRUCTION
+    case 0xC0000096u:  // PRIV_INSTRUCTION
+    case 0xC000008Cu:  // ARRAY_BOUNDS_EXCEEDED
+    case 0x80000002u:  // DATATYPE_MISALIGNMENT
+    case 0xC000008Du:  // FLT_DENORMAL_OPERAND
+    case 0xC000008Eu:  // FLT_DIVIDE_BY_ZERO
+    case 0xC0000090u:  // FLT_INVALID_OPERATION
+    case 0xC0000091u:  // FLT_OVERFLOW
+    case 0xC0000092u:  // FLT_STACK_CHECK
+    case 0xC0000093u:  // FLT_UNDERFLOW
+    case 0xC0000094u:  // INT_DIVIDE_BY_ZERO
+    case 0xC0000095u:  // INT_OVERFLOW
+      return true;
+    default:
+      return false;
+  }
 }
 
 // A fault the heartbeat filter releases as handled is often one that the game

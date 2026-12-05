@@ -57,7 +57,7 @@ void TestCrashPathIsDumpFirst()
     impl,
     "bool HandleCrashEventTick(",
     { "ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(",
-      "RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(",
+      "RecoveryCheckOutcome CheckRecoveryBeforeDump(",
       "bool WriteCrashDumpWithRetries(",
       "void HandleCrashDumpWriteFailure(",
       "void ReleaseFilteredCrashDump(" });
@@ -90,7 +90,7 @@ void TestCrashPathCollectsPluginScanInputsWhileProcessIsAlive()
     impl,
     "bool HandleCrashEventTick(",
     { "ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(",
-      "RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(",
+      "RecoveryCheckOutcome CheckRecoveryBeforeDump(",
       "bool WriteCrashDumpWithRetries(",
       "void HandleCrashDumpWriteFailure(",
       "void ReleaseFilteredCrashDump(" });
