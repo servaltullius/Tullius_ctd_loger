@@ -2,7 +2,7 @@
 
 > **버전 갭 안내:** v0.2.7, v0.2.24, v0.2.38, v0.2.81은 RC(Release Candidate)만 배포 후 정식 릴리즈 없이 다음 버전으로 넘어간 번호입니다.
 
-## v0.2.82-rc6 (미배포)
+## v0.2.82-rc6 (2026-12-06)
 
 `v0.2.82-rc5` 이후의 분석기·뷰어 수정(PR #399\~#404)을 더한 테스트용 프리릴리즈입니다. 플러그인과 Helper 코드는 rc5와 같습니다(SharedLayout protocol v4 그대로, 새 설정 없음). `v0.2.80`에서 올리면 `v0.2.81-rc1`\~`rc2`와 `v0.2.82-rc1`\~`rc5`의 변경까지 모두 포함됩니다. ZIP 전체를 설치해 주세요. MO2에서 새 모드로 설치했다면 이전 버전 모드는 꺼 주세요.
 
@@ -55,9 +55,9 @@
 - `v0.2.82-rc6`은 정식 `v0.2.82` 전에 확인하기 위한 테스트용 프리릴리즈입니다.
 
 ### 검증
-- Windows test suite: `147/147` 통과 (`627bab8`)
-- Windows native RelWithDebInfo / WinUI self-contained publish: 성공 (`627bab8`)
-- 로컬 패키징: `Tullius_ctd_loger_v0.2.82-rc6.zip` (`--no-pdb`, `90,392,016` bytes, 525 entries, PDB 0개, `627bab8`, provenance dirty 아님), Release hard gate(clean provenance 강제): `[gate] OK`
+- Windows test suite: `147/147` 통과 (`10632cf`)
+- Windows native RelWithDebInfo / WinUI self-contained publish: 성공 (`10632cf`)
+- 로컬 패키징: `Tullius_ctd_loger_v0.2.82-rc6.zip` (`--no-pdb`, `90,392,016` bytes, 525 entries, PDB 0개, `10632cf`, provenance dirty 아님), Release hard gate(clean provenance 강제): `[gate] OK`
 - GitHub Actions CI(PR #399\~#404): 필수 6개 검사(Linux 단위 테스트, ASan/UBSan, clang-tidy, Fuzz Smoke, Windows 빌드·패키징·게이트 등) 모두 통과
 - 실제 덤프 재분석(`v0.2.82-rc5` 공개 ZIP의 분석기와 이 RC의 분석기 비교): 보관 덤프 94개의 한·영 188건 중 바뀐 것은 11개 덤프의 22건입니다.
   - 2026-12-05 00:12 무한 로딩 덤프: 빠른 답이 SKSE 런타임 대신 "원인 모드는 특정하지 못했습니다"로 바뀌고, 요약 문장, 근거 항목, 이력이 함께 바뀌었습니다.
