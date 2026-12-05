@@ -6,7 +6,7 @@ internal static class Program
     {
         if (args.Length != 2)
         {
-            Console.Error.WriteLine("usage: ShareTextFixtureHarness <summary.json> <community|clipboard|cleared|groups|classification>");
+            Console.Error.WriteLine("usage: ShareTextFixtureHarness <summary.json> <community|clipboard|cleared|groups|classification|mod-name>");
             return 2;
         }
 
@@ -50,6 +50,7 @@ internal static class Program
         {
             "community" => vm.BuildCommunityShareText(),
             "clipboard" => vm.BuildSummaryClipboardText(),
+            "mod-name" => vm.ModNameText,
             "cleared" => ClearedShareText(vm),
             "groups" => RecommendationGroupsText(vm),
             // The classification line and the summary card's first row.

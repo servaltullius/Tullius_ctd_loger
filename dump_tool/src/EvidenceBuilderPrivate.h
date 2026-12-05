@@ -196,6 +196,9 @@ const PluginRuleDiagnosis* FindMissingMasterDiagnosis(const AnalysisResult& r);
 
 // True if a suspect is neither a hook framework, system DLL, nor game exe.
 bool IsActionableSuspect(const SuspectItem& s);
+// The top freeze suspect. If it is a passive hook from the pointer scan,
+// use the first actionable suspect instead, as in AddStackSignals. Null if none.
+const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r);
 // The mod DLL a modal dialog names: "SmoothCam (SmoothCam.dll)" or the file.
 std::wstring DialogNamedModuleDisplay(const ModalDialogWaitInfo& modal);
 // When the dialog names no single loaded mod DLL: the DLL names it does give,

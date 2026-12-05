@@ -330,8 +330,11 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
   if (!r.suspects.empty()) {
     const SuspectItem* selectedTop = &r.suspects[0];
-    const bool topIsVictimish = !IsActionableSuspect(r.suspects[0]);
-    if (topIsVictimish) {
+    const bool freezeScan = !ctx.hasModule && ctx.isHangLike && !r.hook_stub_race.detected &&
+      !r.suspects_from_stackwalk && !r.modal_dialog_wait.detected && !weakFaultLocationOnly;
+    if (freezeScan) {
+      selectedTop = FindFreezeDisplaySuspect(r);
+    } else if (!IsActionableSuspect(*selectedTop)) {
       for (const auto& s : r.suspects) {
         if (IsActionableSuspect(s)) {
           selectedTop = &s;
@@ -341,9 +344,16 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     }
 
     EvidenceItem e{};
-    e.confidence_level = selectedTop->confidence_level;
-    e.confidence = selectedTop->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : selectedTop->confidence;
-    if (r.modal_dialog_wait.detected) {
+    if (selectedTop) {
+      e.confidence_level = selectedTop->confidence_level;
+      e.confidence = selectedTop->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : selectedTop->confidence;
+    } else {
+      e.confidence_level = i18n::ConfidenceLevel::kLow;
+      e.confidence = ConfidenceText(lang, e.confidence_level);
+    }
+    if (!selectedTop) {
+      e.title = en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)";
+    } else if (r.modal_dialog_wait.detected) {
       e.title = en
         ? L"Stack modules on the waiting main thread (not the hang cause)"
         : L"대기 중인 메인 스레드의 스택 모듈 (프리징 원인 아님)";
@@ -368,7 +378,9 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
       display.push_back(who);
     };
 
-    appendDisplay(*selectedTop);
+    if (selectedTop) {
+      appendDisplay(*selectedTop);
+    }
     for (const auto& s : r.suspects) {
       if (&s == selectedTop) {
         continue;

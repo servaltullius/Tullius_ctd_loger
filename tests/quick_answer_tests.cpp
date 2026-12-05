@@ -12,6 +12,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -984,9 +985,9 @@ void TestFreezeStackScanIsWeak()
 
 // A loader stall or a deadlock with a suspect from the pointer scan alone (the
 // stack walk named no candidate) calls it only seen nearby, at Low, in the
-// quick answer and the summary, hook framework or not. A walked suspect keeps
-// the stall's own wording and grade, and a scan suspect from a main thread
-// that sat in an engine wait stays unnamed.
+// quick answer and the summary, unless it is a passive hook. A walked suspect
+// keeps the stall's wording and grade. An engine-waiting main thread's scan
+// suspect stays unnamed.
 void TestStallStackScanSuspectIsNearby()
 {
   for (const auto lang : kLanguages) {
@@ -999,7 +1000,7 @@ void TestStallStackScanSuspectIsNearby()
     const std::wstring freezeConf = en ? L" (Confidence: High)" : L" (신뢰도: 높음)";
     for (const auto& stateId : { std::string("loader_stall_likely"), std::string("deadlock_likely") }) {
       const bool deadlock = stateId == "deadlock_likely";
-      for (const std::wstring file : { L"skse64_1_6_1170.dll", L"ExampleMod.dll" }) {
+      for (const std::wstring file : { L"skse64_1_6_1170.dll", L"hdtsmp64.dll", L"ExampleMod.dll" }) {
         AnalysisResult r{};
         r.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001224_509.dmp";
         r.freeze_analysis.has_analysis = true;
@@ -1015,17 +1016,23 @@ void TestStallStackScanSuspectIsNearby()
 
         r.suspects_from_stackwalk = false;
         const auto scan = BuildQuickAnswer(r, lang, FreezeContext(en));
-        Require(scan.suspect_file == file && scan.likelihood == "low" && scan.why_not_certain == nearby,
-          "a stall's pointer-scan suspect is only seen nearby, at Low");
         auto scanned = r;
         BuildEvidenceAndSummary(scanned, lang);
-        const std::wstring scanLead = en
-          ? (L" Stack candidate: " + file +
-              L" (Low; a weak clue from the pointer scan, as the stack walk named no candidate).")
-          : (L" 스택 후보: " + file + L"(낮음, 정식 스택 분석은 후보를 내지 못해 포인터 스캔으로 잡은 약한 단서).");
-        Require(Contains(scanned.summary_sentence, scanLead + freezeConf),
-          "the summary names the scan suspect as a weak clue at Low, then the freeze's grade");
-        Require(scanned.quick_answer.why_not_certain == nearby, "the built quick answer agrees");
+        if (file == L"skse64_1_6_1170.dll") {
+          Require(scan.case_id == "none" && scan.suspect_file.empty(), "a scan-only passive hook gives no lead");
+          Require(scanned.quick_answer.case_id == "none" && !Contains(scanned.summary_sentence, file),
+            "the built quick answer and summary leave the passive hook unnamed");
+        } else {
+          Require(scan.suspect_file == file && scan.likelihood == "low" && scan.why_not_certain == nearby,
+            "a stall's pointer-scan suspect is only seen nearby, at Low");
+          const std::wstring scanLead = en
+            ? (L" Stack candidate: " + file +
+                L" (Low; a weak clue from the pointer scan, as the stack walk named no candidate).")
+            : (L" 스택 후보: " + file + L"(낮음, 정식 스택 분석은 후보를 내지 못해 포인터 스캔으로 잡은 약한 단서).");
+          Require(Contains(scanned.summary_sentence, scanLead + freezeConf),
+            "the summary names the scan suspect as a weak clue at Low, then the freeze's grade");
+          Require(scanned.quick_answer.why_not_certain == nearby, "the built quick answer agrees");
+        }
 
         // The main thread sat in an engine wait: its scan suspect is not named.
         auto waiting = r;
@@ -1054,6 +1061,159 @@ void TestStallStackScanSuspectIsNearby()
           "the summary keeps the walked wording, the suspect's grade and the freeze's grade");
       }
     }
+  }
+}
+
+void TestFreezeStackScanSkipsPassiveHooks()
+{
+  struct ScanHit
+  {
+    std::wstring_view file;
+    std::uint32_t score;
+  };
+  constexpr ScanHit skse{ L"skse64_1_6_1170.dll", 8u };
+  constexpr ScanHit crashLogger{ L"CrashLoggerSSE.dll", 7u };
+  constexpr ScanHit usvfs{ L"usvfs_x64.dll", 6u };
+  constexpr ScanHit hdt{ L"hdtsmp64.dll", 2u };
+  constexpr ScanHit second{ L"Second.dll", 1u };
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto noMod = en ? L"The tool could not name a mod." : L"원인 모드는 특정하지 못했습니다.";
+    const auto nearby = en ? L"only seen nearby" : L"메모리 근처에서 보였을 뿐";
+    const auto scanEvidenceTitle = en ? L"Top suspect (stack-scan-based)" : L"스택 스캔 기반 유력 후보";
+    const auto noCandidateEvidenceTitle = en
+      ? L"Modules the stack scan saw (not cause candidates)"
+      : L"스택 스캔에서 본 모듈(원인 후보 아님)";
+    for (const std::string_view stateId :
+         { "loader_stall_likely", "deadlock_likely", "freeze_ambiguous", "freeze_candidate" }) {
+      AnalysisResult noCandidates{};
+      noCandidates.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001224_509.dmp";
+      noCandidates.freeze_analysis.has_analysis = true;
+      noCandidates.freeze_analysis.state_id = stateId;
+      noCandidates.freeze_analysis.confidence_level = i18n::ConfidenceLevel::kHigh;
+      noCandidates.suspects_from_stackwalk = false;
+      noCandidates.suspects_from_main_thread = true;
+      BuildEvidenceAndSummary(noCandidates, lang);
+      const bool explained = stateId == "loader_stall_likely" || stateId == "deadlock_likely";
+      if (!explained) {
+        Require(Contains(noCandidates.summary_sentence, en
+            ? L"Dump alone isn't enough to identify a candidate. (Confidence: Low)"
+            : L"덤프만으로 후보를 특정하기 어렵습니다. (신뢰도: 낮음)"),
+          "a general freeze has the no-candidate summary");
+      } else {
+        const auto explanation = stateId == "deadlock_likely"
+          ? (en ? L"deadlock is the main interpretation" : L"데드락이 가장 유력한 해석")
+          : (en ? L"loader stall (meshes, animations, physics or precaching)" : L"로딩 정지(메시·애니메이션·물리·프리캐시)");
+        Require(Contains(noCandidates.summary_sentence, explanation), "the stall explanation is retained");
+      }
+
+      const auto buildScan = [&](std::initializer_list<ScanHit> hits) {
+        auto r = noCandidates;
+        for (const auto& hit : hits) {
+          SuspectItem suspect{};
+          suspect.module_filename = hit.file;
+          suspect.score = hit.score;
+          suspect.confidence_level = i18n::ConfidenceLevel::kMedium;
+          suspect.confidence = i18n::ConfidenceText(lang, suspect.confidence_level);
+          if (hit.file == second.file) {
+            suspect.inferred_mod_name = L"Second Mod";
+          }
+          r.suspects.push_back(suspect);
+        }
+        BuildEvidenceAndSummary(r, lang);
+        return r;
+      };
+      const auto checkNoCandidate = [&](std::initializer_list<ScanHit> hits) {
+        const auto r = buildScan(hits);
+        const auto& hidden = r.quick_answer;
+        Require(hidden.kind == noCandidates.quick_answer.kind && hidden.case_id == "none" && hidden.likelihood == "none" &&
+                  hidden.suspect_file.empty() && hidden.suspect_mod.empty() && Contains(hidden.headline, noMod),
+          "filtered scan modules give no freeze lead");
+        Require(r.actionable_candidates.empty(), "filtered scan modules are not actionable");
+        Require(r.summary_sentence == noCandidates.summary_sentence,
+          "filtered scan modules add no candidate sentence");
+        const auto evidence = std::find_if(r.evidence.begin(), r.evidence.end(), [&](const auto& item) {
+          return item.title == noCandidateEvidenceTitle;
+        });
+        Require(evidence != r.evidence.end() && evidence->confidence_level == i18n::ConfidenceLevel::kLow,
+          "the detail lists scan modules as observations at Low");
+        for (const auto& hit : hits) {
+          Require(!Contains(hidden.headline, hit.file) && !Contains(hidden.action, hit.file),
+            "the quick answer leaves filtered scan modules unnamed");
+          Require(Contains(evidence->details, hit.file), "observed modules remain in the scan details");
+        }
+      };
+      const auto checkSecondCandidate = [&](std::initializer_list<ScanHit> hits) {
+        const auto r = buildScan(hits);
+        const auto& scan = r.quick_answer;
+        Require(scan.suspect_file == second.file && scan.suspect_mod == L"Second Mod" &&
+                  scan.likelihood == "low" && Contains(scan.why_not_certain, nearby),
+          "the next candidate is a nearby clue at Low");
+        Require(!r.actionable_candidates.empty() && r.actionable_candidates.front().module_filename == scan.suspect_file,
+          "the first actionable candidate agrees with the quick answer");
+        const auto summaryClue = !explained
+          ? (en ? L"Main-thread pointer scan found Second Mod (Second.dll) nearby"
+                : L"메인 스레드 포인터 스캔에서 Second Mod (Second.dll)이(가) 감지됐지만")
+          : (en ? L"Stack candidate: Second Mod (Second.dll) (Low; a weak clue from the pointer scan"
+                : L"스택 후보: Second Mod (Second.dll)(낮음, 정식 스택 분석은 후보를 내지 못해 포인터 스캔으로 잡은 약한 단서");
+        Require(Contains(r.summary_sentence, summaryClue), "the summary names the next candidate with its inferred mod name");
+        for (const auto& hit : hits) {
+          if (hit.file != second.file) {
+            Require(!Contains(r.summary_sentence, hit.file), "the summary omits filtered scan modules");
+          }
+        }
+        if (!explained) {
+          Require(Contains(r.summary_sentence, en ? L"(Confidence: Low)" : L"(신뢰도: 낮음)"),
+            "the general pointer-scan summary is Low");
+        }
+        const auto evidence = std::find_if(r.evidence.begin(), r.evidence.end(), [&](const auto& item) {
+          return item.title == scanEvidenceTitle;
+        });
+        Require(evidence != r.evidence.end() && evidence->details.starts_with(L"Second Mod (Second.dll)"),
+          "the stack-scan evidence lists the actionable suspect first");
+      };
+      for (const auto& passive : { skse, crashLogger, usvfs }) {
+        checkNoCandidate({ passive });
+        checkSecondCandidate({ passive, second });
+      }
+      checkNoCandidate({ skse, hdt });
+      checkSecondCandidate({ skse, crashLogger, usvfs, second });
+      checkSecondCandidate({ skse, hdt, second });
+
+      const auto topHook = buildScan({ hdt, second });
+      Require(topHook.quick_answer.suspect_file == hdt.file && topHook.quick_answer.likelihood == "low" &&
+                Contains(topHook.quick_answer.why_not_certain, nearby) && Contains(topHook.summary_sentence, hdt.file) &&
+                !topHook.actionable_candidates.empty() && topHook.actionable_candidates.front().module_filename == hdt.file,
+        "a non-passive hook at the original top stays a nearby clue at Low");
+    }
+  }
+}
+
+void TestFreezeScanEvidenceWhenCrashAndHangSignalsOverlap()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult r{};
+    r.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001224_509.dmp";
+    r.exc_code = 0xC0000005u;
+    r.suspects_from_stackwalk = false;
+    SuspectItem suspect{};
+    suspect.module_filename = L"skse64_1_6_1170.dll";
+    suspect.score = 1u;
+    r.suspects.push_back(suspect);
+
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.is_crash_like && r.is_hang_like && r.fault_module_filename.empty(),
+      "an exception during a hang capture supplies both signals without a fault module");
+    Require(r.quick_answer.kind == "freeze" && r.quick_answer.case_id == "none" && r.quick_answer.suspect_file.empty(),
+      "the quick answer follows the freeze path and gives no lead");
+    const auto title = en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)";
+    const auto evidence = std::find_if(r.evidence.begin(), r.evidence.end(), [&](const auto& item) {
+      return item.title == title;
+    });
+    Require(evidence != r.evidence.end() && evidence->confidence_level == i18n::ConfidenceLevel::kLow &&
+              Contains(evidence->details, suspect.module_filename),
+      "the evidence also treats the passive hook as an observation at Low");
   }
 }
 
@@ -3537,6 +3697,8 @@ int main()
     TestLoadingFreezeWithoutSuspect();
     TestFreezeStackScanIsWeak();
     TestStallStackScanSuspectIsNearby();
+    TestFreezeStackScanSkipsPassiveHooks();
+    TestFreezeScanEvidenceWhenCrashAndHangSignalsOverlap();
     TestSnapshotsAndCleanExit();
     TestSummaryAndReportStartWithIt();
     TestFaultInstructionClue();
