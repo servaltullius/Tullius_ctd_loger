@@ -263,10 +263,13 @@ internal sealed partial class MainWindowViewModel
                     espRef.EspName,
                     BuildEspRefReason(espRef)));
             }
-            var dllSlots = Math.Max(0, 7 - Suspects.Count);
-            foreach (var suspect in summary.Suspects.Take(dllSlots))
+            if (!summary.IsFreezeWithoutQuickAnswerSuspect)
             {
-                Suspects.Add(suspect);
+                var dllSlots = Math.Max(0, 7 - Suspects.Count);
+                foreach (var suspect in summary.Suspects.Take(dllSlots))
+                {
+                    Suspects.Add(suspect);
+                }
             }
         }
         if (Suspects.Count == 0)
