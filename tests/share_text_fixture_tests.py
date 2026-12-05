@@ -200,6 +200,45 @@ def test_freeze_scan_preserves_the_referenced_esp() -> None:
     assert "📌 Referenced mod (ESP): A.esp [0x0A000800]" in community.splitlines(), community
 
 
+def test_freeze_scan_without_a_quick_answer_suspect_shows_the_empty_list_message() -> None:
+    actual = _run_harness("freeze_scan_passive_hook_summary.json", "suspect-list")
+    assert actual.splitlines() == ["Unknown: No strong suspect was extracted."], actual
+
+
+def test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect() -> None:
+    fixture = "freeze_scan_esp_reference_summary.json"
+    actual = _run_harness(fixture, "suspect-list")
+    assert actual.splitlines() == ["ESP ref (high): A.esp"], actual
+    for mode in ("community", "clipboard"):
+        shared = _run_harness(fixture, mode)
+        assert "A.esp [0x0A000800]" in shared and "CrashLogger context:" in shared, shared
+        assert "DLL suspect:" not in shared and "skse64_1_6_1170.dll" not in shared, shared
+
+
+def test_freeze_scan_with_a_quick_answer_suspect_keeps_the_raw_dll_suspects() -> None:
+    actual = _run_harness("freeze_scan_named_dll_summary.json", "suspect-list")
+    assert actual.splitlines() == ["Low: hdtsmp64.dll", "Low: skse64_1_6_1170.dll"], actual
+
+
+def test_crash_scan_keeps_the_raw_dll_suspects() -> None:
+    def as_crash(summary: dict) -> None:
+        summary["analysis"].update(is_hang_like=False, is_crash_like=True)
+        summary["quick_answer"].update(
+            kind="crash",
+            case="none",
+            suspect_mod="",
+            suspect_file="",
+            likelihood="none",
+            likelihood_text="",
+            headline="The game crashed to desktop (CTD). The tool could not name a mod.",
+            action="Share this report when asking for help.",
+            why_not_certain="",
+        )
+
+    actual = _run_harness_on_modified("freeze_scan_named_dll_summary.json", as_crash, "suspect-list")
+    assert actual.splitlines() == ["Low: hdtsmp64.dll", "Low: skse64_1_6_1170.dll"], actual
+
+
 def test_crash_scan_keeps_the_original_primary_suspect() -> None:
     def as_crash(summary: dict) -> None:
         summary["summary_sentence"] = "Dump alone isn't enough to identify a top suspect. (Confidence: Low)"
@@ -455,6 +494,10 @@ if __name__ == "__main__":
     test_summary_without_quick_answer_keeps_its_share_texts()
     test_freeze_scan_without_a_quick_answer_suspect_leaves_the_mod_unnamed()
     test_freeze_scan_preserves_the_referenced_esp()
+    test_freeze_scan_without_a_quick_answer_suspect_shows_the_empty_list_message()
+    test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect()
+    test_freeze_scan_with_a_quick_answer_suspect_keeps_the_raw_dll_suspects()
+    test_crash_scan_keeps_the_raw_dll_suspects()
     test_crash_scan_keeps_the_original_primary_suspect()
     test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod()
     test_recommendation_classes_decide_the_sections()
