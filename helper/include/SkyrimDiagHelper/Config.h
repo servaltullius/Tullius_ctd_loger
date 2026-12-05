@@ -37,6 +37,7 @@ struct HelperConfig {
   std::wstring dumpToolExe = L"SkyrimDiagWinUI\\SkyrimDiagDumpToolWinUI.exe";
   bool allowOnlineSymbols = false;
   bool enableWerDumpFallbackHint = true;
+  bool checkRecoveryBeforeCrashDump = true;
   bool preserveFilteredCrashDumps = false;  // If true, never delete crash dumps even if false-positive filter triggers
   // A clean (exit code 0) shutdown normally means a handled exception, so the dump is
   // discarded. When a strong fault was already published and no heartbeat recovery was

@@ -231,6 +231,11 @@ bool TryAttachUnhandledSignal(AttachedProcess& proc)
       MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledEvent).c_str());
     proc.unhandledEventOpenError = proc.unhandledEvent ? ERROR_SUCCESS : GetLastError();
   }
+  if (proc.unhandledEvent && !proc.unhandledHold) {
+    proc.unhandledHold = OpenEventW(SYNCHRONIZE, FALSE,
+      MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledHold).c_str());
+    proc.unhandledHoldOpenError = proc.unhandledHold ? ERROR_SUCCESS : GetLastError();
+  }
   if (proc.unhandledEvent && !proc.dumpSettledEvent) {
     proc.dumpSettledEvent = CreateEventW(
       nullptr,
@@ -244,10 +249,13 @@ bool TryAttachUnhandledSignal(AttachedProcess& proc)
 
 bool ShouldRetryUnhandledSignalAttach(const AttachedProcess& proc) noexcept
 {
-  if (!proc.crashEvent || (proc.unhandledEvent && proc.dumpSettledEvent)) {
+  if (!proc.crashEvent) {
     return false;
   }
-  return proc.unhandledEvent || proc.unhandledEventOpenError != ERROR_FILE_NOT_FOUND;
+  if (!proc.unhandledEvent) {
+    return proc.unhandledEventOpenError != ERROR_FILE_NOT_FOUND;
+  }
+  return !proc.dumpSettledEvent || (!proc.unhandledHold && proc.unhandledHoldOpenError != ERROR_FILE_NOT_FOUND);
 }
 
 bool StartSecondFaultSignal(AttachedProcess& proc, const std::filesystem::path& outBase) noexcept
@@ -305,6 +313,10 @@ void Detach(AttachedProcess& p)
     CloseHandle(p.unhandledEvent);
     p.unhandledEvent = nullptr;
   }
+  if (p.unhandledHold) {
+    CloseHandle(p.unhandledHold);
+    p.unhandledHold = nullptr;
+  }
   if (p.dumpSettledEvent) {
     CloseHandle(p.dumpSettledEvent);
     p.dumpSettledEvent = nullptr;
@@ -317,6 +329,7 @@ void Detach(AttachedProcess& p)
   p.shmSize = 0;
   p.crashEventOpenError = ERROR_SUCCESS;
   p.unhandledEventOpenError = ERROR_SUCCESS;
+  p.unhandledHoldOpenError = ERROR_SUCCESS;
   p.dumpSettledEventCreateError = ERROR_SUCCESS;
 }
 

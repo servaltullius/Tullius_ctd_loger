@@ -26,7 +26,7 @@ int main()
     crashCapture,
     "bool HandleCrashEventTick(",
     { "ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(",
-      "RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(",
+      "RecoveryCheckOutcome CheckRecoveryBeforeDump(",
       "bool WriteCrashDumpWithRetries(",
       "void HandleCrashDumpWriteFailure(",
       "void ReleaseFilteredCrashDump(" });

@@ -345,18 +345,26 @@ std::wstring DescribeUnhandledSignalState(const AttachedProcess& proc)
 {
   const std::wstring_view prefix = L"Unhandled-exception signal from the plugin: ";
   if (proc.unhandledEvent && proc.dumpSettledEvent) {
-    return std::wstring(prefix)
-      + L"on (a crash nothing handled is dumped at once, and the plugin holds the game until the dump is written).";
+    if (proc.unhandledHold) {
+      return std::wstring(prefix) + (WaitForSingleObject(proc.unhandledHold, 0) == WAIT_OBJECT_0
+        ? L"on. The plugin's unhandled-exception hold is ready."
+        : L"on. The plugin's unhandled-exception hold is awaiting post-load filter readiness.");
+    }
+    if (proc.unhandledHoldOpenError == ERROR_FILE_NOT_FOUND) {
+      return std::wstring(prefix) + L"on. Hold unavailable (disabled or older plugin).";
+    }
+    return std::wstring(prefix) + L"on. Hold event could not be opened, err="
+      + std::to_wstring(proc.unhandledHoldOpenError) + L".";
   }
   if (!proc.unhandledEvent && proc.unhandledEventOpenError == ERROR_FILE_NOT_FOUND) {
-    return std::wstring(prefix) + L"not available (the plugin has no such event: it is older than this helper).";
+    return std::wstring(prefix) + L"not available (the plugin has no such event: it is older than this helper). Hold unavailable.";
   }
   if (!proc.unhandledEvent) {
     return std::wstring(prefix) + L"not available yet (the plugin's event could not be opened, err="
-      + std::to_wstring(proc.unhandledEventOpenError) + L").";
+      + std::to_wstring(proc.unhandledEventOpenError) + L"). Hold unavailable.";
   }
   return std::wstring(prefix) + L"not available yet (the helper's \"dump settled\" event could not be made, err="
-    + std::to_wstring(proc.dumpSettledEventCreateError) + L").";
+    + std::to_wstring(proc.dumpSettledEventCreateError) + L"). Hold unavailable.";
 }
 
 void RetryUnhandledSignalAttachTick(
@@ -373,7 +381,8 @@ void RetryUnhandledSignalAttachTick(
   }
   --state->unhandledSignalRetriesLeft;
   state->nextUnhandledSignalRetryTick64 = nowTick + kUnhandledSignalRetryIntervalMs;
-  if (skydiag::helper::TryAttachUnhandledSignal(proc)) {
+  const bool attached = skydiag::helper::TryAttachUnhandledSignal(proc);
+  if (attached && !skydiag::helper::ShouldRetryUnhandledSignalAttach(proc)) {
     AppendLogLine(outBase, DescribeUnhandledSignalState(proc));
   } else if (state->unhandledSignalRetriesLeft == 0u || !skydiag::helper::ShouldRetryUnhandledSignalAttach(proc)) {
     AppendLogLine(outBase, DescribeUnhandledSignalState(proc) + L" Not trying again in this session.");

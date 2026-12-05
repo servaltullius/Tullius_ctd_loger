@@ -375,10 +375,14 @@ bool IsCrashLoggerCodeAddress(std::uintptr_t address) noexcept;
 
 // ADR-0032: how long at most the top-level filter holds the crashing thread
 // for the helper's dump. 0: signal only, never hold. Call before
-// InstallCrashHandler; the default is kDefaultUnhandledCrashHoldMs.
+// InitSharedMemory; the default is kDefaultUnhandledCrashHoldMs.
 inline constexpr std::uint32_t kDefaultUnhandledCrashHoldMs = 5000;
 inline constexpr std::uint32_t kMaxUnhandledCrashHoldMs = 30000;
 void SetUnhandledCrashHoldMs(std::uint32_t holdMs) noexcept;
+inline constexpr std::uint32_t kMinUnhandledHoldForRecoveryFirstMs = 2000;
+inline constexpr std::uint32_t kMaxRecoveryFirstHeartbeatIntervalMs = 500;
+bool IsUnhandledHoldConfigured(std::uint32_t crashHookMode, std::uint32_t heartbeatIntervalMs) noexcept;
+bool MoveReclaimTopLevelFilterToEnd() noexcept;
 
 // ADR-0037: the stack-overflow front guard caps its hold at 5 seconds even
 // when UnhandledCrashHoldMs is higher, so helper paths that check heartbeat
@@ -426,7 +430,7 @@ void* AddDuplicateStackOverflowGuardRegistrationForTest() noexcept;
 void RefreshCrashLoggerModuleRanges() noexcept;
 
 // ADR-0036: the lookup once every SKSE plugin has loaded (the SKSE lifecycle,
-// from kPostLoad). Only after it, and with a Crash Logger range known, may a
+// from kPostLoad). Only after both names have been checked may a
 // top-level filter exception become a second fault. Same context rule as
 // RefreshCrashLoggerModuleRanges.
 void NoteCrashLoggerModuleRangesFinal() noexcept;

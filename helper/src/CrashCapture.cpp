@@ -166,6 +166,8 @@ const char* CleanExitDumpStateId(CleanExitDumpState state) noexcept
       return "delete_failed";
     case CleanExitDumpState::kNotCaptured:
       return "not_captured";
+    case CleanExitDumpState::kNotWrittenBeforeExit:
+      return "not_written_before_exit";
   }
   return "not_captured";
 }
@@ -183,6 +185,8 @@ const wchar_t* CleanExitDumpStateWideId(CleanExitDumpState state) noexcept
       return L"delete_failed";
     case CleanExitDumpState::kNotCaptured:
       return L"not_captured";
+    case CleanExitDumpState::kNotWrittenBeforeExit:
+      return L"not_written_before_exit";
   }
   return L"not_captured";
 }
@@ -234,6 +238,10 @@ bool WriteCleanExitEvidenceRecord(
       j["reason"] = "strong_fault_published_after_final_event_poll_dump_not_captured";
       j["dump_preserved"] = false;
       break;
+    case CleanExitDumpState::kNotWrittenBeforeExit:
+      j["reason"] = "strong_fault_process_exited_zero_during_recovery_check";
+      j["dump_preserved"] = false;
+      break;
   }
   j["captured_at"] = WideToUtf8(Timestamp());
   j["filter_context"] = WideToUtf8(context);
@@ -277,6 +285,8 @@ bool WriteCleanExitEvidenceRecord(
         "failed, so the file remains available and the observed state is preserved."
       : "The game published a strong fault record but exited with code 0. Dump deletion "
         "failed, so the file remains available and the observed state is preserved.";
+  } else if (dumpState == CleanExitDumpState::kNotWrittenBeforeExit) {
+    j["note"] = "The game exited with code 0 during the recovery check before a dump was written.";
   } else if (dumpState == CleanExitDumpState::kNotCaptured) {
     j["note"] =
       "The strong fault was published after the helper's final live-process event poll. "
@@ -393,14 +403,31 @@ struct SecondFaultFilter
   const AttachedProcess& proc;
   const std::filesystem::path& outBase;
   const CrashEventInfo& info;
-  // The dump-first path's profile after A's dump; null where B is only
-  // recorded (the recovery-first check).
+  // Available after A's dump has been written.
   const DumpProfile* profile;
   // The generation whose dump was written: only its B may be dumped.
   std::uint32_t dumpedCrashSeq = 0;
   bool dumpEnabled = false;
   nlohmann::json* incident = nullptr;
+  bool interruptForSecondFault = false;
 };
+
+bool SecondFaultPostedFor(const AttachedProcess& proc, std::uint32_t crashSeq) noexcept
+{
+  return proc.secondFault && fault::ReadState(*proc.secondFault) == fault::kPosted &&
+    fault::ReadOwner(*proc.secondFault) == crashSeq;
+}
+
+bool SecondFaultHandlesReady(const AttachedProcess& proc) noexcept
+{
+  return proc.secondFault && proc.secondFaultPosted && proc.secondFaultSettled;
+}
+
+bool SecondFaultChannelReady(const AttachedProcess& proc, std::uint32_t crashSeq) noexcept
+{
+  return SecondFaultHandlesReady(proc) &&
+    (fault::ReadState(*proc.secondFault) == fault::kEmpty || fault::ReadOwner(*proc.secondFault) == crashSeq);
+}
 
 enum class SecondFaultOutcome
 {
@@ -758,6 +785,10 @@ CrashFilterWait WaitWithSecondFault(
     if (result != WAIT_OBJECT_0 + count - 1u && !(result == WAIT_TIMEOUT && pending)) {
       return {result, false};
     }
+    if (filter.interruptForSecondFault && SecondFaultPostedFor(filter.proc, filter.info.crashSeq)) {
+      // Leave B posted (and held) until A's dump is finished.
+      return {result, false};
+    }
     const auto outcome = ProcessSecondFault(
       filter.proc,
       filter.outBase,
@@ -947,7 +978,7 @@ FilterVerdict FilterShutdownException(
   CrashCaptureState* crashState,
   const SecondFaultFilter& secondFault)
 {
-  const DWORD pw = secondFault.proc.secondFaultSettled
+  const DWORD pw = SecondFaultHandlesReady(secondFault.proc)
     ? WaitWithSecondFault(
         crashEvent, unhandledEvent, process, kShutdownWaitMs, secondFault, /*heartbeatCheck=*/false).result
     : WaitForCrashUnhandledOrProcess(crashEvent, unhandledEvent, process, kShutdownWaitMs);
@@ -995,7 +1026,7 @@ FilterVerdict FilterFirstChanceException(
   int heartbeatAdvanceCount = 0;
   for (int attempt = 0; attempt < kMaxHeartbeatChecks;) {
     const auto hb0 = shm->last_heartbeat_qpc;
-    const auto wait = secondFault.proc.secondFaultSettled
+    const auto wait = SecondFaultHandlesReady(secondFault.proc)
       ? WaitWithSecondFault(
           crashEvent, unhandledEvent, process, kHeartbeatCheckIntervalMs, secondFault, /*heartbeatCheck=*/true)
       : CrashFilterWait{
@@ -1016,6 +1047,9 @@ FilterVerdict FilterFirstChanceException(
     // the exit code is looked at, as in FilterShutdownException.
     if (IsUnhandledExceptionSignaled(unhandledEvent)) {
       NoteUnhandledSignal(outBase, info, crashState);
+      return FilterVerdict::kKeepDump;
+    }
+    if (secondFault.interruptForSecondFault && SecondFaultPostedFor(secondFault.proc, info.crashSeq)) {
       return FilterVerdict::kKeepDump;
     }
     if (waitResult == WAIT_OBJECT_0 + 1u) {
@@ -1599,6 +1633,7 @@ CrashEventInfo ExtractCrashInfo(const skydiag::SharedHeader* shm) noexcept
     shm->crash.faulting_tid,
     shm->state_flags);
   info.crashSeq = ReadCrashSequence(shm);
+  info.exceptionFlags = shm->crash.exception_record.ExceptionFlags;
   return info;
 }
 
@@ -1638,6 +1673,7 @@ bool TryCaptureCommittedCrashInfo(
         crash.faulting_tid,
         stateFlags);
       out->crashSeq = after;
+      out->exceptionFlags = crash.exception_record.ExceptionFlags;
       return true;
     }
     SwitchToThread();
@@ -1822,20 +1858,19 @@ ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(
   return ThreadDumpWindowOutcome::kNotApplicable;
 }
 
-enum class RepeatedRecoveredFaultOutcome
+enum class RecoveryCheckOutcome
 {
   kNotApplicable,
   kWriteDumpAfterCheck,
+  kWriteDumpForSecondFault,
   kExitedBeforeDump,
   kReleased,
   kSuperseded,
 };
 
-// ADR-0031: once the same exception code and address was already released as
-// handled at least kRepeatedRecoveredFaultMinCount times in this session (main
-// thread included), check whether the game recovers before calling
-// MiniDumpWriteDump, which suspends every thread while writing.
-RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(
+// ADR-0043: eligible first occurrences use the plugin's hold. ADR-0031
+// remains available to repeated faults even without that capability.
+RecoveryCheckOutcome CheckRecoveryBeforeDump(
   const skydiag::helper::HelperConfig& cfg,
   const skydiag::helper::AttachedProcess& proc,
   const std::filesystem::path& outBase,
@@ -1844,26 +1879,87 @@ RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(
   CrashCaptureState* crashState,
   nlohmann::json* secondFault)
 {
-  if (!crashState || !proc.process || !proc.shm ||
-      !IsRepeatedRecoveredFault(crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr)) {
-    return RepeatedRecoveredFaultOutcome::kNotApplicable;
+  if (!crashState || !proc.process || !proc.shm) {
+    return RecoveryCheckOutcome::kNotApplicable;
   }
-  AppendLogLine(
-    outBase,
-    L"This exception (same code and address) was already released as handled at least "
+  const HANDLE unhandled = UnhandledEventFor(proc, info, crashState);
+  const bool eligible = ShouldCheckFirstOccurrenceBeforeDump(
+    info.exceptionCode, unhandled && proc.dumpSettledEvent && SecondFaultChannelReady(proc, info.crashSeq),
+    proc.unhandledHold && WaitForSingleObject(proc.unhandledHold, 0) == WAIT_OBJECT_0,
+    cfg.checkRecoveryBeforeCrashDump, cfg.preserveFilteredCrashDumps,
+    (info.exceptionFlags & EXCEPTION_NONCONTINUABLE) != 0u);
+  const auto path = SelectRecoveryCheckPath(
+    IsRepeatedRecoveredFault(crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr), eligible);
+  const bool firstOccurrence = path == RecoveryCheckPath::kFirstOccurrence;
+  if (firstOccurrence) {
+    AppendLogLine(outBase, L"Checking whether the game handles this exception before writing a crash dump "
+      L"(unhandled-exception signal and hold ready).");
+  } else if (path == RecoveryCheckPath::kRepeated) {
+    AppendLogLine(outBase, L"This exception (same code and address) was already released as handled at least "
       + std::to_wstring(kRepeatedRecoveredFaultMinCount)
       + L" times in this session; checking whether the game recovers before writing a crash dump.");
-  const auto early = FilterFirstChanceException(
+  } else {
+    // ADR-0043: a code the recovery check covers, written first anyway. Say
+    // which prerequisite was missing, so a dump pause can be traced.
+    if (ShouldCheckFirstOccurrenceBeforeDump(info.exceptionCode, true, true, true, false)) {
+      const wchar_t* why = L"the second-fault channel is not ready";
+      if (!cfg.checkRecoveryBeforeCrashDump) {
+        why = L"CheckRecoveryBeforeCrashDump=0";
+      } else if (cfg.preserveFilteredCrashDumps) {
+        why = L"PreserveFilteredCrashDumps=1";
+      } else if ((info.exceptionFlags & EXCEPTION_NONCONTINUABLE) != 0u) {
+        why = L"the exception is noncontinuable";
+      } else if (!unhandled || !proc.dumpSettledEvent) {
+        why = L"the unhandled-exception signal is not available for this exception";
+      } else if (!proc.unhandledHold) {
+        why = L"the plugin offers no hold (an older plugin, or CrashHookMode, UnhandledCrashHoldMs or "
+              L"HeartbeatIntervalMs out of range)";
+      } else if (WaitForSingleObject(proc.unhandledHold, 0) != WAIT_OBJECT_0) {
+        why = L"the plugin's hold is not ready (SKSE plugins still loading, or the filter could not be placed)";
+      }
+      AppendLogLine(outBase, std::wstring(L"Writing the crash dump first: ") + why + L".");
+    }
+    return RecoveryCheckOutcome::kNotApplicable;
+  }
+  auto early = FilterFirstChanceException(
     cfg,
     proc.process,
     proc.crashEvent,
-    UnhandledEventFor(proc, info, crashState),
+    unhandled,
     &proc.shm->header,
     info,
     outBase,
     crashState,
-    SecondFaultFilter{proc, outBase, info, nullptr, 0, false, secondFault});
-  (void)ProcessSecondFault(proc, outBase, info, "a_checked_first", nullptr, secondFault);
+    SecondFaultFilter{proc, outBase, info, nullptr, 0, false, secondFault, cfg.checkRecoveryBeforeCrashDump});
+  if ((early == FilterVerdict::kDeleteRecovered || early == FilterVerdict::kDeleteBenign) &&
+      cfg.checkRecoveryBeforeCrashDump && SecondFaultHandlesReady(proc) && fault::ReadState(*proc.secondFault) == fault::kWriting) {
+    // ClaimSlot marks the slot writing before publishing its owner.
+    const auto deadline = GetTickCount64() + 100u;
+    AppendLogLine(outBase, L"Waiting for the second fault being published before releasing this capture.");
+    while (fault::ReadState(*proc.secondFault) == fault::kWriting) {
+      const auto now = GetTickCount64();
+      if (now >= deadline || WaitForSingleObject(proc.secondFaultPosted, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) {
+        break;
+      }
+    }
+  }
+  if (early != FilterVerdict::kRetryNewerCrash && IsUnhandledExceptionSignaled(unhandled)) {
+    NoteUnhandledSignal(outBase, info, crashState);
+    early = FilterVerdict::kKeepDump;
+  }
+  if (early != FilterVerdict::kRetryNewerCrash && cfg.checkRecoveryBeforeCrashDump &&
+      SecondFaultPostedFor(proc, info.crashSeq)) {
+    if (!IsProcessStillActive(proc.process)) {
+      AppendLogLine(outBase, L"A second unhandled fault was posted, but the game already exited before A could be dumped.");
+      return RecoveryCheckOutcome::kExitedBeforeDump;
+    }
+    AppendLogLine(outBase, L"A second unhandled fault arrived during the recovery check. "
+      L"Writing the original crash dump now, before settling the second fault.");
+    return RecoveryCheckOutcome::kWriteDumpForSecondFault;
+  }
+  if (!cfg.checkRecoveryBeforeCrashDump) {
+    (void)ProcessSecondFault(proc, outBase, info, "a_checked_first", nullptr, secondFault);
+  }
   if (early == FilterVerdict::kDeleteRecovered || early == FilterVerdict::kDeleteBenign) {
     const bool thawed = early == FilterVerdict::kDeleteRecovered && proc.shmWritable &&
       ThawCrashCapture(proc, info.crashSeq);
@@ -1879,34 +1975,45 @@ RepeatedRecoveredFaultOutcome CheckRepeatedRecoveredFault(
     crashState->releasedForcedClose = forcedClose;
     if (early == FilterVerdict::kDeleteRecovered) {
       NoteRecoveredFault(&crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr);
+    } else if (firstOccurrence) {
+      (void)TryWriteCleanExitEvidenceRecord(cfg, outBase, crashState, L"first_occurrence_recovery_check", {},
+        CleanExitDumpState::kNotWrittenBeforeExit);
     }
     AppendLogLine(
       outBase,
-      std::wstring(L"No dump written: this repeated exception was handled again and the game ")
+      std::wstring(firstOccurrence
+        ? (early == FilterVerdict::kDeleteRecovered ? L"No dump written: the game handled this exception and "
+                                                   : L"No dump written: the game ")
+        : L"No dump written: this repeated exception was handled again and the game ")
         + (early == FilterVerdict::kDeleteRecovered ? L"kept running" : L"exited normally")
         + (early == FilterVerdict::kDeleteRecovered && !thawed
              ? L" (capture not thawed: a newer crash record is present)."
              : L"."));
-    return RepeatedRecoveredFaultOutcome::kReleased;
+    return RecoveryCheckOutcome::kReleased;
   }
   if (early == FilterVerdict::kRetryNewerCrash) {
     AppendLogLine(
       outBase,
-      L"No dump written for the superseded repeated exception; immediately retrying the newer crash event.");
-    return RepeatedRecoveredFaultOutcome::kSuperseded;
+      L"No dump written for the superseded exception; immediately retrying the newer crash event.");
+    return RecoveryCheckOutcome::kSuperseded;
   }
   const bool exitedBeforeDump = WaitForSingleObject(proc.process, 0) == WAIT_OBJECT_0;
   const bool unhandledSignal = crashState->unhandledSignalCrashSeq == info.crashSeq;
-  AppendLogLine(
-    outBase,
-    exitedBeforeDump
-      ? L"The game exited after this repeated exception, before a crash dump could be written."
-      : (unhandledSignal
-           ? L"The game did not handle this repeated exception; writing the crash dump now."
-           : L"The game did not recover from this repeated exception; writing the crash dump now."));
+  if (firstOccurrence) {
+    AppendLogLine(outBase, exitedBeforeDump
+      ? L"The game exited before a crash dump could be written."
+      : (unhandledSignal ? L"The game did not handle this exception; writing the crash dump now."
+                         : L"The game did not recover during the check. Writing the crash dump now."));
+  } else {
+    AppendLogLine(outBase, exitedBeforeDump
+        ? L"The game exited after this repeated exception, before a crash dump could be written."
+        : (unhandledSignal
+             ? L"The game did not handle this repeated exception; writing the crash dump now."
+             : L"The game did not recover from this repeated exception; writing the crash dump now."));
+  }
   return exitedBeforeDump
-    ? RepeatedRecoveredFaultOutcome::kExitedBeforeDump
-    : RepeatedRecoveredFaultOutcome::kWriteDumpAfterCheck;
+    ? RecoveryCheckOutcome::kExitedBeforeDump
+    : RecoveryCheckOutcome::kWriteDumpAfterCheck;
 }
 
   // The crash event was already consumed and reset, and the game has committed
@@ -2321,6 +2428,7 @@ bool HandleCrashEventTick(
 
   bool exitedBeforeDump = false;
   bool checkedRecoveryBeforeDump = false;
+  bool interruptedForSecondFault = false;
   switch (CheckCrashLoggerThreadDumpWindow(
     cfg, proc, outBase, info, dumpSnapshot, dumpSnapshotBytes, forcedClose, crashState, &secondFault)) {
     case ThreadDumpWindowOutcome::kReleased:
@@ -2338,19 +2446,23 @@ bool HandleCrashEventTick(
       checkedRecoveryBeforeDump = true;
       break;
     case ThreadDumpWindowOutcome::kNotApplicable:
-      switch (CheckRepeatedRecoveredFault(cfg, proc, outBase, info, forcedClose, crashState, &secondFault)) {
-        case RepeatedRecoveredFaultOutcome::kNotApplicable:
+      switch (CheckRecoveryBeforeDump(cfg, proc, outBase, info, forcedClose, crashState, &secondFault)) {
+        case RecoveryCheckOutcome::kNotApplicable:
           break;
-        case RepeatedRecoveredFaultOutcome::kReleased:
+        case RecoveryCheckOutcome::kReleased:
           DiscardReleasedCrashDump(outBase, crashState, L"a newer crash event arrived");
           return true;
-        case RepeatedRecoveredFaultOutcome::kSuperseded:
+        case RecoveryCheckOutcome::kSuperseded:
           return true;
-        case RepeatedRecoveredFaultOutcome::kExitedBeforeDump:
+        case RecoveryCheckOutcome::kExitedBeforeDump:
           exitedBeforeDump = true;
           checkedRecoveryBeforeDump = true;
           break;
-        case RepeatedRecoveredFaultOutcome::kWriteDumpAfterCheck:
+        case RecoveryCheckOutcome::kWriteDumpForSecondFault:
+          // Judge A after settling B. A resumed B can release A on the heartbeat.
+          interruptedForSecondFault = true;
+          break;
+        case RecoveryCheckOutcome::kWriteDumpAfterCheck:
           checkedRecoveryBeforeDump = true;
           break;
       }
@@ -2367,14 +2479,25 @@ bool HandleCrashEventTick(
   skydiag::helper::DumpObjectMemoryStats dumpMemory{};
   const bool dumpOk = WriteCrashDumpWithRetries(
     proc, outBase, dumpPath, dumpSnapshot, dumpSnapshotBytes, dumpProfile, exitedBeforeDump, &dumpErr, &dumpMemory);
+  const SecondFaultFilter secondFaultFilter{
+    proc, outBase, info, &dumpProfile, info.crashSeq, cfg.maxSecondFaultDumps != 0u, &secondFault};
+  std::optional<PluginScanInputs> scanBeforeSettlement;
+  if (SecondFaultPostedFor(proc, info.crashSeq)) {
+    if (dumpOk) {
+      try {
+        scanBeforeSettlement = CollectPluginScanInputs(proc);
+      } catch (const std::exception&) {
+        LogSecondFaultError(outBase, L"Could not collect plugin scan inputs while the second fault was held.");
+      }
+    }
+    (void)ProcessSecondFault(proc, outBase, info, dumpOk ? nullptr : "a_dump_failed", &secondFaultFilter, &secondFault);
+  }
   // ADR-0032: written or given up, the dump is settled. The plugin holds the
   // crashing thread in the top-level filter until this, so that the game does
   // not end while the dump is still to be written.
   if (proc.dumpSettledEvent) {
     SetEvent(proc.dumpSettledEvent);
   }
-  // Without a dump of this A or with its check done, B is only recorded;
-  // otherwise it waits for the filters below.
   if (!dumpOk || checkedRecoveryBeforeDump || !proc.process) {
     (void)ProcessSecondFault(
       proc,
@@ -2386,7 +2509,8 @@ bool HandleCrashEventTick(
   }
 
   if (!dumpOk) {
-    if (checkedRecoveryBeforeDump && crashState && !crashState->releasedDumpPath.empty() &&
+    const bool recoveryCheckPrecededDump = checkedRecoveryBeforeDump || interruptedForSecondFault;
+    if (recoveryCheckPrecededDump && crashState && !crashState->releasedDumpPath.empty() &&
         crashState->releasedDumpExceptionCode == info.exceptionCode &&
         crashState->releasedDumpExceptionAddr == info.exceptionAddr) {
       // An earlier held dump of this same repeated fault came from a handled
@@ -2394,7 +2518,7 @@ bool HandleCrashEventTick(
       DiscardReleasedCrashDump(
         outBase,
         crashState,
-        L"this repeated handled exception was not recovered and had no live process to dump");
+        L"the current dump failed after a recovery check at the same code and address");
     }
     HandleCrashDumpWriteFailure(cfg, proc, outBase, dumpPath, dumpErr, info, crashState, lastCrashDumpPath);
     if (crashState && !crashState->releasedDumpPath.empty()) {
@@ -2413,7 +2537,7 @@ bool HandleCrashEventTick(
 
   // Read these while the game is still alive: the filters below wait for it to
   // exit, after which its exe path and module list can no longer be queried.
-  const PluginScanInputs pluginScanInputs = CollectPluginScanInputs(proc);
+  const PluginScanInputs pluginScanInputs = scanBeforeSettlement ? std::move(*scanBeforeSettlement) : CollectPluginScanInputs(proc);
 
   auto verdict = FilterVerdict::kKeepDump;
   if (proc.process) {
@@ -2427,8 +2551,6 @@ bool HandleCrashEventTick(
         }
       }
     } else {
-      const SecondFaultFilter secondFaultFilter{
-        proc, outBase, info, &dumpProfile, info.crashSeq, cfg.maxSecondFaultDumps != 0u, &secondFault};
       verdict = FilterShutdownException(
         cfg,
         proc.process,

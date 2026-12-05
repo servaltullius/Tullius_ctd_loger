@@ -358,7 +358,13 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
     // ADR-0037: keep the stack-overflow front guard ahead of VEH handlers
     // registered by modules loaded after SkyrimDiag.
     const auto moveResult = skydiag::plugin::MoveStackOverflowGuardToFront();
+    const bool reclaimMoved = skydiag::plugin::MoveReclaimTopLevelFilterToEnd();
     if (message->type == SKSE::MessagingInterface::kDataLoaded) {
+      if (g_cfg.crashHookMode == 1 && !reclaimMoved) {
+        spdlog::warn("SkyrimDiag: failed to move filter reclaim VEH to the end; recovery-first hold unavailable");
+      } else {
+        spdlog::info("SkyrimDiag: filter reclaim VEH move {}", reclaimMoved ? "succeeded" : "disabled");
+      }
       switch (moveResult) {
         case skydiag::plugin::StackOverflowGuardMoveResult::kMoved:
           spdlog::info("SkyrimDiag: stack overflow front guard moved to front");
@@ -884,7 +890,8 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
 
     g_cfg = LoadConfig();
 
-    if (!skydiag::plugin::InitSharedMemory()) {
+    skydiag::plugin::SetUnhandledCrashHoldMs(g_cfg.unhandledCrashHoldMs);
+    if (!skydiag::plugin::InitSharedMemory(g_cfg.crashHookMode, g_cfg.heartbeatIntervalMs)) {
       spdlog::warn("SkyrimDiag: shared memory init failed; plugin stays loaded "
                    "but diagnostics disabled");
       return true;
@@ -929,7 +936,6 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
     }
 
     if (g_cfg.crashHookMode != 0) {
-      skydiag::plugin::SetUnhandledCrashHoldMs(g_cfg.unhandledCrashHoldMs);
       if (!skydiag::plugin::InstallCrashHandler(g_cfg.crashHookMode)) {
         spdlog::warn("SkyrimDiag: crash handler install failed");
       } else if (g_cfg.crashHookMode == 1) {
