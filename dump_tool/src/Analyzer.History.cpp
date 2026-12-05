@@ -5,6 +5,7 @@
 #include "CrashHistory.h"
 #include "CrashLoggerParseCore.h"
 #include "EvidenceBuilderPrivate.h"
+#include "I18nCore.h"
 #include "JsonValue.h"
 #include "LoadedSaves.h"
 #include "MainThreadWait.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -144,6 +146,22 @@ void AppendHistoryCandidateKey(
   }
 }
 
+std::string QuickAnswerConfidence(std::string_view likelihood, i18n::Language language)
+{
+  using i18n::ConfidenceLevel;
+  auto level = ConfidenceLevel::kUnknown;
+  if (likelihood == "high") {
+    level = ConfidenceLevel::kHigh;
+  } else if (likelihood == "medium") {
+    level = ConfidenceLevel::kMedium;
+  } else if (likelihood == "low") {
+    level = ConfidenceLevel::kLow;
+  } else {
+    return {};
+  }
+  return WideToUtf8(i18n::ConfidenceText(language, level));
+}
+
 }  // namespace
 
 std::vector<std::string> CollectHistoryCandidateKeys(const AnalysisResult& out)
@@ -187,15 +205,17 @@ std::vector<std::string> CollectHistoryCandidateKeys(const AnalysisResult& out)
       }
       AppendHistoryCandidateKey(ref.esp_name, &seen, &keys);
     }
-    for (const auto& suspect : out.suspects) {
-      if (stackIsBystander) {
-        // Except the plugin the main thread was waiting on (it leads).
-        if (HasBlockedGameThread(out.main_thread_wait)) {
-          AppendHistoryCandidateKey(!suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename, &seen, &keys);
+    if (!internal::IsFreezeWithNonModuleCause(out.quick_answer)) {
+      for (const auto& suspect : out.suspects) {
+        if (stackIsBystander) {
+          // Except the plugin the main thread was waiting on (it leads).
+          if (HasBlockedGameThread(out.main_thread_wait)) {
+            AppendHistoryCandidateKey(!suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename, &seen, &keys);
+          }
+          break;
         }
-        break;
+        AppendHistoryCandidateKey(!suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename, &seen, &keys);
       }
-      AppendHistoryCandidateKey(!suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename, &seen, &keys);
     }
   }
 
@@ -390,26 +410,45 @@ void AppendCrashHistoryEntry(
   entry.dump_identity_key = CrashHistoryIdentityKey(out);
   entry.bucket_key = WideToUtf8(out.crash_bucket_key);
 
-  const SuspectItem* topSuspect = nullptr;
-  if (out.quick_answer.kind == "freeze" || out.quick_answer.kind == "loading") {
-    if (out.quick_answer.case_id != "none") {
-      topSuspect = internal::FindFreezeDisplaySuspect(out);
+  // A freeze's top is the module its quick answer names, and none when it
+  // names no module (IsFreezeWithNonModuleCause); a crash keeps the first suspect.
+  const auto& answer = out.quick_answer;
+  if (answer.kind == "freeze" || answer.kind == "loading") {
+    if (!internal::IsFreezeWithNonModuleCause(answer)) {
+      // Spelled as in the suspects when it is one, so the history stats count
+      // the top and the appearances under one name.
+      const std::wstring wanted = minidump::WideLower(answer.suspect_file);
+      const auto suspect = std::find_if(out.suspects.begin(), out.suspects.end(), [&](const SuspectItem& s) {
+        return minidump::WideLower(s.module_filename) == wanted;
+      });
+      const std::wstring& file = suspect != out.suspects.end() ? suspect->module_filename : answer.suspect_file;
+      entry.top_suspect = WideToUtf8(file);
+      const auto* candidate = FindActionableCandidateForModule(out, file);
+      if (candidate && !candidate->confidence.empty()) {
+        entry.confidence = WideToUtf8(candidate->confidence);
+      } else if (suspect != out.suspects.end()) {
+        entry.confidence = WideToUtf8(suspect->confidence);
+      } else if (!candidate) {
+        entry.confidence = QuickAnswerConfidence(answer.likelihood, out.language);
+      }
     }
   } else if (!out.suspects.empty()) {
-    topSuspect = &out.suspects.front();
-  }
-  if (topSuspect) {
-    entry.top_suspect = WideToUtf8(topSuspect->module_filename);
+    const auto& topSuspect = out.suspects.front();
+    entry.top_suspect = WideToUtf8(topSuspect.module_filename);
     // The grade the report and the quick answer's candidate show, not the
     // callstack-only one (FindActionableCandidateForModule).
-    const auto* candidate = FindActionableCandidateForModule(out, topSuspect->module_filename);
+    const auto* candidate = FindActionableCandidateForModule(out, topSuspect.module_filename);
     entry.confidence = WideToUtf8(candidate && !candidate->confidence.empty() ? candidate->confidence
-                                                                               : topSuspect->confidence);
+                                                                               : topSuspect.confidence);
   }
   for (const auto& s : out.suspects) {
     if (!s.module_filename.empty()) {
       entry.all_suspects.push_back(WideToUtf8(s.module_filename));
     }
+  }
+  if (!entry.top_suspect.empty() &&
+      std::find(entry.all_suspects.begin(), entry.all_suspects.end(), entry.top_suspect) == entry.all_suspects.end()) {
+    entry.all_suspects.push_back(entry.top_suspect);
   }
   if (out.signature_match) {
     entry.signature_id = out.signature_match->id;

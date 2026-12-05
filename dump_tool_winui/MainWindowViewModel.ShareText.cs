@@ -212,7 +212,8 @@ internal sealed partial class MainWindowViewModel
                 ? $"{topEspRef.EspName} [{topEspRef.FormId}]"
                 : topEspRef.EspName;
             lines.Add($"📌 {(_isKorean ? "참조 모드 (ESP)" : "Referenced mod (ESP)")}: {espLabel}");
-            if (!summary.IsFreezeWithoutQuickAnswerSuspect && summary.Suspects.Count > 0)
+            if (!summary.IsFreezeWithoutQuickAnswerSuspect &&
+                !summary.IsFreezeWithNonModuleCause && summary.Suspects.Count > 0)
             {
                 var topSuspect = summary.Suspects[0];
                 var conf = !string.IsNullOrWhiteSpace(topSuspect.Confidence) ? topSuspect.Confidence : "?";

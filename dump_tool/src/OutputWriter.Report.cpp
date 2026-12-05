@@ -4,6 +4,7 @@
 #include "CrashLoggerParseCore.h"
 #include "DisplayChanges.h"
 #include "DumpObjects.h"
+#include "EvidenceBuilderPrivate.h"
 #include "GameLockWait.h"
 #include "MainThreadWait.h"
 #include "GpuDriverLog.h"
@@ -728,7 +729,13 @@ std::string BuildReportText(
     }
   }
   if (!r.suspects.empty()) {
-    rpt << (en ? "\nSuspects (" : "\n후보(") << (r.suspects_from_stackwalk ? "callstack" : "stack scan") << "):\n";
+    const char* source = r.suspects_from_stackwalk ? "callstack" : "stack scan";
+    if (internal::IsFreezeWithNonModuleCause(r.quick_answer)) {
+      rpt << (en ? "\nModules on the stack (" : "\n스택에서 본 모듈(") << source
+          << (en ? ", not cause candidates):\n" : ", 원인 후보 아님):\n");
+    } else {
+      rpt << (en ? "\nSuspects (" : "\n후보(") << source << "):\n";
+    }
     for (const auto& s : r.suspects) {
       // The grade shown is the candidate list's (same as the quick answer's
       // candidate); the callstack-only grade follows when it differs.
