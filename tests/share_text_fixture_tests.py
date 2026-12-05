@@ -218,20 +218,36 @@ def test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect() -> None:
         assert "DLL suspect:" not in shared and "skse64_1_6_1170.dll" not in shared, shared
 
 
-def test_freeze_scan_with_a_quick_answer_suspect_keeps_the_raw_dll_suspects() -> None:
+def test_gpu_driver_freeze_shows_the_non_mod_cause() -> None:
     fixture = "freeze_gpu_driver_summary.json"
     actual = _run_harness(fixture, "suspect-list")
-    assert actual.splitlines() == [
-        "Low: EngineFixes.dll",
-        "Low: SkyrimUpscaler.dll",
-        "Low: CommunityShaders.dll",
-        "Low: HitchHunter.dll",
-        "Low: hdtsmp64.dll",
-    ], actual
-    assert _run_harness(fixture, "confidence") == "Low"
+    assert actual.splitlines() == ["No mod candidate: the graphics driver"], actual
+    assert _run_harness(fixture, "confidence") == "Unrated"
+
+    def with_driver_file(summary: dict) -> None:
+        summary["quick_answer"]["suspect_file"] = "nvwgf2umx.dll"
+
+    assert _run_harness_on_modified(fixture, with_driver_file, "suspect-list") == actual
+    assert _run_harness_on_modified(fixture, with_driver_file, "confidence") == "Unrated"
 
 
-def test_freeze_scan_with_a_known_issue_keeps_the_raw_dll_suspects() -> None:
+def test_gpu_driver_freeze_with_an_esp_reference_omits_the_dll_suspect_line() -> None:
+    def with_esp_ref(summary: dict) -> None:
+        fixture = DATA_DIR / "freeze_scan_esp_reference_summary.json"
+        summary["crash_logger"] = json.loads(fixture.read_text(encoding="utf-8"))["crash_logger"]
+
+    fixture = "freeze_gpu_driver_summary.json"
+    actual = _run_harness_on_modified(fixture, with_esp_ref, "suspect-list")
+    assert actual.splitlines() == ["ESP ref (high): A.esp"], actual
+    community = _run_harness_on_modified(fixture, with_esp_ref, "community")
+    assert "📌 Referenced mod (ESP): A.esp [0x0A000800]" in community.splitlines(), community
+    clipboard = _run_harness_on_modified(fixture, with_esp_ref, "clipboard")
+    assert "A.esp [0x0A000800]" in clipboard, clipboard
+    for shared in (community, clipboard):
+        assert "DLL suspect:" not in shared and "Primary suspect" not in shared, shared
+
+
+def test_freeze_scan_with_a_known_issue_points_to_the_quick_answer() -> None:
     def with_known_issue(summary: dict) -> None:
         summary["quick_answer"].update(
             case="known_issue",
@@ -240,10 +256,10 @@ def test_freeze_scan_with_a_known_issue_keeps_the_raw_dll_suspects() -> None:
         )
 
     actual = _run_harness_on_modified("freeze_scan_passive_hook_summary.json", with_known_issue, "suspect-list")
-    assert actual.splitlines() == ["Low: skse64_1_6_1170.dll"], actual
+    assert actual.splitlines() == ["No mod candidate: See the quick answer"], actual
 
 
-def test_freeze_scan_with_an_unnamed_modal_dialog_keeps_the_raw_dll_suspects() -> None:
+def test_freeze_scan_with_an_unnamed_modal_dialog_points_to_the_quick_answer() -> None:
     def with_dialog(summary: dict) -> None:
         summary["quick_answer"].update(
             case="modal_dialog",
@@ -252,7 +268,7 @@ def test_freeze_scan_with_an_unnamed_modal_dialog_keeps_the_raw_dll_suspects() -
         )
 
     actual = _run_harness_on_modified("freeze_scan_passive_hook_summary.json", with_dialog, "suspect-list")
-    assert actual.splitlines() == ["Low: skse64_1_6_1170.dll"], actual
+    assert actual.splitlines() == ["No mod candidate: See the quick answer"], actual
 
 
 def test_freeze_quick_answer_with_both_signals_leaves_the_mod_unnamed() -> None:
@@ -290,7 +306,13 @@ def test_crash_scan_keeps_the_raw_dll_suspects() -> None:
 
     fixture = "freeze_gpu_driver_summary.json"
     actual = _run_harness_on_modified(fixture, as_crash, "suspect-list")
-    assert actual == _run_harness(fixture, "suspect-list"), actual
+    assert actual.splitlines() == [
+        "Low: EngineFixes.dll",
+        "Low: SkyrimUpscaler.dll",
+        "Low: CommunityShaders.dll",
+        "Low: HitchHunter.dll",
+        "Low: hdtsmp64.dll",
+    ], actual
     assert _run_harness_on_modified(fixture, as_crash, "confidence") == "Low"
 
 
@@ -540,9 +562,10 @@ if __name__ == "__main__":
     test_freeze_scan_preserves_the_referenced_esp()
     test_freeze_scan_without_a_quick_answer_suspect_shows_the_empty_list_message()
     test_freeze_scan_with_an_esp_reference_omits_the_raw_dll_suspect()
-    test_freeze_scan_with_a_quick_answer_suspect_keeps_the_raw_dll_suspects()
-    test_freeze_scan_with_a_known_issue_keeps_the_raw_dll_suspects()
-    test_freeze_scan_with_an_unnamed_modal_dialog_keeps_the_raw_dll_suspects()
+    test_gpu_driver_freeze_shows_the_non_mod_cause()
+    test_gpu_driver_freeze_with_an_esp_reference_omits_the_dll_suspect_line()
+    test_freeze_scan_with_a_known_issue_points_to_the_quick_answer()
+    test_freeze_scan_with_an_unnamed_modal_dialog_points_to_the_quick_answer()
     test_freeze_quick_answer_with_both_signals_leaves_the_mod_unnamed()
     test_crash_scan_keeps_the_raw_dll_suspects()
     test_crash_scan_keeps_the_original_primary_suspect()

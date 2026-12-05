@@ -947,6 +947,75 @@ nlohmann::json AppendAndReadHistoryEntry(
   return entry;
 }
 
+void RequireSuspectEvidence(
+  const AnalysisResult& r, std::wstring_view title, std::wstring_view details,
+  i18n::Language lang, i18n::ConfidenceLevel confidence)
+{
+  const auto item = std::find_if(r.evidence.begin(), r.evidence.end(), [&](const auto& e) {
+    return e.title == title;
+  });
+  Require(item != r.evidence.end(), "the suspect evidence has the expected title");
+  Require(item->details == details, "the suspect evidence keeps the list of modules");
+  Require(item->confidence_level == confidence && item->confidence == i18n::ConfidenceText(lang, confidence),
+    "the suspect evidence has the expected confidence");
+}
+
+void TestFreezeWithoutModuleCauseEvidenceAndHistory()
+{
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "skydiag_non_module_freeze_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const auto path = dir / "crash_history.json";
+  const auto engineFixes = HistorySuspect(L"EngineFixes.dll", 12, i18n::ConfidenceLevel::kHigh);
+
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto stackTitle = en ? L"Modules on the call stack (not cause candidates)"
+                               : L"콜스택에서 본 모듈(원인 후보 아님)";
+    auto gpu = MakeHang();
+    gpu.suspects = { engineFixes };
+    gpu.main_thread_wait.kind = "graphics_driver_wait";
+    gpu.main_thread_wait.waiting_module = L"nvwgf2umx.dll";
+    BuildEvidenceAndSummary(gpu, lang);
+    Require(gpu.quick_answer.kind == "freeze" && gpu.quick_answer.case_id == "gpu_driver" &&
+              gpu.quick_answer.suspect_file == L"nvwgf2umx.dll",
+      "the quick answer can name the driver file without blaming a stack plugin");
+    RequireSuspectEvidence(gpu, stackTitle, engineFixes.module_filename, lang, i18n::ConfidenceLevel::kLow);
+    const auto report = skydiag::dump_tool::BuildReportText(gpu, {}, false);
+    Require(report.find(en ? "\nModules on the stack (callstack, not cause candidates):\n"
+                           : "\n스택에서 본 모듈(callstack, 원인 후보 아님):\n") != std::string::npos,
+      "the driver freeze report labels the stack modules as non-candidates");
+    if (en) {
+      const auto entry = AppendAndReadHistoryEntry(path, "2026-12-05T00:12:00Z", gpu);
+      Require(entry.at("top_suspect") == "" && entry.at("confidence") == "",
+        "driver freezes record no top suspect or grade");
+      Require(entry.at("all_suspects") == std::vector<std::string>{ "EngineFixes.dll" },
+        "the stack plugin is still recorded as seen");
+    }
+
+    auto waiting = MakeHang();
+    waiting.suspects = { engineFixes };
+    waiting.main_thread_wait.kind = "engine_wait";
+    waiting.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+    BuildEvidenceAndSummary(waiting, lang);
+    Require(waiting.quick_answer.case_id == "none", "the engine wait has no quick-answer lead");
+    RequireSuspectEvidence(waiting, stackTitle, engineFixes.module_filename, lang, i18n::ConfidenceLevel::kLow);
+
+    auto modal = MakeHang();
+    modal.suspects = { engineFixes };
+    modal.modal_dialog_wait.detected = true;
+    BuildEvidenceAndSummary(modal, lang);
+    Require(modal.quick_answer.case_id == "modal_dialog" && modal.quick_answer.suspect_file.empty(),
+      "the dialog wait has no named module");
+    RequireSuspectEvidence(modal, en ? L"Stack modules on the waiting main thread (not the hang cause)"
+                                     : L"대기 중인 메인 스레드의 스택 모듈 (프리징 원인 아님)",
+      engineFixes.module_filename, lang, i18n::ConfidenceLevel::kLow);
+  }
+  fs::remove_all(dir, ec);
+}
+
 void TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance()
 {
   namespace fs = std::filesystem;
@@ -969,6 +1038,10 @@ void TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance()
     "loading with no lead records no top suspect or grade");
   Require(loadingEntry.at("all_suspects") == std::vector<std::string>{ "skse64_1_6_1170.dll" },
     "the passive hook is still recorded as seen");
+  Require(loadingEntry.at("candidate_keys").empty(), "loading without a lead records no repeat candidate keys");
+  const auto loadingReport = skydiag::dump_tool::BuildReportText(loading, {}, false);
+  Require(loadingReport.find("\nModules on the stack (stack scan, not cause candidates):\n") != std::string::npos,
+    "the loading report labels the stack scan as non-candidates");
 
   AnalysisResult crash{};
   crash.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261205_001300_000.dmp";
@@ -978,6 +1051,12 @@ void TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance()
   Require(crash.quick_answer.kind == "crash", "the second dump is a crash");
   const auto crashEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:13:00Z", crash);
   Require(crashEntry.at("top_suspect") == "skse64_1_6_1170.dll", "the crash still records the first suspect");
+  Require(crashEntry.at("confidence") == WideToUtf8(skse.confidence), "the crash still records the first suspect's grade");
+  RequireSuspectEvidence(crash, L"Top suspect (stack-scan-based)", L"A.dll, skse64_1_6_1170.dll",
+    i18n::Language::kEnglish, i18n::ConfidenceLevel::kLow);
+  const auto crashReport = skydiag::dump_tool::BuildReportText(crash, {}, false);
+  Require(crashReport.find("\nSuspects (stack scan):\n") != std::string::npos,
+    "the crash report keeps the suspect heading");
 
   skydiag::dump_tool::CrashHistory history;
   Require(history.LoadFromFile(path) && history.Size() == 2u, "both dumps were saved");
@@ -990,7 +1069,7 @@ void TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance()
   fs::remove_all(dir, ec);
 }
 
-void TestFreezeHistoryUsesTheDisplaySuspect()
+void TestFreezeHistoryUsesTheQuickAnswerSuspect()
 {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / "skydiag_freeze_top_history_test";
@@ -1015,14 +1094,26 @@ void TestFreezeHistoryUsesTheDisplaySuspect()
 
   auto walked = MakeHang();
   walked.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001300_000.dmp";
-  auto hdt = HistorySuspect(L"hdtsmp64.dll", 20, i18n::ConfidenceLevel::kMedium);
-  hdt.first_depth = 0;
-  walked.suspects = { hdt, exampleMod };
+  auto stackTop = HistorySuspect(L"FirstOnStack.dll", 20, i18n::ConfidenceLevel::kMedium);
+  stackTop.first_depth = 0;
+  walked.suspects = { stackTop, exampleMod };
+  walked.main_thread_wait.kind = "engine_wait";
+  walked.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+  walked.main_thread_wait.blocked_thread_tid = 19588;
+  walked.main_thread_wait.blocked_module = L"EXAMPLEMOD.dll";
+  walked.main_thread_wait.blocked_state = "engine_call_from_plugin";
   BuildEvidenceAndSummary(walked, i18n::Language::kEnglish);
-  Require(walked.quick_answer.kind == "freeze" && walked.quick_answer.case_id != "none",
-    "the walked freeze has a quick-answer lead");
+  Require(walked.quick_answer.kind == "freeze" && walked.quick_answer.case_id == "blocked_thread" &&
+            walked.quick_answer.suspect_file == L"EXAMPLEMOD.dll",
+    "the quick answer names the blocked thread's module over the first stack suspect");
+  RequireSuspectEvidence(walked, L"Top suspect (callstack-based)", L"FirstOnStack.dll, ExampleMod.dll",
+    i18n::Language::kEnglish, i18n::ConfidenceLevel::kMedium);
+  Require(walked.actionable_candidates.size() == 1u, "the blocked module has an actionable candidate");
   const auto walkedEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:13:00Z", walked);
-  Require(walkedEntry.at("top_suspect") == "hdtsmp64.dll", "history keeps the first stackwalk suspect");
+  Require(walkedEntry.at("top_suspect") == WideToUtf8(exampleMod.module_filename),
+    "history names the quick answer's module, spelled as in the suspects");
+  Require(walkedEntry.at("confidence") == WideToUtf8(walked.actionable_candidates.front().confidence),
+    "history uses the blocked module's actionable candidate grade");
 
   auto waiting = MakeHang();
   waiting.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001400_000.dmp";
@@ -1036,6 +1127,64 @@ void TestFreezeHistoryUsesTheDisplaySuspect()
   const auto waitingEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:14:00Z", waiting);
   Require(waitingEntry.at("top_suspect") == "" && waitingEntry.at("confidence") == "",
     "history leaves the top suspect and grade empty even when the scan saw a mod");
+
+  auto noCandidate = walked;
+  noCandidate.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261205_001500_000.dmp";
+  noCandidate.actionable_candidates.clear();
+  const auto noCandidateEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:15:00Z", noCandidate);
+  Require(noCandidateEntry.at("top_suspect") == WideToUtf8(exampleMod.module_filename) &&
+            noCandidateEntry.at("confidence") == WideToUtf8(exampleMod.confidence),
+    "history falls back to the same module's stack grade regardless of case");
+  fs::remove_all(dir, ec);
+}
+
+void TestThreadDumpHistoryRecordsTheNamedModule()
+{
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "skydiag_thread_dump_history_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const auto path = dir / "crash_history.json";
+
+  auto r = MakeHang();
+  r.freeze_analysis.state_id = "crash_logger_thread_dump_deadlock";
+  r.main_thread_lock_owner.tid = 51944;
+  r.main_thread_lock_owner.confirmed = true;
+  r.main_thread_lock_owner.top_module = L"nvwgf2umx.dll";
+  r.main_thread_lock_owner.blocked_without_wait_object = true;
+  r.main_thread_lock_owner.context_switches_stable = true;
+  r.main_thread_lock_owner.ip_state = "not_after_syscall";
+  auto& deadlock = r.crash_logger_thread_dump_deadlock;
+  deadlock.detected = true;
+  deadlock.crash_logger_tid = 54776;
+  deadlock.crash_logger_module = L"CrashLogger.dll";
+  deadlock.thread_dump_truncated = true;
+  deadlock.thread_dump_before_capture = true;
+  deadlock.freeze_started_after_thread_dump = true;
+  deadlock.thread_dump_stopped_before_capture = true;
+  BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+  Require(r.quick_answer.case_id == "crash_logger_thread_dump" && r.quick_answer.likelihood == "high" &&
+            r.quick_answer.suspect_file == L"CrashLogger.dll",
+    "the quick answer names the Crash Logger thread dump with high likelihood");
+  Require(r.actionable_candidates.empty() && r.suspects.size() == 1u &&
+            r.suspects.front().module_filename == L"CommunityShaders.dll",
+    "the named module has no actionable candidate or matching stack suspect");
+
+  const auto entry = AppendAndReadHistoryEntry(path, "2026-12-05T00:12:00Z", r);
+  Require(entry.at("top_suspect") == "CrashLogger.dll" && entry.at("confidence") == "High",
+    "history records the quick answer's module and grade");
+  Require(entry.at("all_suspects") == std::vector<std::string>{ "CommunityShaders.dll", "CrashLogger.dll" },
+    "the named module is counted as an appearance alongside the stack suspect");
+
+  skydiag::dump_tool::CrashHistory history;
+  Require(history.LoadFromFile(path) && history.Size() == 1u, "the thread dump history was saved");
+  const auto stats = history.GetModuleStats();
+  const auto crashLogger = std::find_if(stats.begin(), stats.end(), [](const auto& module) {
+    return module.module_name == "CrashLogger.dll";
+  });
+  Require(crashLogger != stats.end() && crashLogger->total_appearances == 1u && crashLogger->as_top_suspect == 1u,
+    "the named module has one appearance and one first place");
   fs::remove_all(dir, ec);
 }
 
@@ -1067,8 +1216,10 @@ int main()
     TestCellIsNotACandidate();
     TestCrashesAreUntouched();
     TestSuspectGradeFollowsTheCandidate();
+    TestFreezeWithoutModuleCauseEvidenceAndHistory();
     TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance();
-    TestFreezeHistoryUsesTheDisplaySuspect();
+    TestFreezeHistoryUsesTheQuickAnswerSuspect();
+    TestThreadDumpHistoryRecordsTheNamedModule();
     std::puts("freeze context report tests passed");
     return 0;
   } catch (const std::exception& ex) {
