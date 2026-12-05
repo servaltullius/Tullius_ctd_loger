@@ -690,6 +690,19 @@ bool IsActionableSuspect(const SuspectItem& s)
          !minidump::IsGameExeModule(s.module_filename);
 }
 
+const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r)
+{
+  if (r.suspects.empty()) {
+    return nullptr;
+  }
+  const auto& top = r.suspects.front();
+  if (r.suspects_from_stackwalk || !minidump::IsPassiveHookModule(top.module_filename)) {
+    return &top;
+  }
+  const auto actionable = std::find_if(r.suspects.begin(), r.suspects.end(), IsActionableSuspect);
+  return actionable == r.suspects.end() ? nullptr : &*actionable;
+}
+
 std::wstring DialogNamedModuleDisplay(const ModalDialogWaitInfo& modal)
 {
   if (modal.named_mod_name.empty() || modal.named_mod_name == modal.named_module_filename) {

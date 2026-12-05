@@ -1,0 +1,28 @@
+{
+  "summary_sentence": "It froze while loading, so a loader stall (meshes, animations, physics or precaching) is the main interpretation rather than a generic DLL. (Confidence: Medium)",
+  "analysis": {
+    "is_crash_like": false,
+    "is_hang_like": true,
+    "is_slow_shutdown": false
+  },
+  "quick_answer": {
+    "kind": "loading",
+    "case": "none",
+    "suspect_mod": "",
+    "suspect_file": "",
+    "likelihood": "none",
+    "likelihood_text": "",
+    "headline": "The game froze on a loading screen. The tool could not name a mod.",
+    "action": "Share this report when asking for help.",
+    "why_not_certain": "",
+    "how_it_crashed": ""
+  },
+  "actionable_candidates": [],
+  "suspects": [
+    {
+      "module_filename": "skse64_1_6_1170.dll",
+      "confidence": "Low",
+      "score": 1
+    }
+  ]
+}

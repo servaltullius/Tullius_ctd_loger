@@ -454,8 +454,9 @@ std::wstring DescribeExplainedStall(
   if (nameSuspect && !r.suspects_from_stackwalk) {
     // The stack walk named no candidate, so the suspect is from the pointer
     // scan (of the main thread, when it is known): a weak clue at Low. The
-    // module may still be on the walked stack, which skips SKSE below the
-    // top frame, so the sentence does not say the walk did not see it.
+    // module may still be on the walked stack, which skips some frames (SKSE
+    // below the top, thread entry hooks), so the sentence does not say the
+    // walk did not see it.
     const std::wstring low = ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
     lead = en ? (L" Stack candidate: " + suspectWho + L" (" + low +
                   L"; a weak clue from the pointer scan, as the stack walk named no candidate).")
@@ -1161,6 +1162,8 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     }
   } else {
     if (isHangLike) {
+      const auto* freezeSuspect = FindFreezeDisplaySuspect(r);
+      const std::wstring freezeSuspectWho = freezeSuspect ? suspectDisplayName(*freezeSuspect) : std::wstring{};
       std::wstring hangPrefix = en ? L"Likely a freeze/infinite loading." : L"프리징/무한로딩으로 추정됩니다.";
       if (wct && wct->has_capture && wct->thresholdSec > 0u) {
         // No fixed buffer: the capture kind and heartbeat age come from the
@@ -1209,7 +1212,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
       } else if (r.freeze_analysis.state_id == "deadlock_likely" || r.freeze_analysis.state_id == "loader_stall_likely") {
         // The recommendations and the freeze reasons put these first; the
         // engine wait on the main thread does not overrule them.
-        summary = hangPrefix + L" " + DescribeExplainedStall(r, lang, en, hasSuspect ? suspectWho : std::wstring{}, suspectConf);
+        summary = hangPrefix + L" " + DescribeExplainedStall(r, lang, en, freezeSuspectWho, suspectConf);
       } else if (r.main_thread_lock_owner.tid != 0u) {
         summary = hangPrefix + L" " + DescribeLockOwnerWait(r, lang, en);
       } else if (IsBystanderWait(r.main_thread_wait) &&
@@ -1217,12 +1220,12 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         // Suspects from another thread (a WCT cycle member) are not the
         // main thread's call path; they keep their candidate below.
         summary = hangPrefix + L" " + DescribeBystanderWait(r, lang, en);
-      } else if (hasSuspect && !suspectWho.empty()) {
+      } else if (!freezeSuspectWho.empty()) {
         if (!r.suspects_from_stackwalk) {
           summary = en
-            ? (hangPrefix + L" Main-thread pointer scan found " + suspectWho +
+            ? (hangPrefix + L" Main-thread pointer scan found " + freezeSuspectWho +
                 L" nearby, but the formal stack walk did not identify an actionable module. Treat this as a weak investigation clue, not a confirmed cause. (Confidence: Low)")
-            : (hangPrefix + L" 메인 스레드 포인터 스캔에서 " + suspectWho +
+            : (hangPrefix + L" 메인 스레드 포인터 스캔에서 " + freezeSuspectWho +
                 L"이(가) 감지됐지만 정식 스택 분석으로는 실행 가능한 모듈을 특정하지 못했습니다. 확정 원인이 아닌 약한 조사 단서입니다. (신뢰도: 낮음)");
         } else if ((topSuspectIsHookFramework || topSuspectIsSystem) && hasNonHookSuspect && !nonHookSuspectWho.empty()) {
           summary = en
