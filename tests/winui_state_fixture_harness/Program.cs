@@ -993,6 +993,7 @@ internal static class Program
         foreach (var korean in new[] { false, true })
         {
             var grade = korean ? "중간" : "Medium";
+            var agreement = korean ? "콜스택에서 확인한 메인 스레드 대기" : "Main-thread wait on the call stack";
             node["actionable_candidates"] = new JsonArray(new JsonObject
             {
                 ["status_id"] = "main_thread_waiter",
@@ -1004,6 +1005,7 @@ internal static class Program
             await File.WriteAllTextAsync(path, node.ToJsonString());
             var vm = new MainWindowViewModel(isKorean: korean);
             vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            Require(vm.QuickConfidenceValue == agreement, "the header must describe the wait on the call stack");
             Require(vm.Suspects.Count == 1 && vm.Suspects[0].Module == module && vm.Suspects[0].Confidence == grade,
                 "the main-thread wait row must show the module and its confidence");
             foreach (var text in new[] { vm.BuildCommunityShareText(), vm.BuildSummaryClipboardText() })
@@ -1014,6 +1016,51 @@ internal static class Program
                 Require(text!.Contains(korean ? "근거 합의: 콜스택에서 확인한 메인 스레드 대기"
                                               : "Evidence agreement: Main-thread wait on the call stack"),
                     "shared evidence agreement must describe the wait on the call stack");
+            }
+
+            var candidates = node["actionable_candidates"]!.AsArray();
+            var first = candidates[0]!.AsObject();
+            candidates.Add(new JsonObject
+            {
+                ["status_id"] = "reference_clue",
+                ["primary_identifier"] = "SmoothCam.dll",
+                ["supporting_families"] = new JsonArray("actionable_stack"),
+            });
+            await File.WriteAllTextAsync(path, node.ToJsonString());
+            vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            var community = vm.BuildCommunityShareText();
+            var clipboard = vm.BuildSummaryClipboardText();
+
+            first["has_conflict"] = true;
+            await File.WriteAllTextAsync(path, node.ToJsonString());
+            var conflictingWaiter = AnalysisSummary.LoadFromSummaryFile(path);
+            Require(conflictingWaiter.ActionableCandidates[0].HasConflict, "the fixture must load the conflict flag");
+            vm.PopulateSummary(conflictingWaiter);
+            Require(vm.QuickConfidenceValue == agreement && vm.Suspects[0].Confidence == grade &&
+                    vm.ConflictComparisonRows.Count == 0,
+                "the waiter header and row must keep their labels when the conflict flag is set");
+            Require(vm.BuildCommunityShareText() == community && vm.BuildSummaryClipboardText() == clipboard,
+                "the conflict flag must leave both waiter share texts unchanged");
+
+            foreach (var status in new[] { "related", "conflicting" })
+            {
+                first["status_id"] = status;
+                first["has_conflict"] = status == "related";
+                first["supporting_families"] = new JsonArray("crash_logger_frame");
+                await File.WriteAllTextAsync(path, node.ToJsonString());
+                vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+                var conflictAgreement = korean ? "Crash Logger 프레임 대 스택 분석" : "Crash Logger frame vs actionable stack";
+                var firstLine = module + (korean ? " <- Crash Logger 프레임" : " <- Crash Logger frame");
+                var secondLine = korean ? "SmoothCam.dll <- 스택 분석" : "SmoothCam.dll <- actionable stack";
+                var clipboardLabel = korean ? "충돌 세부: " : "Conflict detail: ";
+                Require(vm.QuickConfidenceValue == conflictAgreement && vm.ConflictComparisonRows.Count == 2,
+                    "the usual conflicting candidates must retain their header and comparison rows");
+                community = vm.BuildCommunityShareText()!;
+                clipboard = vm.BuildSummaryClipboardText()!;
+                Require(community.Contains(conflictAgreement) && community.Contains("⚖️ " + firstLine) &&
+                        community.Contains("⚖️ " + secondLine) && clipboard.Contains(conflictAgreement) &&
+                        clipboard.Contains(clipboardLabel + firstLine) && clipboard.Contains(clipboardLabel + secondLine),
+                    "the usual conflicting candidates must retain both conflict lines in each share text");
             }
         }
     }

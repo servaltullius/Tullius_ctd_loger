@@ -138,6 +138,7 @@ std::wstring JoinNames(const std::vector<std::wstring>& names)
 void AddMainThreadWaitReason(
   const MainThreadWaitInfo& wait,
   const MainThreadLockOwnerInfo* lockOwner,
+  const ActionableCandidate* primaryCandidate,
   i18n::Language language,
   FreezeAnalysisResult* result)
 {
@@ -171,11 +172,17 @@ void AddMainThreadWaitReason(
     line = en
       ? (L"The main thread was waiting inside the graphics driver (" + wait.waiting_module + api + L")")
       : (L"메인 스레드가 그래픽 드라이버(" + wait.waiting_module + api + L") 안에서 대기 중이었음");
-  } else if (wait.kind == "plugin_wait") {
+  } else if (wait.kind == "plugin_wait" && primaryCandidate &&
+             primaryCandidate->status_id == "main_thread_waiter" &&
+             primaryCandidate->module_filename == wait.waiting_module) {
     line = DescribePluginWait(wait, en);
     if (!wait.wait_api.empty()) {
       line += L" (" + wait.wait_api + L")";
     }
+  } else if (wait.kind == "plugin_wait") {
+    line = en
+      ? (L"The main thread was waiting in " + wait.wait_api + L", called by " + wait.waiting_module)
+      : (L"메인 스레드가 " + wait.waiting_module + L"이(가) 호출한 " + wait.wait_api + L"에서 대기 중이었음");
   } else if (wait.kind == "running") {
     line = en
       ? (L"The main thread was running code in " + wait.waiting_module + L" (no wait on top of its stack)")
@@ -610,7 +617,8 @@ FreezeAnalysisResult BuildFreezeCandidateConsensus(const FreezeSignalInput& inpu
         : L"로딩 중에 캡처됐지만 메인 스레드가 아직 응답하고 있었으므로, 그 시점에 로딩이 멈춘 것은 아님");
   }
   if (!modalWait && input.main_thread_wait.has_value()) {
-    AddMainThreadWaitReason(*input.main_thread_wait, lockOwner, language, &result);
+    const auto* primaryCandidate = input.actionable_candidates.empty() ? nullptr : &input.actionable_candidates.front();
+    AddMainThreadWaitReason(*input.main_thread_wait, lockOwner, primaryCandidate, language, &result);
   }
   result.confidence = i18n::ConfidenceText(language, result.confidence_level);
   std::unordered_set<std::wstring> seenNames;
