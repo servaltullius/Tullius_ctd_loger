@@ -123,9 +123,12 @@ void TestMainThreadHookWaiter(const AnalysisResult& capture, const std::filesyst
     Require(evidence != r.evidence.end() && evidence->confidence_level == ConfidenceLevel::kMedium &&
             evidence->details == L"Community Shaders (CommunityShaders.dll), SmoothCam.dll, FasterShadows.dll",
       "the localized callstack evidence names the waiter first and only once");
+    const std::wstring waitReason = en
+      ? L"The game's main thread was waiting in a call made from Community Shaders (CommunityShaders.dll)."
+      : L"게임 메인 스레드는 Community Shaders (CommunityShaders.dll)의 코드에서 시작된 대기에 머물러 있었습니다.";
     Require(r.freeze_analysis.confidence_level == ConfidenceLevel::kMedium &&
-            !r.freeze_analysis.primary_reasons.empty() && Contains(r.freeze_analysis.primary_reasons.front(), origin) &&
-            Contains(r.freeze_analysis.primary_reasons.front(), wait.wait_api) &&
+            !r.freeze_analysis.primary_reasons.empty() &&
+            r.freeze_analysis.primary_reasons.front() == waitReason + L" (" + wait.wait_api + L")" &&
             !r.freeze_analysis.related_candidates.empty() && r.freeze_analysis.related_candidates.front().display_name == wait.waiting_module,
       "freeze reasons and related candidates lead with the direct wait caller");
     Require(r.actionable_candidates.size() == 4u && r.actionable_candidates.front().module_filename == wait.waiting_module &&
@@ -149,6 +152,24 @@ void TestMainThreadHookWaiter(const AnalysisResult& capture, const std::filesyst
           missing.actionable_candidates.size() == 4u && missing.actionable_candidates.front().module_filename == wait.waiting_module &&
           missing.actionable_candidates[1].status_id == "reference_clue",
     "the wait DLL still leads when absent from the ranked stack list, even with a highly ranked outer caller");
+}
+
+void TestOrdinaryPluginWaitReason(const AnalysisResult& capture)
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    auto r = capture;
+    auto& wait = r.main_thread_wait;
+    wait.waiting_module = L"OrdinaryPlugin.dll";
+    wait.waiting_mod_name = L"Ordinary Plugin";
+    r.suspects.front().module_filename = wait.waiting_module;
+    BuildFreezeReport(r, lang);
+
+    const auto expected = lang == i18n::Language::kEnglish
+      ? L"The main thread was waiting in " + wait.wait_api + L", called by OrdinaryPlugin.dll"
+      : L"메인 스레드가 OrdinaryPlugin.dll이(가) 호출한 " + wait.wait_api + L"에서 대기 중이었음";
+    Require(!r.freeze_analysis.primary_reasons.empty() && r.freeze_analysis.primary_reasons.front() == expected,
+      "an ordinary plugin wait keeps the original wording in both languages");
+  }
 }
 
 void TestSameStem(const AnalysisResult& capture, const std::filesystem::path& dir)
@@ -304,6 +325,7 @@ int main()
     AnalysisResult capture{};
     MakeCapture(capture, dir);
     TestMainThreadHookWaiter(capture, dir);
+    TestOrdinaryPluginWaitReason(capture);
     TestSameStem(capture, dir);
     TestExcludedWaits(capture, dir);
     fs::remove_all(dir);

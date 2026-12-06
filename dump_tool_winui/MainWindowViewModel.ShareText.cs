@@ -6,10 +6,7 @@ internal sealed partial class MainWindowViewModel
 {
     private string BuildSharedAgreementLine(AnalysisSummary summary)
     {
-        var first = summary.ActionableCandidates[0];
-        var agreement = first.StatusId == "main_thread_waiter"
-            ? DescribeFamily(first.StatusId) : BuildAgreementSummary(summary);
-        return T("Evidence agreement: ", "근거 합의: ") + agreement;
+        return T("Evidence agreement: ", "근거 합의: ") + BuildAgreementSummary(summary);
     }
 
     private string BuildSharedCandidateContext(AnalysisSummary summary)
@@ -131,15 +128,13 @@ internal sealed partial class MainWindowViewModel
 
         if (summary.ActionableCandidates.Count > 0)
         {
-            var primaryCandidate = summary.ActionableCandidates[0];
             lines.Add((_isKorean ? "행동 우선 후보: " : "Actionable candidate: ") + BuildPrimaryCandidateValue(summary));
             lines.Add(BuildSharedAgreementLine(summary));
             lines.Add(BuildSharedCandidateContext(summary));
             lines.Add((_isKorean ? "다음 조치: " : "Next action: ") + BuildNextActionSummary(summary));
-            if ((primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict) &&
-                summary.ActionableCandidates.Count > 1)
+            if (ShouldCompareCandidates(summary))
             {
-                lines.Add((_isKorean ? "충돌 세부: " : "Conflict detail: ") + BuildConflictCandidateLine(primaryCandidate));
+                lines.Add((_isKorean ? "충돌 세부: " : "Conflict detail: ") + BuildConflictCandidateLine(summary.ActionableCandidates[0]));
                 lines.Add((_isKorean ? "충돌 세부: " : "Conflict detail: ") + BuildConflictCandidateLine(summary.ActionableCandidates[1]));
             }
         }
@@ -209,8 +204,7 @@ internal sealed partial class MainWindowViewModel
             lines.Add($"📌 {DescribeActionableCandidateLabel(primaryCandidate)}: {BuildPrimaryCandidateValue(summary)}");
             lines.Add($"🧭 {BuildSharedAgreementLine(summary)}");
             lines.Add($"🧩 {BuildSharedCandidateContext(summary)}");
-            if ((primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict) &&
-                summary.ActionableCandidates.Count > 1)
+            if (ShouldCompareCandidates(summary))
             {
                 lines.Add($"⚖️ {BuildConflictCandidateLine(primaryCandidate)}");
                 lines.Add($"⚖️ {BuildConflictCandidateLine(summary.ActionableCandidates[1])}");

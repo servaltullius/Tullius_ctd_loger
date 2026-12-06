@@ -16,13 +16,7 @@ internal sealed partial class MainWindowViewModel
     private IReadOnlyList<ConflictComparisonRow> BuildConflictComparisonRows(AnalysisSummary summary)
     {
         var rows = new List<ConflictComparisonRow>();
-        if (summary.ActionableCandidates.Count < 2)
-        {
-            return rows;
-        }
-
-        var first = summary.ActionableCandidates[0];
-        if (first.StatusId != "conflicting" && !first.HasConflict)
+        if (!ShouldCompareCandidates(summary))
         {
             return rows;
         }
@@ -142,13 +136,28 @@ internal sealed partial class MainWindowViewModel
     private string BuildAgreementSummary(AnalysisSummary summary)
     {
         var primaryCandidate = summary.ActionableCandidates[0];
-        if ((primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict) &&
-            summary.ActionableCandidates.Count > 1)
+        if (primaryCandidate.StatusId == "main_thread_waiter")
         {
-            return BuildConflictAgreementSummary(summary.ActionableCandidates[0], summary.ActionableCandidates[1]);
+            return DescribeFamily(primaryCandidate.StatusId);
+        }
+        if (ShouldCompareCandidates(summary))
+        {
+            return BuildConflictAgreementSummary(primaryCandidate, summary.ActionableCandidates[1]);
         }
 
         return DescribeEvidenceAgreement(primaryCandidate);
+    }
+
+    private static bool ShouldCompareCandidates(AnalysisSummary summary)
+    {
+        if (summary.ActionableCandidates.Count < 2)
+        {
+            return false;
+        }
+
+        var primaryCandidate = summary.ActionableCandidates[0];
+        return primaryCandidate.StatusId != "main_thread_waiter" &&
+               (primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict);
     }
 
     private string BuildConflictAgreementSummary(ActionableCandidateItem first, ActionableCandidateItem second)
@@ -350,8 +359,7 @@ internal sealed partial class MainWindowViewModel
     private string BuildPrimaryCandidateValue(AnalysisSummary summary)
     {
         var primaryCandidate = summary.ActionableCandidates[0];
-        if ((primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict) &&
-            summary.ActionableCandidates.Count > 1)
+        if (ShouldCompareCandidates(summary))
         {
             return $"{BuildCandidateDisplayName(primaryCandidate)} / {BuildCandidateDisplayName(summary.ActionableCandidates[1])}";
         }
