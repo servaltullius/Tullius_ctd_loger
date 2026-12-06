@@ -172,9 +172,10 @@ void AddMainThreadWaitReason(
       ? (L"The main thread was waiting inside the graphics driver (" + wait.waiting_module + api + L")")
       : (L"메인 스레드가 그래픽 드라이버(" + wait.waiting_module + api + L") 안에서 대기 중이었음");
   } else if (wait.kind == "plugin_wait") {
-    line = en
-      ? (L"The main thread was waiting in " + wait.wait_api + L", called by " + wait.waiting_module)
-      : (L"메인 스레드가 " + wait.waiting_module + L"이(가) 호출한 " + wait.wait_api + L"에서 대기 중이었음");
+    line = DescribePluginWait(wait, en);
+    if (!wait.wait_api.empty()) {
+      line += L" (" + wait.wait_api + L")";
+    }
   } else if (wait.kind == "running") {
     line = en
       ? (L"The main thread was running code in " + wait.waiting_module + L" (no wait on top of its stack)")
@@ -574,7 +575,8 @@ FreezeAnalysisResult BuildFreezeCandidateConsensus(const FreezeSignalInput& inpu
         : L"WCT 두 번 모두 메인 스레드가 같은 스레드의 잠금에 막혀 있었음");
   } else if (!input.actionable_candidates.empty()) {
     result.state_id = "freeze_candidate";
-    result.confidence_level = i18n::ConfidenceLevel::kLow;
+    result.confidence_level = input.actionable_candidates.front().status_id == "main_thread_waiter"
+      ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
     result.primary_reasons.push_back(
       language == i18n::Language::kEnglish
         ? L"Freeze signals exist but do not isolate a deadlock or loader stall"

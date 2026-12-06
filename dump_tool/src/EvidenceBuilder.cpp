@@ -7,6 +7,7 @@
 
 #include "EvidenceBuilderPrivate.h"
 #include "GpuDriverLog.h"
+#include "MainThreadWait.h"
 #include "MinidumpUtil.h"
 #include "SkyrimDiagShared.h"
 #include "Utf.h"
@@ -240,6 +241,40 @@ void ApplyEarlierExceptionToCandidates(AnalysisResult& r, i18n::Language lang)
   }
 }
 
+std::optional<SuspectItem> MainThreadHookWaiter(const AnalysisResult& r, const internal::EvidenceBuildContext& ctx)
+{
+  const auto& wait = r.main_thread_wait;
+  if (!ctx.isHangLike || ctx.isCrashLike || ctx.hasException || ctx.hasModule ||
+      !r.suspects_from_stackwalk || wait.kind != "plugin_wait" || wait.wait_class != "sync") {
+    return std::nullopt;
+  }
+  if (ctx.isSlowShutdown || ctx.isForcedClose || r.crash_logger_later_crash || r.modal_dialog_wait.detected ||
+      r.engine_lock_deadlock.detected || r.engine_spin.nan_detected || r.hang_thread_module_consensus.has_consensus ||
+      r.main_thread_lock_owner.tid != 0u) {
+    return std::nullopt;
+  }
+  // The first pass feeds actionable candidates into freeze consensus before
+  // it names a deadlock or loader stall. Use consensus's capture metadata
+  // even when WCT failed to collect its threads array.
+  const auto wct = internal::TryParseWctFreezeSummary(r.wct_json_utf8);
+  if (r.freeze_analysis.state_id == "deadlock_likely" || r.freeze_analysis.state_id == "loader_stall_likely" ||
+      r.freeze_analysis.state_id == "engine_lock_deadlock" ||
+      (wct && (wct->cycles > 0 || wct->isLoading)) || (r.state_flags & skydiag::kState_Loading) != 0u) {
+    return std::nullopt;
+  }
+  const auto& file = wait.waiting_module;
+  if (!minidump::IsKnownHookFramework(file) || minidump::IsPassiveHookModule(file) ||
+      internal::DumpModuleIsSystemish(r, file) || minidump::IsGameExeModule(file) || IsGraphicsDriverModule(file)) {
+    return std::nullopt;
+  }
+  SuspectItem waiter{};
+  waiter.module_filename = file;
+  waiter.inferred_mod_name = wait.waiting_mod_name;
+  waiter.confidence_level = i18n::ConfidenceLevel::kMedium;
+  waiter.confidence = i18n::ConfidenceText(r.language, waiter.confidence_level);
+  return waiter;
+}
+
 void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
 {
   r.language = lang;
@@ -327,6 +362,9 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   ctx.wctSuggestsHang = wctSuggestsHang;
   ctx.hitch = hitch;
   ctx.wct = wct;
+  if (!strongerLead) {
+    ctx.mainThreadWaiter = MainThreadHookWaiter(r, ctx);
+  }
   ctx.suspectBasis = suspectBasis;
 
   if (r.process_exit.detected) {

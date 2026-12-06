@@ -135,6 +135,10 @@ void AddActionableCandidateRecommendations(
   if (!topCandidate) {
     return;
   }
+  if (topCandidate->status_id == "main_thread_waiter" && r.quick_answer.case_id == "main_thread_waiter") {
+    r.recommendations.push_back((en ? L"[Main thread] " : L"[메인 스레드] ") + r.quick_answer.action);
+    return;
+  }
 
   const auto candidateName = DescribeCandidate(*topCandidate);
   const auto dllCandidateName = DescribeDllCandidate(*topCandidate);
@@ -1304,7 +1308,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
           r.recommendations.push_back(en
             ? L"[Hang] WCT detected isCycle=true thread(s). Deadlock is likely."
             : L"[프리징] WCT에서 isCycle=true 스레드가 감지되었습니다. 데드락 가능성이 높습니다.");
-        } else if (r.main_thread_lock_owner.tid == 0u && !HasBlockedGameThread(r.main_thread_wait)) {
+        } else if (!ctx.mainThreadWaiter && r.main_thread_lock_owner.tid == 0u && !HasBlockedGameThread(r.main_thread_wait)) {
           // A main thread blocked on a lock WCT can name, or waiting for a
           // game thread stuck in a plugin, is no busy wait.
           r.recommendations.push_back(en

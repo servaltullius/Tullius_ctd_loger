@@ -135,6 +135,14 @@ bool IsLockOwnerInGraphicsStack(const MainThreadLockOwnerInfo& owner)
          (owner.top_module_is_system && IsGraphicsStackModule(owner.top_module));
 }
 
+std::wstring DescribePluginWait(const MainThreadWaitInfo& wait, bool en)
+{
+  const auto module = wait.waiting_mod_name.empty() || wait.waiting_mod_name == wait.waiting_module
+    ? wait.waiting_module : wait.waiting_mod_name + L" (" + wait.waiting_module + L")";
+  return en ? L"The game's main thread was waiting in a call made from " + module + L"."
+            : L"게임 메인 스레드는 " + module + L"의 코드에서 시작된 대기에 머물러 있었습니다.";
+}
+
 MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& frames)
 {
   MainThreadWaitInfo info{};
