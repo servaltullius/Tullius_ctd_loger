@@ -259,6 +259,21 @@ void TestDumpAllModuleCodeIsRead(const IniFile& ini)
   Require(!LoadConfig(nullptr).dumpAllModuleCode, "DumpAllModuleCode=0 is read");
 }
 
+void TestCheckRecoveryBeforeCrashDump(const IniFile& ini)
+{
+  ini.Write("[SkyrimDiagHelper]\r\n");
+  Require(LoadConfig(nullptr).checkRecoveryBeforeCrashDump, "Recovery checking defaults to on");
+  ini.Write("[SkyrimDiagHelper]\r\nCheckRecoveryBeforeCrashDump=0\r\n");
+  Require(!LoadConfig(nullptr).checkRecoveryBeforeCrashDump, "Recovery checking can be disabled");
+  for (const char* value : {"1", "2", "bad"}) {
+    ini.Write(std::string("[SkyrimDiagHelper]\r\nCheckRecoveryBeforeCrashDump=") + value +
+      "\r\nEnableCompatibilityPreflight=" + value + "\r\n");
+    const auto cfg = LoadConfig(nullptr);
+    Require(cfg.checkRecoveryBeforeCrashDump == cfg.enableCompatibilityPreflight,
+      "Recovery checking follows the existing default-on boolean parsing");
+  }
+}
+
 // KeepSlowShutdownHangDumps: off when missing, and read as written.
 void TestKeepSlowShutdownHangDumpsIsRead(const IniFile& ini)
 {
@@ -286,6 +301,7 @@ int main()
     TestSecondFaultDumpLimitIsRead(ini);
     TestDumpAllModuleCodeIsRead(ini);
     TestKeepSlowShutdownHangDumpsIsRead(ini);
+    TestCheckRecoveryBeforeCrashDump(ini);
   } catch (const std::exception& ex) {
     std::fprintf(stderr, "FAILED: %s\n", ex.what());
     return 1;

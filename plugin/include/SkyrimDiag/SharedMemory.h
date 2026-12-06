@@ -12,7 +12,7 @@ struct Slot;
 
 namespace skydiag::plugin {
 
-bool InitSharedMemory();
+bool InitSharedMemory(std::uint32_t crashHookMode = 1, std::uint32_t heartbeatIntervalMs = 100);
 void ShutdownSharedMemory();
 
 skydiag::SharedLayout* GetShared() noexcept;
@@ -21,6 +21,7 @@ HANDLE GetCrashEvent() noexcept;
 // the name of the event the helper sets when the crash dump is written. The
 // name is built once at init so the crash path only reads it.
 HANDLE GetUnhandledEvent() noexcept;
+void SetUnhandledHoldReady(bool ready) noexcept;
 const wchar_t* GetDumpSettledEventName() noexcept;
 second_fault::Slot* GetSecondFaultSlot() noexcept;
 HANDLE GetSecondFaultPostedEvent() noexcept;

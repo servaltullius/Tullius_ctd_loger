@@ -21,6 +21,61 @@ using skydiag::helper::internal::ShouldReportReleasedCrashAtExit;
 using skydiag::helper::internal::kDumpWriteAttempts;
 using skydiag::helper::internal::kExitCodeClosedAsNotResponding;
 
+constexpr bool TestNoncontinuableRecoveryPaths()
+{
+  using namespace skydiag::helper::internal;
+  constexpr std::uint32_t code = 0xC0000005u;
+  constexpr std::uint64_t address = 0x1234u;
+  struct Case {
+    bool noncontinuable;
+    unsigned recoveries;
+    bool firstEligible;
+    bool repeatEligible;
+  };
+  constexpr Case cases[] = {
+    {false, 0, true, false}, {true, 0, false, false},
+    {true, 1, false, false}, {true, 2, false, true}, {false, 2, true, true}
+  };
+  for (const auto& c : cases) {
+    RecoveredFaultHistory history{};
+    for (unsigned i = 0; i < c.recoveries; ++i) {
+      NoteRecoveredFault(&history, code, address);
+    }
+    const bool eligible = ShouldCheckFirstOccurrenceBeforeDump(code, true, true, true, false, c.noncontinuable);
+    const bool repeated = IsRepeatedRecoveredFault(history, code, address);
+    const auto expected = c.repeatEligible ? RecoveryCheckPath::kRepeated :
+      c.firstEligible ? RecoveryCheckPath::kFirstOccurrence : RecoveryCheckPath::kDumpFirst;
+    if (eligible != c.firstEligible || repeated != c.repeatEligible ||
+        SelectRecoveryCheckPath(repeated, eligible) != expected) {
+      return false;
+    }
+  }
+  return true;
+}
+static_assert(TestNoncontinuableRecoveryPaths());
+
+static_assert([] {
+  using skydiag::helper::internal::ShouldCheckFirstOccurrenceBeforeDump;
+  for (auto code : {0xC0000005u, 0xC0000006u, 0xC000001Du, 0xC0000096u, 0xC000008Cu, 0x80000002u,
+                    0xC000008Du, 0xC000008Eu, 0xC0000090u, 0xC0000091u, 0xC0000092u, 0xC0000093u,
+                    0xC0000094u, 0xC0000095u}) {
+    if (!ShouldCheckFirstOccurrenceBeforeDump(code, true, true, true, false) ||
+        ShouldCheckFirstOccurrenceBeforeDump(code, false, true, true, false) ||
+        ShouldCheckFirstOccurrenceBeforeDump(code, true, false, true, false) ||
+        ShouldCheckFirstOccurrenceBeforeDump(code, true, true, false, false) ||
+        ShouldCheckFirstOccurrenceBeforeDump(code, true, true, true, true)) {
+      return false;
+    }
+  }
+  for (auto code : {0xC00000FDu, 0xC0000025u, 0xC0000026u, 0xC0000374u, 0xC0000409u,
+                    0xC000008Fu, 0xE06D7363u, 0x80000003u, 0u}) {
+    if (ShouldCheckFirstOccurrenceBeforeDump(code, true, true, true, false)) {
+      return false;
+    }
+  }
+  return true;
+}());
+
 // A C++ exception or breakpoint within a minute of Crash Logger's thread dump
 // hotkey (its own keys, Ctrl+Shift+F12 by default, whatever the manual capture
 // hotkey is).

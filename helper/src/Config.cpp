@@ -184,6 +184,8 @@ HelperConfig LoadConfig(std::wstring* err)
   cfg.allowOnlineSymbols = ReadIniProfileInt(ini, L"SkyrimDiagHelper", L"AllowOnlineSymbols", 0) != 0;
   cfg.enableWerDumpFallbackHint =
     ReadIniProfileInt(ini, L"SkyrimDiagHelper", L"EnableWerDumpFallbackHint", 1) != 0;
+  cfg.checkRecoveryBeforeCrashDump =
+    ReadIniProfileInt(ini, L"SkyrimDiagHelper", L"CheckRecoveryBeforeCrashDump", 1) != 0;
   cfg.preserveFilteredCrashDumps =
     ReadIniProfileInt(ini, L"SkyrimDiagHelper", L"PreserveFilteredCrashDumps", 0) != 0;
   cfg.enableCleanExitEvidenceQuarantine =

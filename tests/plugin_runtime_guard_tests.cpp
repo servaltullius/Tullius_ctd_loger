@@ -484,7 +484,17 @@ int main()
     pluginMain.find("}).detach();") == std::string::npos &&
     "Test hotkey worker must not detach because detached DLL threads outlive unload.");
 
-  const std::string initSharedMemoryBody = ExtractFunctionBody(sharedMemory, "bool InitSharedMemory()");
+  const std::string initSharedMemoryBody = ExtractFunctionBody(sharedMemory, "bool InitSharedMemory(");
+  AssertOrdered(initSharedMemoryBody, "kKernelObjectSuffix_UnhandledHold", "g_crashEvent = CreateEventW(",
+    "Hold capability must exist before the helper opens the crash event.");
+  AssertOrdered(pluginMain, "SetUnhandledCrashHoldMs(g_cfg.unhandledCrashHoldMs)", "InitSharedMemory(g_cfg.crashHookMode",
+    "Configure the hold before creating its event.");
+  const auto reclaimMove = ExtractFunctionBody(crashHandler, "bool MoveReclaimTopLevelFilterToEnd()");
+  AssertOrdered(reclaimMove, "AddVectoredExceptionHandler(", "RemoveVectoredExceptionHandler(g_reclaimHandler)",
+    "Register the new tail handler before removing the old one.");
+  AssertOrdered(reclaimMove, "RemoveVectoredExceptionHandler(g_reclaimHandler)", "SetUnhandledHoldReady(g_crashLoggerLookupsFinal.load(",
+    "Publish readiness only after moving the reclaim handler and checking final lookups.");
+  assert(ExtractFunctionBody(crashHandler, "bool InstallCrashHandler(").find("SetUnhandledHoldReady(") == std::string::npos);
   AssertContains(
     initSharedMemoryBody,
     "g_crashEvent = CreateEventW(",
@@ -890,6 +900,8 @@ int main()
   // mask missing message types.
   const auto guardBlockStart = onSkseMessageBody.find("NoteCrashLoggerModuleRangesFinal();");
   const auto guardCallPos = onSkseMessageBody.find("MoveStackOverflowGuardToFront()");
+  AssertOrdered(onSkseMessageBody, "NoteCrashLoggerModuleRangesFinal();", "MoveReclaimTopLevelFilterToEnd();",
+    "Only publish readiness at the post-load lifecycle stage.");
   assert(
     guardBlockStart != std::string::npos &&
     guardCallPos != std::string::npos &&

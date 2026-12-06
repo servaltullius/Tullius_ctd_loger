@@ -1322,6 +1322,17 @@ if(WIN32)
   add_test(NAME skydiag_plugin_second_fault_runtime_tests
     COMMAND skydiag_plugin_crash_handler_runtime_tests $<TARGET_FILE:skydiag_fake_crashlogger> --second-fault)
 
+  add_executable(skydiag_plugin_crash_lifecycle_failure_tests
+    plugin_crash_lifecycle_failure_tests.cpp
+    ../plugin/src/Blackbox.cpp
+    ../plugin/src/SharedMemory.cpp)
+  target_include_directories(skydiag_plugin_crash_lifecycle_failure_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../plugin/include")
+  target_compile_definitions(skydiag_plugin_crash_lifecycle_failure_tests PRIVATE _UNICODE UNICODE)
+  target_link_libraries(skydiag_plugin_crash_lifecycle_failure_tests PRIVATE skydiag_shared Psapi)
+  add_dependencies(skydiag_plugin_crash_lifecycle_failure_tests skydiag_fake_crashlogger)
+  add_test(NAME skydiag_plugin_crash_lifecycle_failure_tests
+    COMMAND skydiag_plugin_crash_lifecycle_failure_tests $<TARGET_FILE:skydiag_fake_crashlogger>)
+
   # Real helper hang capture of a thread parked three calls deep: the formal
   # stackwalk must unwind every caller instead of stopping or guessing.
   add_executable(skydiag_stackwalk_e2e_tests

@@ -311,11 +311,10 @@ void OpenJournalWith(SinkAction action, const char* what)
   });
 }
 
-// F5 and PageDown (ADR-0036): the helper writes A's dump and begins checking
-// the caught fault before B reaches the top-level filter.
+// F5 and PageDown: post B during the helper's check of the caught fault A.
 constexpr int kCaughtAccessViolation = -1;
 constexpr DWORD kSecondFaultDelayMs = 2000;
-constexpr DWORD kFirstDumpTimeoutMs = 30000;
+constexpr DWORD kFirstDumpProbeMs = 1000;
 
 __declspec(noinline) int CaughtAccessViolation()
 {
@@ -376,18 +375,21 @@ void RunSecondFaultScenario(bool sameThread)
 
   auto raiseSecondFault = [abort, crashSeq, firstTid, view = std::move(view), settled = std::move(settled)] {
     const auto& header = *static_cast<const skydiag::SharedHeader*>(view.get());
-    if (WaitForSingleObject(settled.get(), kFirstDumpTimeoutMs) != WAIT_OBJECT_0 ||
-        !IsFrozenCrashSequence(header, crashSeq)) {
-      abort("the helper did not settle the caught fault's dump while its crash record was frozen");
+    const DWORD wait = WaitForSingleObject(settled.get(), kFirstDumpProbeMs);
+    if ((wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT) || !IsFrozenCrashSequence(header, crashSeq)) {
+      abort("the dump-settled wait failed or the caught fault is no longer frozen");
       return;
     }
-    Sleep(kSecondFaultDelayMs);
+    if (wait == WAIT_OBJECT_0) {
+      Sleep(kSecondFaultDelayMs);
+    }
     if (!IsFrozenCrashSequence(header, crashSeq)) {
       abort("the helper finished checking the caught fault before the second fault");
       return;
     }
-    spdlog::warn("CrashTester: raising the second fault on thread {} after crash_seq={} (first thread {}) settled",
-      GetCurrentThreadId(), crashSeq, firstTid);
+    spdlog::warn("CrashTester: raising the second fault on thread {} for crash_seq={} (first thread {}): {}",
+      GetCurrentThreadId(), crashSeq, firstTid, wait == WAIT_OBJECT_0
+        ? "two seconds after DUMP_SETTLED" : "during recovery check (no DUMP_SETTLED within one second)");
     spdlog::default_logger()->flush();
     CrashOnOwnThread();
   };
@@ -412,9 +414,9 @@ void CaughtThenRealCrash(const char* what, bool sameThread)
 // Scenario Insert: the same fatal-code exception at the same address, handled
 // every time, the way a game or mod that probes memory under SEH raises it
 // (a Nexus stutter report of 2026-11: 14 times in 23 minutes at one
-// SkyrimSE.exe address, on six threads). The helper dumps the first two; from
-// the third on it must find the game still running and write no dump
-// (ADR-0031). The fault is the engine's first access to an unreadable
+// SkyrimSE.exe address, on six threads). With the hold ready, none of
+// these handled faults should write a dump. With the option off the first
+// two write dumps and ADR-0031 checks the rest before dumping. The fault is the engine's first access to an unreadable
 // "reference", so its address is inside SkyrimSE.exe and the same on every
 // thread.
 std::atomic_bool g_repeatRunning{ false };

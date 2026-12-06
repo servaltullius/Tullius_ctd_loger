@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-11-13). 구현했고 자동 테스트와 실게임으로 확인했습니다(Verification).
 
+[ADR-0043](0043-check-recovery-before-crash-dump.md)은 신호와 붙잡기를 모두 쓸 수 있는 세션에서 첫 발생부터 회복을 확인하는 조건을 정합니다.
+
 ## Context
 - `CrashHookMode=1`에서 플러그인은 치명적 코드의 예외를 1차 예외 단계에서 기록합니다. 그 시점에는 게임이 그 예외를 처리할지 알 수 없어서, Helper는 하트비트가 전진하는지를 2초 간격으로 보며 사후에 추정합니다(`FilterFirstChanceException`).
 - 이 추정에는 시간이 들고, 그 사이에 게임이 끝나면 늦습니다.

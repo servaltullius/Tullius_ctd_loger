@@ -30,10 +30,12 @@ struct AttachedProcess {
   // over, so the plugin stops holding the crashing thread; made only when the
   // plugin's event exists.
   HANDLE unhandledEvent = nullptr;
+  HANDLE unhandledHold = nullptr;  // Set while the plugin's top-level filter supports holding the thread.
   HANDLE dumpSettledEvent = nullptr;
   // GetLastError of the last failed try at each (ERROR_SUCCESS: none failed).
   // ERROR_FILE_NOT_FOUND for the plugin's event means the plugin has none.
   std::uint32_t unhandledEventOpenError = ERROR_SUCCESS;
+  std::uint32_t unhandledHoldOpenError = ERROR_SUCCESS;
   std::uint32_t dumpSettledEventCreateError = ERROR_SUCCESS;
 
   HANDLE secondFaultMapping = nullptr;
