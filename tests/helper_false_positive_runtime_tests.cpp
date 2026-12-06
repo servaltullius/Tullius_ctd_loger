@@ -2484,6 +2484,32 @@ void TestUnhandledSignalAttach_SaysWhyAndRetries()
   std::filesystem::remove_all(outBase);
 }
 
+void TestUnhandledHoldAttachRetriesAndObservesInstallation()
+{
+  using namespace skydiag::helper;
+  AttachedProcess proc{};
+  proc.pid = GetCurrentProcessId();
+  proc.crashEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  const auto signalName = skydiag::protocol::MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledEvent);
+  const auto holdName = skydiag::protocol::MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledHold);
+  HANDLE signal = CreateEventW(nullptr, TRUE, FALSE, signalName.c_str());
+  HANDLE collision = CreateMutexW(nullptr, FALSE, holdName.c_str());
+  Require(proc.crashEvent && signal && collision, "Named attachment fixtures exist");
+  Require(TryAttachUnhandledSignal(proc) && !proc.unhandledHold && ShouldRetryUnhandledSignalAttach(proc),
+    "A hold open error keeps the ordinary signal available and schedules a retry");
+  CloseHandle(collision);
+  HANDLE hold = CreateEventW(nullptr, TRUE, FALSE, holdName.c_str());
+  Require(hold && TryAttachUnhandledSignal(proc) && proc.unhandledHold && !ShouldRetryUnhandledSignalAttach(proc),
+    "Retry opens the plugin's hold event");
+  Require(WaitForSingleObject(proc.unhandledHold, 0) == WAIT_TIMEOUT, "An open handle alone is not ready");
+  SetEvent(hold);
+  Require(WaitForSingleObject(proc.unhandledHold, 0) == WAIT_OBJECT_0, "Filter installation reaches the attached helper");
+  Detach(proc);
+  Require(!proc.unhandledHold, "Detach clears the hold handle");
+  CloseHandle(hold);
+  CloseHandle(signal);
+}
+
 // Without heartbeat progress (the game is stuck, or a real crash is still
 // being reported) the capture is never released, however long it waits.
 void TestHandleLateRecoveryTick_KeepsACrashWithoutHeartbeat()
@@ -4169,9 +4195,18 @@ struct SecondFaultHarness
     if (proc.secondFaultSettled) {
       CloseHandle(proc.secondFaultSettled);
     }
-    CloseHandle(proc.secondFaultPosted);
-    CloseHandle(proc.unhandledEvent);
-    CloseHandle(proc.dumpSettledEvent);
+    if (proc.secondFaultPosted) {
+      CloseHandle(proc.secondFaultPosted);
+    }
+    if (proc.unhandledHold) {
+      CloseHandle(proc.unhandledHold);
+    }
+    if (proc.unhandledEvent) {
+      CloseHandle(proc.unhandledEvent);
+    }
+    if (proc.dumpSettledEvent) {
+      CloseHandle(proc.dumpSettledEvent);
+    }
     skydiag::tests::runtime::CloseAttachedProcess(&proc);
     try {
       ShutdownRetentionWorker();
@@ -4186,6 +4221,11 @@ struct SecondFaultHarness
     Require(InterlockedCompareExchange(&slot.state, second::kWriting, second::kEmpty) == second::kEmpty,
       "Fake plugin claims the empty slot");
     second::SetOwner(slot, owner);
+    FinishPublication(expired);
+  }
+
+  void FinishPublication(bool expired = false)
+  {
     slot.qpc = QpcNow();
     slot.hold_until_qpc = expired ? slot.qpc : slot.qpc + 15u * shared->header.qpc_freq;
     InterlockedExchange(&slot.state, second::kPosted);
@@ -4333,17 +4373,18 @@ void TestSecondFaultPostedBeforeADumpWaitsForIt()
 {
   SecondFaultHarness harness;
   harness.Publish();
-  bool aDumpSettledFirst = false;
+  bool bothDumpsReady = false;
   std::thread plugin([&] {
-    harness.WaitForSecondFault();
-    aDumpSettledFirst = WaitForSingleObject(harness.proc.dumpSettledEvent, 0) == WAIT_OBJECT_0 &&
+    bothDumpsReady = WaitForSingleObject(harness.proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0 &&
+      second::ReadState(harness.slot) == second::kSettled &&
+      !FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp").empty() &&
       HasFileWithPrefix(harness.outBase, L"SkyrimDiag_Crash_");
     SetEvent(harness.proc.unhandledEvent);
   });
   Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
     "The helper handles A");
   plugin.join();
-  Require(aDumpSettledFirst, "B is held until A's dump is written and settled");
+  Require(bothDumpsReady, "A's hold ends after both A and the already posted B have dumps");
   Require(harness.state.crashCaptured.latched &&
             harness.state.pendingCrashViewerDumpPath == harness.state.capturedCrashDumpPath,
           "A's verdict and viewer are as without B");
@@ -4354,52 +4395,376 @@ void TestSecondFaultPostedBeforeADumpWaitsForIt()
     "A's incident names B's dump");
 }
 
+bool WaitForRecoveryCheck(const SecondFaultHarness& harness, std::string_view marker)
+{
+  const auto deadline = GetTickCount64() + 10000u;
+  do {
+    std::string log;
+    if (skydiag::helper::internal::ReadTextFileUtf8(harness.outBase / "SkyrimDiagHelper.log", &log) &&
+        log.find(marker) != std::string::npos) {
+      return true;
+    }
+    Sleep(10);
+  } while (GetTickCount64() < deadline);
+  return false;
+}
+
+void TestRecoveryCheckInterruptedByUnhandledFault()
+{
+  enum class Signal { kUnhandled, kSecondFault, kRepeatedSecondFault, kBoth };
+  for (const auto signal : {Signal::kUnhandled, Signal::kSecondFault, Signal::kRepeatedSecondFault, Signal::kBoth}) {
+    SecondFaultHarness harness;
+    const bool repeated = signal == Signal::kRepeatedSecondFault;
+    if (repeated) {
+      auto& history = harness.state.crashCaptured.recoveredFaults;
+      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
+      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
+    } else {
+      harness.proc.unhandledHold = MakeSignalEvent(true);
+    }
+    if (signal == Signal::kBoth) {
+      harness.Publish();
+      SetEvent(harness.proc.unhandledEvent);
+    }
+    bool waitingWithoutDump = false;
+    std::thread plugin([&] {
+      if (signal == Signal::kBoth) {
+        return;
+      }
+      waitingWithoutDump = WaitForRecoveryCheck(harness, repeated
+        ? "checking whether the game recovers" : "unhandled-exception signal and hold ready") &&
+        !HasDumpFile(harness.outBase) && WaitForSingleObject(harness.proc.dumpSettledEvent, 0) == WAIT_TIMEOUT;
+      if (signal == Signal::kUnhandled) {
+        SetEvent(harness.proc.unhandledEvent);
+      } else {
+        harness.Publish();
+      }
+    });
+    const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state);
+    plugin.join();
+    Require((waitingWithoutDump || signal == Signal::kBoth) && handled && harness.state.crashCaptured.latched,
+      "The signal confirms the live check");
+    Require(WaitForSingleObject(harness.proc.dumpSettledEvent, 0) == WAIT_OBJECT_0, "A's dump is settled");
+    Require(harness.state.pendingCrashViewerDumpPath == harness.state.capturedCrashDumpPath,
+      "The confirmed crash follows normal viewer handling");
+    CheckSecondFaultDump(harness.state.capturedCrashDumpPath, harness, false);
+    const auto manifest = harness.ReadManifest();
+    Require(manifest.at("config_snapshot").at("check_recovery_before_crash_dump") == true,
+      "The incident records the recovery setting");
+    if (signal == Signal::kUnhandled || signal == Signal::kBoth) {
+      Require(manifest.at("context").at("unhandled_exception_signal") == true, "A's confirmation is recorded");
+    }
+    if (signal != Signal::kUnhandled) {
+      Require(second::ReadState(harness.slot) == second::kSettled, "B's hold is settled");
+      const auto dump = FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp");
+      CheckSecondFaultDump(dump, harness, true);
+      Require(harness.ReadRecord().at("dump_filename") == dump.filename().string() &&
+                manifest.at("context").at("second_fault").at("dump_filename") == dump.filename().string(),
+              "B's evidence and A's incident identify the supplemental dump");
+    }
+  }
+}
+
+void TestFirstOccurrenceRecoveryAndFallbacks()
+{
+  enum class Case { kReady, kNoSignal, kNoSettled, kHoldOff, kOptOut, kPreserve, kExcluded, kLeftSet,
+                    kNoncontinuable, kNoSlot, kNoSecondPosted, kNoSecondSettled, kOldWriting, kOldSettled };
+  for (const auto which : {Case::kReady, Case::kNoSignal, Case::kNoSettled, Case::kHoldOff,
+                           Case::kOptOut, Case::kPreserve, Case::kExcluded, Case::kLeftSet, Case::kNoncontinuable,
+                           Case::kNoSlot, Case::kNoSecondPosted, Case::kNoSecondSettled, Case::kOldWriting, Case::kOldSettled}) {
+    SecondFaultHarness harness;
+    auto& proc = harness.proc;
+    auto& crash = harness.state.crashCaptured;
+    proc.unhandledHold = MakeSignalEvent(which != Case::kHoldOff);
+    if (which == Case::kNoSignal) {
+      CloseHandle(proc.unhandledEvent);
+      proc.unhandledEvent = nullptr;
+    }
+    if (which == Case::kNoSettled) {
+      CloseHandle(proc.dumpSettledEvent);
+      proc.dumpSettledEvent = nullptr;
+    }
+    harness.cfg.checkRecoveryBeforeCrashDump = which != Case::kOptOut;
+    harness.cfg.preserveFilteredCrashDumps = which == Case::kPreserve;
+    auto& header = harness.shared->header;
+    if (which == Case::kOldWriting || which == Case::kOldSettled) {
+      header.crash_seq = harness.kSequence + 2u;
+      second::SetOwner(harness.slot, harness.kSequence);
+      InterlockedExchange(&harness.slot.state, which == Case::kOldWriting ? second::kWriting : second::kSettled);
+    }
+    if (which == Case::kNoncontinuable) {
+      header.crash.exception_record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    }
+    if (which == Case::kNoSlot) {
+      proc.secondFault = nullptr;
+    }
+    if (which == Case::kNoSecondPosted) {
+      CloseHandle(proc.secondFaultPosted);
+      proc.secondFaultPosted = nullptr;
+    }
+    if (which == Case::kNoSecondSettled) {
+      CloseHandle(proc.secondFaultSettled);
+      proc.secondFaultSettled = nullptr;
+    }
+    if (which == Case::kExcluded) {
+      header.crash.exception_code = 0xC0000374u;
+      header.crash.exception_record.ExceptionCode = header.crash.exception_code;
+    }
+    if (which == Case::kLeftSet) {
+      skydiag::helper::internal::NoteRecoveredFault(&crash.signalLeftSetFaults, harness.kCodeA, harness.kAddressA);
+      SetEvent(proc.unhandledEvent);
+    }
+    std::jthread heartbeat([&](std::stop_token stop) {
+      while (!stop.stop_requested()) {
+        header.last_heartbeat_qpc = QpcNow();
+        Sleep(25);
+      }
+    });
+    Require(HandleCrashEventTickForState(harness.cfg, proc, harness.outBase, &harness.state), "Fault handled");
+    Require(!crash.latched && crash.releasedCrashSeq == header.crash_seq && crash.releasedOnBriefHeartbeat &&
+              (header.state_flags & skydiag::kState_Frozen) == 0, "The first handled fault releases the capture");
+    Require(crash.recoveredFaults.entries[0].count == 1, "Recovery counted once");
+    Require(HasDumpFile(harness.outBase) == (which != Case::kReady),
+      "Only a first occurrence with all prerequisites skips the dump");
+    if (which == Case::kReady) {
+      AssertContains(ReadAllTextUtf8(harness.outBase / "SkyrimDiagHelper.log"),
+        "No dump written: the game handled this exception and kept running", "The first release explains the skipped dump");
+    }
+  }
+}
+
+void TestRepeatedNoncontinuableChecksRecoveryBeforeDump()
+{
+  for (const bool enabled : {true, false}) {
+    SecondFaultHarness harness;
+    harness.cfg.checkRecoveryBeforeCrashDump = enabled;
+    harness.proc.unhandledHold = MakeSignalEvent(true);
+    auto& crash = harness.state.crashCaptured;
+    auto& header = harness.shared->header;
+    header.crash.exception_record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    for (unsigned i = 0; i < skydiag::helper::internal::kRepeatedRecoveredFaultMinCount; ++i) {
+      skydiag::helper::internal::NoteRecoveredFault(&crash.recoveredFaults, harness.kCodeA, harness.kAddressA);
+    }
+    std::jthread heartbeat([&](std::stop_token stop) {
+      while (!stop.stop_requested()) {
+        header.last_heartbeat_qpc = QpcNow();
+        Sleep(25);
+      }
+    });
+    Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
+      "The repeated noncontinuable fault was handled");
+    Require(!HasDumpFile(harness.outBase) && crash.releasedOnBriefHeartbeat &&
+        crash.releasedCrashSeq == harness.kSequence && (header.state_flags & skydiag::kState_Frozen) == 0,
+      "ADR-0031 releases a repeated noncontinuable fault without writing a dump");
+    AssertContains(ReadAllTextUtf8(harness.outBase / "SkyrimDiagHelper.log"), "checking whether the game recovers",
+      "A noncontinuable record falls through to the repeat check with either setting");
+  }
+}
+
+void TestSecondFaultAtRecoveryRelease()
+{
+  enum class Case { kResumed, kWriting, kOptOutRepeat };
+  for (const auto which : {Case::kResumed, Case::kWriting, Case::kOptOutRepeat}) {
+    SecondFaultHarness harness;
+    harness.proc.unhandledHold = MakeSignalEvent(true);
+    harness.cfg.checkRecoveryBeforeCrashDump = which != Case::kOptOutRepeat;
+    if (which == Case::kOptOutRepeat) {
+      auto& history = harness.state.crashCaptured.recoveredFaults;
+      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
+      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
+    }
+    std::jthread heartbeat([&](std::stop_token stop) {
+      while (!stop.stop_requested()) {
+        harness.shared->header.last_heartbeat_qpc = QpcNow();
+        Sleep(25);
+      }
+    });
+    bool observed = false;
+    std::thread plugin([&] {
+      if (which == Case::kWriting) {
+        if (!WaitForRecoveryCheck(harness, "unhandled-exception signal and hold ready")) {
+          return;
+        }
+        // Pause ClaimSlot between claiming the slot and publishing its owner.
+        InterlockedExchange(&harness.slot.state, second::kWriting);
+      }
+      const char* marker = which == Case::kWriting ? "Waiting for the second fault being published" :
+        which == Case::kOptOutRepeat ? "checking whether the game recovers" : "unhandled-exception signal and hold ready";
+      observed = WaitForRecoveryCheck(harness, marker) && !HasDumpFile(harness.outBase);
+      if (which == Case::kWriting) {
+        second::SetOwner(harness.slot, harness.kSequence);
+        harness.FinishPublication();
+      } else {
+        harness.Publish();
+      }
+      if (WaitForSingleObject(harness.proc.secondFaultSettled, 10000) == WAIT_OBJECT_0) {
+        second::MarkResumed(harness.slot, harness.kSequence);
+      }
+    });
+    const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state);
+    plugin.join();
+    const auto& crash = harness.state.crashCaptured;
+    Require(observed && handled && !crash.latched && crash.releasedOnBriefHeartbeat,
+      "Recovered A is released after the lower filter resumes B");
+    if (which == Case::kOptOutRepeat) {
+      Require(!HasDumpFile(harness.outBase) && harness.ReadRecord().at("reason") == "a_checked_first",
+        "With the option off, B is only recorded while a repeated A is checked");
+    } else {
+      Require(!crash.releasedDumpPath.empty(),
+        "A was dumped and its hold was released after B resumed");
+      CheckSecondFaultDump(crash.releasedDumpPath, harness, false);
+      CheckSecondFaultDump(FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp"), harness, true);
+    }
+  }
+}
+
+void TestRecoveryCheckProcessExit()
+{
+  enum class Case { kClean, kQuarantineOff, kRepeatedClean, kAbnormal };
+  for (const auto which : {Case::kClean, Case::kQuarantineOff, Case::kRepeatedClean, Case::kAbnormal}) {
+    SecondFaultHarness harness;
+    auto& proc = harness.proc;
+    proc.unhandledHold = MakeSignalEvent(true);
+    harness.cfg.autoOpenViewerOnCrash = false;
+    harness.cfg.enableCleanExitEvidenceQuarantine = which != Case::kQuarantineOff;
+    if (which == Case::kRepeatedClean) {
+      auto& history = harness.state.crashCaptured.recoveredFaults;
+      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
+      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
+    }
+    auto child = LaunchSleepingChildProcess();
+    const HANDLE self = proc.process;
+    const DWORD selfPid = proc.pid;
+    proc.process = child.pi.hProcess;
+    proc.pid = child.pi.dwProcessId;
+    harness.shared->header.crash.faulting_tid = child.pi.dwThreadId;
+    harness.slot.tid = child.pi.dwThreadId;
+    bool observed = false;
+    std::thread plugin([&] {
+      observed = WaitForRecoveryCheck(harness, which == Case::kRepeatedClean ?
+        "checking whether the game recovers" : "unhandled-exception signal and hold ready") && !HasDumpFile(harness.outBase);
+      TerminateWithExitCode(child, which == Case::kAbnormal ? harness.kCodeA : 0u);
+    });
+    const bool handled = HandleCrashEventTickForState(harness.cfg, proc, harness.outBase, &harness.state);
+    plugin.join();
+    const bool exited = HandleProcessExitTick(harness.cfg, proc, harness.outBase, &harness.state);
+    proc.process = self;
+    proc.pid = selfPid;
+    TerminateChildProcess(&child);
+    Require(observed && handled && exited, "A and the subsequent child exit were observed");
+    Require(!HasDumpFile(harness.outBase), "The process exited during the recovery check before any dump");
+    Require(HasFileWithPrefix(harness.outBase, L"SkyrimDiag_CleanExitEvidence_") == (which == Case::kClean),
+      "Only the eligible first-occurrence exit with quarantine enabled leaves clean exit evidence");
+    Require(HasFileWithPrefix(harness.outBase, L"SkyrimDiag_PostExitCrashEvidence_") == (which == Case::kAbnormal),
+      "The unsignaled abnormal exit has metadata evidence");
+    if (which == Case::kClean) {
+      const auto evidence = nlohmann::json::parse(ReadAllTextUtf8(
+        FindSingleFileByPrefix(harness.outBase, L"SkyrimDiag_CleanExitEvidence_", L".json")));
+      Require(evidence.at("dump_state") == "not_written_before_exit" && evidence.at("dump_filename").is_null() &&
+        evidence.at("dump_preserved") == false, "The evidence reports that no dump was written");
+    }
+  }
+}
+
+void TestSecondFaultZeroExitKeepsOnlySupplementalDump()
+{
+  for (const bool recoveryFirst : {true, false}) {
+    SecondFaultHarness harness;
+    harness.proc.unhandledHold = MakeSignalEvent(true);
+    harness.cfg.checkRecoveryBeforeCrashDump = recoveryFirst;
+    harness.cfg.dumpToolExe = CurrentExecutablePath().wstring();
+    auto child = LaunchSleepingChildProcess();
+    auto& proc = harness.proc;
+    const auto self = proc.process;
+    const auto selfPid = proc.pid;
+    proc.process = child.pi.hProcess;
+    proc.pid = child.pi.dwProcessId;
+    harness.shared->header.crash.faulting_tid = child.pi.dwThreadId;
+    harness.slot.tid = child.pi.dwThreadId;
+    harness.Publish();
+    bool bothDumped = false;
+    std::thread plugin([&] {
+      bothDumped = WaitForSingleObject(proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0 &&
+        second::ReadState(harness.slot) == second::kSettled && HasFileWithPrefix(harness.outBase, L"SkyrimDiag_Crash_") &&
+        !FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp").empty();
+      TerminateWithExitCode(child, 0);
+    });
+    const bool handled = HandleCrashEventTickForState(harness.cfg, proc, harness.outBase, &harness.state);
+    plugin.join();
+    const bool exited = HandleProcessExitTick(harness.cfg, proc, harness.outBase, &harness.state);
+    proc.process = self;
+    proc.pid = selfPid;
+    TerminateChildProcess(&child);
+    Require(bothDumped && handled && exited && !harness.state.crashCaptured.latched, "A and B were dumped before exit zero");
+    Require(!HasFileWithPrefix(harness.outBase, L"SkyrimDiag_Crash_") &&
+        !HasFileWithPrefix(harness.outBase, L"SkyrimDiag_Incident_Crash_"), "Exit zero cleans up A with either setting");
+    const auto supplemental = FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp");
+    Require(FileExists(supplemental) && harness.ReadRecord().at("dump_filename") == supplemental.filename().string(),
+      "The second fault dump and its own record survive the cleanup of A");
+  }
+}
+
+void TestInterruptedDumpFailureDiscardsOnlyMatchingProbe()
+{
+  for (const bool sameAddress : {true, false}) {
+    SecondFaultHarness harness;
+    harness.proc.unhandledHold = MakeSignalEvent(true);
+    auto& crash = harness.state.crashCaptured;
+    const auto held = harness.outBase / L"SkyrimDiag_Released_20261206_120000_001.dmp";
+    WriteAllTextUtf8(held, "earlier handled probe");
+    crash.releasedDumpPath = held.wstring();
+    crash.releasedDumpExceptionCode = harness.kCodeA;
+    crash.releasedDumpExceptionAddr = sameAddress ? harness.kAddressA : harness.kAddressB;
+    const auto blockedOutput = harness.outBase / L"not_a_directory";
+    WriteAllTextUtf8(blockedOutput, "blocks writing the new dump");
+    harness.Publish();
+    const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, blockedOutput, &harness.state);
+    Require(handled && crash.dumpWriteFailedCrashSeq == harness.kSequence &&
+        WaitForSingleObject(harness.proc.secondFaultSettled, 0) == WAIT_OBJECT_0,
+      "A failed to dump after B interrupted the check");
+    Require(FileExists(held) == !sameAddress && crash.releasedDumpPath.empty() == sameAddress,
+      "Only the earlier handled probe at the same code and address is discarded");
+  }
+}
+
+void TestStalledFirstOccurrence()
+{
+  SecondFaultHarness harness;
+  harness.proc.unhandledHold = MakeSignalEvent(true);
+  const auto start = GetTickCount64();
+  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
+    "The stalled fault is handled");
+  Require(GetTickCount64() - start >= 5900 && harness.state.crashCaptured.latched,
+    "Three heartbeat checks precede the crash dump");
+  AssertContains(ReadAllTextUtf8(harness.outBase / "SkyrimDiagHelper.log"), "did not recover during the check",
+    "No signal was used to confirm the stalled fault");
+  CheckSecondFaultDump(harness.state.capturedCrashDumpPath, harness, false);
+}
+
 void TestSecondFaultRecordOnly()
 {
   struct Case
   {
     const char* reason;
-    bool recoveredFirst;
     bool expired;
     bool disabled;
     bool mismatch;
     bool unfrozen;
   };
   const Case cases[] = {
-    {"a_checked_first", true, false, false, false, false},
-    {"hold_expired", false, true, false, false, false},
-    {"second_fault_dumps_disabled", false, false, true, false, false},
-    {"a_mismatch", false, false, false, true, false},
+    {"hold_expired", true, false, false, false},
+    {"second_fault_dumps_disabled", false, true, false, false},
+    {"a_mismatch", false, false, true, false},
     // Frozen and crash_seq are read again right before B's dump.
-    {"a_mismatch", false, false, false, false, true},
+    {"a_mismatch", false, false, false, true},
   };
   for (const auto& c : cases) {
     SecondFaultHarness harness;
     if (c.disabled) {
       harness.cfg.maxSecondFaultDumps = 0;
     }
-    if (c.recoveredFirst) {
-      auto& history = harness.state.crashCaptured.recoveredFaults;
-      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
-      skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
-    }
     std::thread plugin([&] {
-      if (c.recoveredFirst) {
-        // The existing pre-dump log is emitted before waiting for recovery.
-        const auto path = harness.outBase / "SkyrimDiagHelper.log";
-        const auto deadline = GetTickCount64() + 10000u;
-        for (;;) {
-          std::string log;
-          if (skydiag::helper::internal::ReadTextFileUtf8(path, &log) &&
-              log.find("checking whether the game recovers before writing a crash dump.") != std::string::npos) {
-            break;
-          }
-          Require(GetTickCount64() < deadline, "The recovery-first check must begin");
-          Sleep(10);
-        }
-      } else {
-        Require(WaitForSingleObject(harness.proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0, "A is dumped first");
-      }
+      Require(WaitForSingleObject(harness.proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0, "A is dumped first");
       if (c.unfrozen) {
         InterlockedAnd(reinterpret_cast<volatile LONG*>(&harness.shared->header.state_flags),
           ~static_cast<LONG>(skydiag::kState_Frozen));
@@ -4848,6 +5213,14 @@ int wmain(int argc, wchar_t** argv)
       SKYDIAG_RUN_TEST(TestSecondFaultDuringPostDumpFiltering);
       SKYDIAG_RUN_TEST(TestSecondFaultPostedBeforeADumpWaitsForIt);
       SKYDIAG_RUN_TEST(TestSecondFaultRecordOnly);
+      SKYDIAG_RUN_TEST(TestRecoveryCheckInterruptedByUnhandledFault);
+      SKYDIAG_RUN_TEST(TestFirstOccurrenceRecoveryAndFallbacks);
+      SKYDIAG_RUN_TEST(TestRepeatedNoncontinuableChecksRecoveryBeforeDump);
+      SKYDIAG_RUN_TEST(TestSecondFaultAtRecoveryRelease);
+      SKYDIAG_RUN_TEST(TestRecoveryCheckProcessExit);
+      SKYDIAG_RUN_TEST(TestSecondFaultZeroExitKeepsOnlySupplementalDump);
+      SKYDIAG_RUN_TEST(TestInterruptedDumpFailureDiscardsOnlyMatchingProbe);
+      SKYDIAG_RUN_TEST(TestStalledFirstOccurrence);
       SKYDIAG_RUN_TEST(TestSecondFaultDumpFailure);
       SKYDIAG_RUN_TEST(TestSecondFaultGameExitsDuringFiltering);
       SKYDIAG_RUN_TEST(TestSecondFaultDuringViewerWait);
@@ -4937,6 +5310,7 @@ int wmain(int argc, wchar_t** argv)
     TestHandleLateRecoveryTick_KeepsACrashThePluginReportedUnhandled();
     TestHandleLateRecoveryTick_ReleasesAWithheldCrashAtTheCap();
     TestUnhandledSignalAttach_SaysWhyAndRetries();
+    TestUnhandledHoldAttachRetriesAndObservesInstallation();
     TestHandleLateRecoveryTick_KeepsACrashWithoutHeartbeat();
     TestOutputDirResolvesAgainstTheHelperFolder();
     TestShutdownLeavesTheAnalyzerRunningUnlessTheViewerOpened();

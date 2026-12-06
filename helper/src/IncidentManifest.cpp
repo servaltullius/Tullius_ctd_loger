@@ -48,6 +48,7 @@ nlohmann::json MakeIncidentConfigSnapshotSafe(const skydiag::helper::HelperConfi
   j["auto_analyze_dump"] = cfg.autoAnalyzeDump;
   j["allow_online_symbols"] = cfg.allowOnlineSymbols;
   j["enable_wer_dump_fallback_hint"] = cfg.enableWerDumpFallbackHint;
+  j["check_recovery_before_crash_dump"] = cfg.checkRecoveryBeforeCrashDump;
 
   j["auto_open_viewer_on_crash"] = cfg.autoOpenViewerOnCrash;
   j["auto_open_crash_only_if_process_exited"] = cfg.autoOpenCrashOnlyIfProcessExited;
