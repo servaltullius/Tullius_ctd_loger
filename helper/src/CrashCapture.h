@@ -26,6 +26,8 @@ struct SharedLayout;
 
 namespace skydiag::helper {
 struct AttachedProcess;
+struct DumpObjectMemoryStats;
+struct DumpProfile;
 struct HelperConfig;
 }
 
@@ -966,6 +968,29 @@ FilterVerdict ClassifyExitCodeVerdictWithContext(
   std::wstring_view context,
   int checkIndex,
   CrashCaptureState* crashState);
+
+bool WriteCrashDumpWithRetries(
+  const skydiag::helper::AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const std::wstring& dumpPath,
+  const skydiag::SharedLayout* dumpSnapshot,
+  std::size_t dumpSnapshotBytes,
+  const skydiag::helper::DumpProfile& dumpProfile,
+  bool exitedBeforeDump,
+  std::uint64_t crashReceivedTick,
+  HANDLE unhandled,
+  std::wstring* dumpErrOut,
+  skydiag::helper::DumpObjectMemoryStats* dumpMemoryOut);
+void HandleCrashDumpWriteFailure(
+  const skydiag::helper::HelperConfig& cfg,
+  const skydiag::helper::AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const std::wstring& dumpPath,
+  const std::wstring& dumpErr,
+  const CrashEventInfo& info,
+  std::uint64_t crashReceivedTick,
+  CrashCaptureState* crashState,
+  std::wstring* lastCrashDumpPath);
 #endif
 
 bool HandleCrashEventTick(

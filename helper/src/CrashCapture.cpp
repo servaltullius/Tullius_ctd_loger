@@ -1,7 +1,10 @@
 #include "CrashCapture.h"
+#include "SkyrimDiagHandle.h"
 #include "SkyrimDiagLongPath.h"
 
 #include <Windows.h>
+
+#include <TlHelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -19,9 +22,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include "CrashEtwCapture.h"
 #include "CaptureCommon.h"
+#include "CrashDumpDiagnostics.h"
+#include "CrashEtwCapture.h"
 #include "DumpToolLaunch.h"
+#include "DumpWriterInternal.h"
 #include "EtwCapture.h"
 #include "HelperCommon.h"
 #include "HelperLog.h"
@@ -595,7 +600,7 @@ SecondFaultOutcome ProcessSecondFault(
         input.stream.a_code = info.exceptionCode;
         input.stream.a_address = info.exceptionAddr;
         input.stream.a_tid = info.faultingTid;
-        const bool written = WriteDumpWithStreams(
+        const bool written = skydiag::helper::WriteDumpWithStreams(
           proc.process,
           proc.pid,
           dumpPath.wstring(),
@@ -2016,10 +2021,70 @@ RecoveryCheckOutcome CheckRecoveryBeforeDump(
     : RecoveryCheckOutcome::kWriteDumpAfterCheck;
 }
 
-  // The crash event was already consumed and reset, and the game has committed
-  // its record and will not signal again for this fault. Nothing would drive a
-  // later attempt, so a transient failure (sharing violation, momentary disk
-  // pressure) has to be retried here or the incident is lost outright.
+std::optional<std::uint32_t> CountCrashProcessThreads(std::uint32_t pid) noexcept
+{
+  const skydiag::UniqueHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0));
+  if (snapshot.get() == INVALID_HANDLE_VALUE) {
+    return std::nullopt;
+  }
+
+  THREADENTRY32 entry{};
+  entry.dwSize = sizeof(entry);
+  if (!Thread32First(snapshot.get(), &entry)) {
+    return std::nullopt;
+  }
+  std::uint32_t count = 0;
+  do {
+    if (entry.th32OwnerProcessID == pid) {
+      ++count;
+    }
+  } while (Thread32Next(snapshot.get(), &entry));
+  if (GetLastError() != ERROR_NO_MORE_FILES) {
+    return std::nullopt;
+  }
+  return count;
+}
+
+CrashDumpFailureState ObserveCrashDumpFailure(
+  const skydiag::helper::AttachedProcess& proc, HANDLE unhandled, std::uint64_t gameImageBase) noexcept
+{
+  CrashDumpFailureState state{};
+  const DWORD signalWait = unhandled ? WaitForSingleObject(unhandled, 0) : WAIT_FAILED;
+  if (signalWait == WAIT_OBJECT_0) {
+    state.signal = CrashDumpSignalState::kSet;
+  } else if (signalWait == WAIT_TIMEOUT) {
+    state.signal = CrashDumpSignalState::kNotSet;
+  }
+
+  const DWORD processWait = proc.process ? WaitForSingleObject(proc.process, 0) : WAIT_FAILED;
+  if (processWait == WAIT_OBJECT_0) {
+    state.process = CrashDumpProcessState::kExited;
+    DWORD exitCode = 0;
+    if (GetExitCodeProcess(proc.process, &exitCode)) {
+      state.processCode = exitCode;
+    }
+  } else if (processWait == WAIT_TIMEOUT) {
+    state.process = CrashDumpProcessState::kRunningMemoryNotChecked;
+    if (gameImageBase != 0) {
+      std::uint8_t bytes[2]{};
+      if (ReadProcessMemory(proc.process, reinterpret_cast<const void*>(gameImageBase), bytes, sizeof(bytes), nullptr)) {
+        state.process = CrashDumpProcessState::kRunningMemoryReadable;
+      } else {
+        state.processCode = GetLastError();
+        state.process = CrashDumpProcessState::kRunningMemoryNotReadable;
+      }
+    }
+  }
+  state.threadCount = CountCrashProcessThreads(proc.pid);
+  return state;
+}
+
+}  // namespace
+
+// The crash event was already consumed and reset, and the game has committed
+// its record and will not signal again for this fault. Nothing would drive a
+// later attempt, so a transient failure (sharing violation, momentary disk
+// pressure) has to be retried here or the incident is lost outright.
 bool WriteCrashDumpWithRetries(
   const skydiag::helper::AttachedProcess& proc,
   const std::filesystem::path& outBase,
@@ -2028,12 +2093,15 @@ bool WriteCrashDumpWithRetries(
   std::size_t dumpSnapshotBytes,
   const skydiag::helper::DumpProfile& dumpProfile,
   bool exitedBeforeDump,
+  std::uint64_t crashReceivedTick,
+  HANDLE unhandled,
   std::wstring* dumpErrOut,
   skydiag::helper::DumpObjectMemoryStats* dumpMemoryOut)
 {
   std::wstring dumpErr = exitedBeforeDump ? L"the game process had already exited" : L"";
   bool dumpOk = false;
   skydiag::helper::DumpObjectMemoryStats dumpMemory{};
+  std::uint64_t lastKnownGameImageBase = 0;
   for (int attempt = 0; attempt < kDumpWriteAttempts && !exitedBeforeDump; ++attempt) {
     if (attempt > 0) {
       if (!ShouldAttemptDumpWrite(attempt, IsProcessStillActive(proc.process))) {
@@ -2053,7 +2121,16 @@ bool WriteCrashDumpWithRetries(
     }
 
     dumpErr.clear();
-    dumpOk = skydiag::helper::WriteDumpWithStreams(
+    CrashDumpAttemptTiming timing{};
+    GetLocalTime(&timing.startedAt);
+    timing.afterEventMs = GetTickCount64() - crashReceivedTick;
+    try {
+      AppendLogLine(outBase, FormatCrashDumpAttemptStarted(attempt + 1, timing));
+    } catch (...) {  // NOLINT(bugprone-empty-catch): diagnostics must not prevent the dump attempt
+    }
+    std::uint64_t gameImageBase = 0;
+    const std::uint64_t writeStart = GetTickCount64();
+    dumpOk = internal::WriteDumpWithStreams(
       proc.process,
       proc.pid,
       dumpPath,
@@ -2065,7 +2142,23 @@ bool WriteCrashDumpWithRetries(
       dumpProfile,
       /*isProcessSnapshot=*/false,
       &dumpErr,
-      &dumpMemory);
+      &dumpMemory,
+      nullptr,
+      &gameImageBase);
+    timing.durationMs = GetTickCount64() - writeStart;
+    try {
+      if (dumpOk) {
+        AppendLogLine(outBase, FormatCrashDumpAttemptWritten(attempt + 1, timing));
+      } else {
+        if (gameImageBase != 0) {
+          lastKnownGameImageBase = gameImageBase;
+        }
+        const auto state = ObserveCrashDumpFailure(proc, unhandled, lastKnownGameImageBase);
+        AppendLogLine(outBase, FormatCrashDumpAttemptFailure(attempt + 1, dumpErr, timing));
+        AppendLogLine(outBase, FormatCrashDumpFailureState(attempt + 1, state));
+      }
+    } catch (...) {  // NOLINT(bugprone-empty-catch): diagnostics must not interrupt crash capture
+    }
     if (dumpOk) {
       if (attempt > 0) {
         AppendLogLine(
@@ -2075,10 +2168,6 @@ bool WriteCrashDumpWithRetries(
       LogDumpCodeMemory(outBase, dumpMemory.code);
       break;
     }
-
-    AppendLogLine(
-      outBase,
-      L"Crash dump attempt " + std::to_wstring(attempt + 1) + L" failed: " + dumpErr);
   }
   *dumpErrOut = dumpErr;
   *dumpMemoryOut = dumpMemory;
@@ -2094,10 +2183,11 @@ void HandleCrashDumpWriteFailure(
   const std::wstring& dumpPath,
   const std::wstring& dumpErr,
   const CrashEventInfo& info,
+  std::uint64_t crashReceivedTick,
   CrashCaptureState* crashState,
   std::wstring* lastCrashDumpPath)
 {
-  AppendLogLine(outBase, L"Crash dump failed: " + dumpErr);
+  AppendLogLine(outBase, FormatCrashDumpFailure(dumpErr, GetTickCount64() - crashReceivedTick));
   std::wcerr << L"[SkyrimDiagHelper] Crash dump failed: " << dumpErr << L"\n";
   bool werHintWriteFailed = false;
   if (cfg.enableWerDumpFallbackHint) {
@@ -2135,6 +2225,8 @@ void HandleCrashDumpWriteFailure(
     crashState->dumpWriteFailedTick64 = GetTickCount64();
   }
 }
+
+namespace {
 
 // A crash event the shutdown or first-chance filter released: thaw the
 // capture, keep, hold or delete the dump, and record the release.
@@ -2345,6 +2437,9 @@ bool HandleCrashEventTick(
     return false;
   }
 
+  const std::uint64_t crashReceivedTick = GetTickCount64();
+  SYSTEMTIME crashReceivedAt{};
+  GetLocalTime(&crashReceivedAt);
   if (!ResetEvent(proc.crashEvent)) {
     AppendLogLine(outBase, L"Failed to reset crash event: " + std::to_wstring(GetLastError()));
   }
@@ -2402,7 +2497,7 @@ bool HandleCrashEventTick(
       + L", exception_addr=" + Hex64(info.exceptionAddr)
       + L", tid=" + std::to_wstring(info.faultingTid)
       + L", crash_seq=" + std::to_wstring(info.crashSeq)
-      + L").");
+      + L")." + FormatCrashEventReceived(crashReceivedAt));
   const auto forcedClose = FindForcedCloseInSnapshot(dumpSnapshot, dumpSnapshotBytes);
   if (crashState) {
     crashState->forcedClose = forcedClose;
@@ -2478,7 +2573,8 @@ bool HandleCrashEventTick(
   std::wstring dumpErr;
   skydiag::helper::DumpObjectMemoryStats dumpMemory{};
   const bool dumpOk = WriteCrashDumpWithRetries(
-    proc, outBase, dumpPath, dumpSnapshot, dumpSnapshotBytes, dumpProfile, exitedBeforeDump, &dumpErr, &dumpMemory);
+    proc, outBase, dumpPath, dumpSnapshot, dumpSnapshotBytes, dumpProfile, exitedBeforeDump, crashReceivedTick,
+    UnhandledEventFor(proc, info, crashState), &dumpErr, &dumpMemory);
   const SecondFaultFilter secondFaultFilter{
     proc, outBase, info, &dumpProfile, info.crashSeq, cfg.maxSecondFaultDumps != 0u, &secondFault};
   std::optional<PluginScanInputs> scanBeforeSettlement;
@@ -2520,7 +2616,7 @@ bool HandleCrashEventTick(
         crashState,
         L"the current dump failed after a recovery check at the same code and address");
     }
-    HandleCrashDumpWriteFailure(cfg, proc, outBase, dumpPath, dumpErr, info, crashState, lastCrashDumpPath);
+    HandleCrashDumpWriteFailure(cfg, proc, outBase, dumpPath, dumpErr, info, crashReceivedTick, crashState, lastCrashDumpPath);
     if (crashState && !crashState->releasedDumpPath.empty()) {
       AppendLogLine(
         outBase,
