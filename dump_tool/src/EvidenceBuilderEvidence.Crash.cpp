@@ -328,17 +328,20 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.suspects.empty()) {
-    const SuspectItem* selectedTop = &r.suspects[0];
+  if (!r.suspects.empty() || ctx.mainThreadWaiter) {
+    const SuspectItem* selectedTop = nullptr;
     const bool freezeScan = !ctx.hasModule && ctx.isHangLike && !r.hook_stub_race.detected &&
       !r.suspects_from_stackwalk && !r.modal_dialog_wait.detected && !weakFaultLocationOnly;
-    if (freezeScan) {
-      selectedTop = FindFreezeDisplaySuspect(r);
-    } else if (!IsActionableSuspect(*selectedTop)) {
-      for (const auto& s : r.suspects) {
-        if (IsActionableSuspect(s)) {
-          selectedTop = &s;
-          break;
+    if (freezeScan || ctx.mainThreadWaiter) {
+      selectedTop = FindFreezeDisplaySuspect(r, ctx);
+    } else {
+      selectedTop = &r.suspects.front();
+      if (!IsActionableSuspect(*selectedTop)) {
+        for (const auto& s : r.suspects) {
+          if (IsActionableSuspect(s)) {
+            selectedTop = &s;
+            break;
+          }
         }
       }
     }
@@ -385,7 +388,8 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
       appendDisplay(*selectedTop);
     }
     for (const auto& s : r.suspects) {
-      if (&s == selectedTop) {
+      if (&s == selectedTop || (ctx.mainThreadWaiter &&
+          minidump::WideLower(s.module_filename) == minidump::WideLower(ctx.mainThreadWaiter->module_filename))) {
         continue;
       }
       appendDisplay(s);

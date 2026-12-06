@@ -218,7 +218,7 @@ void AddCrashLoggerSignals(const AnalysisResult& r, bool en, std::vector<Candida
   }
 }
 
-void AddStackSignals(const AnalysisResult& r, bool en, std::vector<CandidateSignal>* out)
+void AddStackSignals(const AnalysisResult& r, const EvidenceBuildContext& ctx, std::vector<CandidateSignal>* out)
 {
   if (!out) {
     return;
@@ -251,12 +251,18 @@ void AddStackSignals(const AnalysisResult& r, bool en, std::vector<CandidateSign
     signal.display_name = !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename;
     signal.mod_name = suspect.inferred_mod_name;
     signal.module_filename = suspect.module_filename;
-    signal.detail = en
+    signal.detail = ctx.en
       ? (L"Actionable stack candidate: " + signal.display_name)
       : (L"스택 분석 후보: " + signal.display_name);
-    const bool suspectAtLeastMedium =
-      suspect.confidence_level == i18n::ConfidenceLevel::kHigh ||
-      suspect.confidence_level == i18n::ConfidenceLevel::kMedium;
+    // When the main thread's wait caller is known, an outer plugin on that
+    // call path gets only the weak stack signal, even if it has several frames.
+    const bool outerWaitCaller = ctx.mainThreadWaiter && r.suspects_from_main_thread &&
+      std::ranges::any_of(r.main_thread_wait.path_modules, [&](const std::wstring& file) {
+        return WideLowerLocal(file) == WideLowerLocal(suspect.module_filename);
+      });
+    const bool suspectAtLeastMedium = !outerWaitCaller &&
+      (suspect.confidence_level == i18n::ConfidenceLevel::kHigh ||
+       suspect.confidence_level == i18n::ConfidenceLevel::kMedium);
     const bool deepOuterLoopCallerOnly =
       r.suspects_from_stackwalk &&
       !suspectAtLeastMedium &&
@@ -715,13 +721,27 @@ void BuildActionableCandidates(AnalysisResult& r, i18n::Language lang, const Evi
     SortActionableCandidates(r.actionable_candidates);
     return;
   }
+  if (ctx.mainThreadWaiter) {
+    const auto& waiter = *ctx.mainThreadWaiter;
+    CandidateSignal signal{};
+    signal.family_id = "main_thread_waiter";
+    signal.module_filename = waiter.module_filename;
+    signal.mod_name = waiter.inferred_mod_name;
+    signal.display_name = signal.mod_name.empty() ? signal.module_filename : signal.mod_name;
+    // Frame signals for a hook framework use its DLL key. A mod can ship
+    // several DLLs, so only this DLL owns the observed wait.
+    signal.candidate_key = CanonicalCandidateKey(signal.module_filename);
+    signal.detail = DescribePluginWait(r.main_thread_wait, en);
+    signal.weight = 4u;
+    signals.push_back(std::move(signal));
+  }
   AddCrashLoggerFrameSignals(r, en, &signals);
   AddCrashLoggerSignals(r, en, &signals);
   // A main thread waiting in the engine or the graphics driver says nothing
   // about the plugins further down its stack (ADR-0009). Suspects from another
   // thread (a WCT cycle member) still count.
   if (!IsBystanderWait(r.main_thread_wait) || !r.suspects_from_main_thread) {
-    AddStackSignals(r, en, &signals);
+    AddStackSignals(r, ctx, &signals);
   } else {
     AddBlockedGameThreadSignal(r, en, &signals);
   }

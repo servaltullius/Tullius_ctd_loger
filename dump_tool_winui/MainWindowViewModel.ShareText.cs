@@ -4,6 +4,22 @@ namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class MainWindowViewModel
 {
+    private string BuildSharedAgreementLine(AnalysisSummary summary)
+    {
+        var first = summary.ActionableCandidates[0];
+        var agreement = first.StatusId == "main_thread_waiter"
+            ? DescribeFamily(first.StatusId) : BuildAgreementSummary(summary);
+        return T("Evidence agreement: ", "근거 합의: ") + agreement;
+    }
+
+    private string BuildSharedCandidateContext(AnalysisSummary summary)
+    {
+        var first = summary.ActionableCandidates[0];
+        var label = first.StatusId == "main_thread_waiter" || IsStrongStandaloneCallstackCandidate(first)
+            ? BuildCrashLoggerContextLabel(summary) : T("CrashLogger context", "CrashLogger 기준");
+        return $"{label}: {BuildCrashLoggerContextSummary(summary)}";
+    }
+
     // The quick answer as the report shows it: the headline with its
     // likelihood, then "What to try", "Why not certain" when the lead is not
     // certain, and "How it crashed" when the faulting instruction was decoded.
@@ -116,12 +132,9 @@ internal sealed partial class MainWindowViewModel
         if (summary.ActionableCandidates.Count > 0)
         {
             var primaryCandidate = summary.ActionableCandidates[0];
-            var readingPathLabel = IsStrongStandaloneCallstackCandidate(primaryCandidate)
-                ? (_isKorean ? "Tullius 콜스택" : "Tullius callstack")
-                : (_isKorean ? "CrashLogger 기준" : "CrashLogger context");
             lines.Add((_isKorean ? "행동 우선 후보: " : "Actionable candidate: ") + BuildPrimaryCandidateValue(summary));
-            lines.Add((_isKorean ? "근거 합의: " : "Evidence agreement: ") + BuildAgreementSummary(summary));
-            lines.Add(readingPathLabel + ": " + BuildCrashLoggerContextSummary(summary));
+            lines.Add(BuildSharedAgreementLine(summary));
+            lines.Add(BuildSharedCandidateContext(summary));
             lines.Add((_isKorean ? "다음 조치: " : "Next action: ") + BuildNextActionSummary(summary));
             if ((primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict) &&
                 summary.ActionableCandidates.Count > 1)
@@ -193,12 +206,9 @@ internal sealed partial class MainWindowViewModel
         if (!isProcessExitCrash && summary.ActionableCandidates.Count > 0)
         {
             var primaryCandidate = summary.ActionableCandidates[0];
-            var readingPathLabel = IsStrongStandaloneCallstackCandidate(primaryCandidate)
-                ? (_isKorean ? "Tullius 콜스택" : "Tullius callstack")
-                : (_isKorean ? "CrashLogger 기준" : "CrashLogger context");
             lines.Add($"📌 {DescribeActionableCandidateLabel(primaryCandidate)}: {BuildPrimaryCandidateValue(summary)}");
-            lines.Add($"🧭 {(_isKorean ? "근거 합의" : "Evidence agreement")}: {BuildAgreementSummary(summary)}");
-            lines.Add($"🧩 {readingPathLabel}: {BuildCrashLoggerContextSummary(summary)}");
+            lines.Add($"🧭 {BuildSharedAgreementLine(summary)}");
+            lines.Add($"🧩 {BuildSharedCandidateContext(summary)}");
             if ((primaryCandidate.StatusId == "conflicting" || primaryCandidate.HasConflict) &&
                 summary.ActionableCandidates.Count > 1)
             {

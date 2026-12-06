@@ -62,6 +62,7 @@ struct EvidenceBuildContext
   bool isHangLike = false;
   bool isSnapshotLike = false;
   bool isManualCapture = false;
+  std::optional<SuspectItem> mainThreadWaiter;
   // ADR-0025: SaveLoadSuggestsDamagedSave, for a crash.
   bool isDamagedSaveSuspected = false;
   // ADR-0029: a crash within kGpuDriverErrorNearCrashSec of a graphics driver
@@ -196,9 +197,10 @@ const PluginRuleDiagnosis* FindMissingMasterDiagnosis(const AnalysisResult& r);
 
 // True if a suspect is neither a hook framework, system DLL, nor game exe.
 bool IsActionableSuspect(const SuspectItem& s);
-// The top freeze suspect. If it is a passive hook from the pointer scan,
+// A direct main-thread hook waiter leads the general freeze branch.
+// Otherwise use the top freeze suspect. If it is a passive hook from the pointer scan,
 // use the first actionable suspect instead, as in AddStackSignals. Null if none.
-const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r);
+const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r, const EvidenceBuildContext& ctx);
 
 inline bool IsFreezeWithNonModuleCause(const QuickAnswer& answer)
 {

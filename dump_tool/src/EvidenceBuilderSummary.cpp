@@ -1162,7 +1162,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     }
   } else {
     if (isHangLike) {
-      const auto* freezeSuspect = FindFreezeDisplaySuspect(r);
+      const auto* freezeSuspect = FindFreezeDisplaySuspect(r, ctx);
       const std::wstring freezeSuspectWho = freezeSuspect ? suspectDisplayName(*freezeSuspect) : std::wstring{};
       std::wstring hangPrefix = en ? L"Likely a freeze/infinite loading." : L"프리징/무한로딩으로 추정됩니다.";
       if (wct && wct->has_capture && wct->thresholdSec > 0u) {
@@ -1220,6 +1220,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         // Suspects from another thread (a WCT cycle member) are not the
         // main thread's call path; they keep their candidate below.
         summary = hangPrefix + L" " + DescribeBystanderWait(r, lang, en);
+      } else if (ctx.mainThreadWaiter) {
+        summary = hangPrefix + L" " + DescribePluginWait(r.main_thread_wait, en) +
+          (en ? L" (Confidence: Medium)" : L" (신뢰도: 중간)");
       } else if (!freezeSuspectWho.empty()) {
         if (!r.suspects_from_stackwalk) {
           summary = en
