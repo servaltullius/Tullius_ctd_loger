@@ -1,4 +1,4 @@
-#include "SkyrimDiagHelper/DumpWriter.h"
+#include "DumpWriterInternal.h"
 
 #include <Windows.h>
 
@@ -31,30 +31,7 @@
 namespace skydiag::helper {
 namespace {
 
-// Where MiniDumpWriteDump was when it failed. CI runs intermittently fail with
-// 0x800706F8 (ERROR_INVALID_USER_BUFFER) on self-dump tests and never
-// locally, so the failure message carries the last callback the writer made,
-// any memory reads it reported as failed and, when I/O tracing is on, the
-// file write that failed.
-struct DumpProgress
-{
-  ULONG lastCallbackType = 0;
-  ULONG64 lastCallbackSubject = 0;  // thread id or module base, when the callback has one
-  ULONG readFailureCount = 0;
-  ULONG64 firstFailedReadOffset = 0;
-  ULONG firstFailedReadBytes = 0;
-  HRESULT firstFailedReadStatus = S_OK;
-
-  bool ioTraced = false;
-  ULONG ioWriteCount = 0;
-  ULONG64 ioBytesWritten = 0;
-  ULONG64 failedWriteOffset = 0;
-  ULONG failedWriteBytes = 0;
-  HRESULT failedWriteStatus = S_OK;     // the single WriteFile dbghelp would have made
-  HRESULT chunkedRetryStatus = S_OK;    // the same bytes written again in 1 MiB pieces
-
-  void Reset() noexcept { *this = DumpProgress{}; }
-};
+using internal::DumpProgress;
 
 struct DumpCallbackContext
 {
@@ -505,6 +482,17 @@ BOOL CALLBACK MiniDumpCallback(
 
 }  // namespace
 
+namespace internal {
+
+std::wstring FormatDumpRetryFailure(const std::optional<DumpWriteFailure>& firstFailure)
+{
+  if (!firstFailure) {
+    return {};
+  }
+  return L"; first try failed with " + std::to_wstring(firstFailure->error) + L" (" + Hex(firstFailure->error) +
+    L", " + DescribeDumpProgress(firstFailure->progress) + L") and was retried with MiniDumpIgnoreInaccessibleMemory";
+}
+
 bool WriteDumpWithStreams(
   HANDLE process,
   std::uint32_t pid,
@@ -518,10 +506,14 @@ bool WriteDumpWithStreams(
   bool isProcessSnapshot,
   std::wstring* err,
   DumpObjectMemoryStats* objectMemory,
-  SecondFaultDumpInput* secondFault)
+  SecondFaultDumpInput* secondFault,
+  std::uint64_t* gameImageBase)
 {
   if (objectMemory) {
     *objectMemory = DumpObjectMemoryStats{};
+  }
+  if (gameImageBase) {
+    *gameImageBase = 0;
   }
   if (!process) {
     if (err) *err = L"Invalid process handle";
@@ -647,6 +639,9 @@ bool WriteDumpWithStreams(
   std::uint64_t gameEnd = 0;
   const bool gameImageKnown =
     !isProcessSnapshot && internal::GameImageRange(process, gameBase, gameEnd) && gameBase != 0;
+  if (gameImageBase && gameImageKnown) {
+    *gameImageBase = gameBase;
+  }
   if (secondFault || (isCrash && hasCommittedHeader &&
       committedHeader.crash_seq != 0u &&
       (committedHeader.crash_seq & 1u) == 0u)) {
@@ -752,6 +747,7 @@ bool WriteDumpWithStreams(
     ? skydiag::PathForIo(dumpPath + L".partial")
     : std::filesystem::path{};
   DWORD lastErr = ERROR_SUCCESS;
+  std::optional<DumpWriteFailure> firstFailure;
   for (int attempt = 0; attempt < 2; ++attempt) {
     HANDLE file = CreateFileW(
       secondFault ? temporaryPath.c_str() : dumpPath.c_str(),
@@ -762,7 +758,10 @@ bool WriteDumpWithStreams(
       FILE_ATTRIBUTE_NORMAL,
       nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-      if (err) *err = L"CreateFileW failed: " + std::to_wstring(GetLastError());
+      if (err) {
+        const DWORD openError = GetLastError();
+        *err = L"CreateFileW failed: " + std::to_wstring(openError) + FormatDumpRetryFailure(firstFailure);
+      }
       return false;
     }
 
@@ -829,6 +828,7 @@ bool WriteDumpWithStreams(
     if (!ShouldRetryDumpIgnoringInaccessibleMemory(static_cast<std::uint32_t>(dumpType), lastErr)) {
       break;
     }
+    firstFailure = DumpWriteFailure{lastErr, callbackContext.progress};
     dumpType = static_cast<MINIDUMP_TYPE>(dumpType | MiniDumpIgnoreInaccessibleMemory);
   }
 
@@ -841,9 +841,32 @@ bool WriteDumpWithStreams(
   }
   if (err) {
     *err = L"MiniDumpWriteDump failed: " + std::to_wstring(lastErr) + L" (" + Hex(lastErr) + L", " +
-      DescribeDumpProgress(callbackContext.progress) + L"; dbghelp " + DescribeLoadedDbgHelp() + L")";
+      DescribeDumpProgress(callbackContext.progress) + L"; dbghelp " + DescribeLoadedDbgHelp() + L")" +
+      FormatDumpRetryFailure(firstFailure);
   }
   return false;
+}
+
+}  // namespace internal
+
+bool WriteDumpWithStreams(
+  HANDLE process,
+  std::uint32_t pid,
+  const std::wstring& dumpPath,
+  const skydiag::SharedLayout* shmSnapshot,
+  std::size_t shmSnapshotBytes,
+  const std::string& wctJsonUtf8,
+  const std::string& pluginScanJson,
+  bool isCrash,
+  const DumpProfile& dumpProfile,
+  bool isProcessSnapshot,
+  std::wstring* err,
+  DumpObjectMemoryStats* objectMemory,
+  SecondFaultDumpInput* secondFault)
+{
+  return internal::WriteDumpWithStreams(
+    process, pid, dumpPath, shmSnapshot, shmSnapshotBytes, wctJsonUtf8, pluginScanJson, isCrash,
+    dumpProfile, isProcessSnapshot, err, objectMemory, secondFault, nullptr);
 }
 
 std::uint64_t ModuleUnwindMemoryBytes() noexcept
