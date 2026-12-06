@@ -45,6 +45,7 @@ enum class Doubt : std::uint8_t {
   kPluginData,       // the game was handling this plugin's data
   kSharedMod,        // a hook framework many mods run through
   kFreezeRunning,         // this mod's code was on the stuck thread
+  kMainThreadWaiter,
   kFreezeActivelyRunning, // running across WCT passes, as was another thread of its job pool
   kDeadlock,              // threads waiting on each other
   kProgram,          // the crash was inside external software
@@ -440,9 +441,10 @@ Lead GpuLead(std::wstring_view driver, i18n::ConfidenceLevel level, bool en)
 }
 
 // The freeze branches of BuildSummarySentence, in the same order.
-Lead FreezeLead(const AnalysisResult& r, bool en)
+Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
 {
-  const SuspectItem* suspect = FindFreezeDisplaySuspect(r);
+  const bool en = ctx.en;
+  const SuspectItem* suspect = FindFreezeDisplaySuspect(r, ctx);
   const SuspectItem* nonHookSuspect = nullptr;
   for (const auto& s : r.suspects) {
     if (IsActionableSuspect(s)) {
@@ -550,6 +552,12 @@ Lead FreezeLead(const AnalysisResult& r, bool en)
     if (wait.engine_wait_detail == "gpu_query_poll") {
       return GpuLead(L"", i18n::ConfidenceLevel::kLow, en);
     }
+    return lead;
+  }
+  if (ctx.mainThreadWaiter) {
+    lead = SuspectLead(r, *ctx.mainThreadWaiter, ctx.mainThreadWaiter->confidence_level);
+    lead.case_id = "main_thread_waiter";
+    lead.doubt = Doubt::kMainThreadWaiter;
     return lead;
   }
   if (suspect) {
@@ -702,6 +710,11 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
     case Doubt::kFreezeRunning:
       return en ? L"This mod was busy when the game froze, but it may only have been waiting for something else."
                 : L"게임이 멈출 때 이 모드가 동작 중이었지만, 다른 무언가를 기다리고 있었을 수도 있습니다.";
+    case Doubt::kMainThreadWaiter:
+      return en ? L"The game's main thread was waiting in a call made from this mod. The dump alone cannot tell "
+                  L"whether it was waiting for heavy work the mod started or for another thread."
+                : L"게임 메인 스레드가 이 모드의 코드에서 시작된 대기에 머물러 있었습니다. 이 모드가 시작한 무거운 작업을 "
+                  L"기다렸는지, 다른 스레드를 기다렸는지는 덤프만으로 알 수 없습니다.";
     case Doubt::kFreezeActivelyRunning:
       return en ? L"This mod's thread and another worker of the same kind were still running when the game froze, "
                   L"so this may have been normal work in progress."
@@ -1225,7 +1238,7 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
     return crash;
   }
 
-  const Lead lead = FreezeLead(r, en);
+  const Lead lead = FreezeLead(r, ctx);
   QuickAnswer freeze = Finish(kind, lead, en);
   if (lead.case_id == "engine_spin_nan") {
     const auto& mods = r.engine_spin.call_path_modules;

@@ -28,6 +28,7 @@ bool IsLockOwnerInGraphicsStack(const MainThreadLockOwnerInfo& owner);
 // the engine, in a plugin, in the graphics driver, or running code. Called for
 // freeze captures that are not modal-dialog waits.
 MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& frames);
+std::wstring DescribePluginWait(const MainThreadWaitInfo& wait, bool en);
 
 // The code before a Sleep call site (the caller frame's code_before, ending at
 // the return address) polls a Direct3D 11 query: a call through vtable slot

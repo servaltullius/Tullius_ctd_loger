@@ -27,6 +27,7 @@ constexpr const char* kFamilyResource = "resource_provider";
 constexpr const char* kFamilyHistory = "history_repeat";
 constexpr const char* kFamilyFirstChance = "first_chance_context";
 constexpr const char* kFamilyHangThreadGroup = "hang_thread_group";
+constexpr const char* kFamilyMainThreadWaiter = "main_thread_waiter";
 constexpr const char* kFamilyModalDialogOwner = "modal_dialog_owner";
 constexpr const char* kFamilyHookStubOwner = "hook_stub_owner";
 constexpr const char* kFamilyFreedHookOwner = "freed_hook_owner";
@@ -141,6 +142,9 @@ bool IsObjectRefOnlyClue(const CandidateRow& row)
 
 int StatusRank(const ActionableCandidate& candidate)
 {
+  if (candidate.status_id == "main_thread_waiter") {
+    return 5;
+  }
   if (candidate.status_id == "cross_validated") {
     return 4;
   }
@@ -254,7 +258,11 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
     (!hasCrashLoggerFrame || weakFrameStackOverlap) &&
     !hasCrashLoggerObjectRef;
 
-  if (conflict) {
+  if (HasFamily(candidate, kFamilyMainThreadWaiter)) {
+    candidate.status_id = "main_thread_waiter";
+    candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
+    candidate.cross_validated = false;
+  } else if (conflict) {
     candidate.status_id = "conflicting";
     candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
     candidate.cross_validated = false;
@@ -537,6 +545,23 @@ std::vector<ActionableCandidate> BuildCandidateConsensus(const std::vector<Candi
   std::unordered_map<std::wstring, CandidateRow> rowsByKey;
   rowsByKey.reserve(signals.size());
 
+  // A wait is attributed to one DLL. Keep other DLLs from the same MO2 mod
+  // and same-stem ESP references in the normal candidate rows. The full
+  // filename (including its dot) cannot collide with a canonical mod key.
+  const auto waiter = std::ranges::find(signals, kFamilyMainThreadWaiter, &CandidateSignal::family_id);
+  const auto waiterFile = waiter == signals.end() ? std::wstring{} : InvariantLower(waiter->module_filename);
+  const auto waiterStem = CanonicalCandidateKey(waiterFile);
+  const auto rowKey = [&](const CandidateSignal& signal) {
+    if (!waiterFile.empty() && signal.plugin_name.empty() && InvariantLower(signal.module_filename) == waiterFile) {
+      return waiterFile;
+    }
+    const auto key = CanonicalCandidateKey(signal.candidate_key);
+    // History stores the normalized stem without the original DLL filename.
+    if (signal.family_id == kFamilyHistory && signal.plugin_name.empty() && !waiterStem.empty() && key == waiterStem) {
+      return waiterFile;
+    }
+    return key;
+  };
   std::size_t signalIndex = 0;
   for (const auto& signal : signals) {
     ++signalIndex;
@@ -545,29 +570,30 @@ std::vector<ActionableCandidate> BuildCandidateConsensus(const std::vector<Candi
     if (signal.family_id == kFamilyCaptureQualityStack) {
       continue;
     }
-    const auto candidateKey = CanonicalCandidateKey(signal.candidate_key);
+    const auto candidateKey = rowKey(signal);
     if (candidateKey.empty() || signal.family_id.empty() || signal.weight == 0) {
       continue;
     }
 
     auto& row = rowsByKey[candidateKey];
+    const auto& identity = candidateKey == waiterFile ? *waiter : signal;
     if (row.first_signal == 0u) {
       row.first_signal = signalIndex;
     }
     if (row.candidate.display_name.empty()) {
-      row.candidate.display_name = signal.display_name;
+      row.candidate.display_name = identity.display_name;
     }
-    if (!signal.plugin_name.empty()) {
-      row.candidate.plugin_name = signal.plugin_name;
+    if (!identity.plugin_name.empty()) {
+      row.candidate.plugin_name = identity.plugin_name;
     }
-    if (!signal.mod_name.empty()) {
-      row.candidate.mod_name = signal.mod_name;
+    if (!identity.mod_name.empty()) {
+      row.candidate.mod_name = identity.mod_name;
     }
-    if (!signal.module_filename.empty()) {
-      row.candidate.module_filename = signal.module_filename;
+    if (!identity.module_filename.empty()) {
+      row.candidate.module_filename = identity.module_filename;
     }
-    if (!signal.detail.empty() && row.candidate.explanation.empty()) {
-      row.candidate.explanation = signal.detail;
+    if (!identity.detail.empty() && row.candidate.explanation.empty()) {
+      row.candidate.explanation = identity.detail;
     }
 
     auto& familyWeight = row.family_weight[signal.family_id];
@@ -581,7 +607,7 @@ std::vector<ActionableCandidate> BuildCandidateConsensus(const std::vector<Candi
   std::wstring topStackKey;
   std::uint32_t topStackWeight = 0;
   for (const auto& signal : signals) {
-    const auto candidateKey = CanonicalCandidateKey(signal.candidate_key);
+    const auto candidateKey = rowKey(signal);
     if (candidateKey.empty()) {
       continue;
     }

@@ -39,6 +39,7 @@ internal sealed partial class MainWindowViewModel
 
     private string DescribeActionableCandidateLabel(ActionableCandidateItem candidate) => candidate.StatusId switch
     {
+        "main_thread_waiter" => T("Module on the main-thread wait path", "메인 스레드 대기가 시작된 모듈"),
         "cross_validated" => T("Cross-validated candidate", "교차검증된 후보"),
         "conflicting" => T("Conflicting candidates", "복수 후보"),
         "reference_clue" => !HasFamily(candidate, "crash_logger_object_ref") &&
@@ -51,6 +52,10 @@ internal sealed partial class MainWindowViewModel
 
     private string DescribeEvidenceAgreement(ActionableCandidateItem candidate)
     {
+        if (candidate.StatusId == "main_thread_waiter")
+        {
+            return candidate.Confidence;
+        }
         if (candidate.StatusId == "conflicting" || candidate.HasConflict)
         {
             return T("Signals disagree", "신호 충돌");
@@ -170,6 +175,10 @@ internal sealed partial class MainWindowViewModel
 
     private string BuildCrashLoggerContextLabel(AnalysisSummary summary)
     {
+        if (summary.ActionableCandidates.FirstOrDefault()?.StatusId == "main_thread_waiter")
+        {
+            return T("Main-thread wait", "메인 스레드 대기");
+        }
         if (summary.ActionableCandidates.Count > 0 &&
             IsStrongStandaloneCallstackCandidate(summary.ActionableCandidates[0]))
         {
@@ -197,6 +206,10 @@ internal sealed partial class MainWindowViewModel
 
     private string BuildCrashLoggerContextSummary(AnalysisSummary summary)
     {
+        if (summary.ActionableCandidates.FirstOrDefault()?.StatusId == "main_thread_waiter")
+        {
+            return BuildCandidateDisplayName(summary.ActionableCandidates[0]);
+        }
         var dllGuidance = T("DLL guidance", "DLL 점검 안내");
 
         if (summary.ActionableCandidates.Count > 0 &&
@@ -394,6 +407,7 @@ internal sealed partial class MainWindowViewModel
 
     private string DescribeFamily(string familyId) => familyId switch
     {
+        "main_thread_waiter" => T("Main-thread wait on the call stack", "콜스택에서 확인한 메인 스레드 대기"),
         "crash_logger_frame" => T("Crash Logger frame", "Crash Logger 프레임"),
         "crash_logger_object_ref" => T("CrashLogger object ref", "CrashLogger 오브젝트 참조"),
         "actionable_stack" => T("actionable stack", "스택 분석"),

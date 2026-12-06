@@ -690,8 +690,11 @@ bool IsActionableSuspect(const SuspectItem& s)
          !minidump::IsGameExeModule(s.module_filename);
 }
 
-const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r)
+const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r, const EvidenceBuildContext& ctx)
 {
+  if (ctx.mainThreadWaiter) {
+    return &*ctx.mainThreadWaiter;
+  }
   if (r.suspects.empty()) {
     return nullptr;
   }
@@ -817,6 +820,9 @@ std::wstring DescribeCandidateFamily(std::string_view familyId, bool en)
   }
   if (familyId == "actionable_stack") {
     return en ? L"actionable stack" : L"스택 분석";
+  }
+  if (familyId == "main_thread_waiter") {
+    return en ? L"main-thread wait on the call stack" : L"콜스택에서 확인한 메인 스레드 대기";
   }
   if (familyId == "resource_provider") {
     return en ? L"near resource provider" : L"근처 리소스 제공 모드";
