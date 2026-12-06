@@ -231,6 +231,11 @@ if(WIN32)
     COMMAND skydiag_freeze_context_report_tests
   )
 
+  add_executable(skydiag_main_thread_hook_waiter_tests main_thread_hook_waiter_tests.cpp)
+  target_include_directories(skydiag_main_thread_hook_waiter_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src")
+  target_link_libraries(skydiag_main_thread_hook_waiter_tests PRIVATE SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_main_thread_hook_waiter_tests COMMAND skydiag_main_thread_hook_waiter_tests)
+
   add_executable(skydiag_display_changes_report_tests display_changes_report_tests.cpp)
   target_include_directories(skydiag_display_changes_report_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src")
   target_link_libraries(skydiag_display_changes_report_tests PRIVATE SkyrimDiagDumpToolCore)

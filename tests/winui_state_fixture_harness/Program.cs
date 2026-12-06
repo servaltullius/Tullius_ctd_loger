@@ -358,6 +358,7 @@ internal static class Program
             await CheckDumpIdentityReuseAndSharedRead(root);
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
             await CheckProcessExitPresentation(root);
+            await CheckMainThreadWaiterPresentation(root, identityA);
 
             Console.WriteLine("winui_state_fixture_harness: OK");
             return 0;
@@ -979,6 +980,41 @@ internal static class Program
             }
             Require(!community.Contains("CTD Report") && !clipboard.Contains("Inferred mod"),
                 "sharing names no in-play crash or suspected mod");
+        }
+    }
+
+    private static async Task CheckMainThreadWaiterPresentation(string root, DumpIdentityContract identity)
+    {
+        const string module = "CommunityShaders.dll";
+        var path = Path.Combine(root, "waiter-summary.json");
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        node["analysis"]!["is_crash_like"] = false;
+        node["analysis"]!["is_hang_like"] = true;
+        foreach (var korean in new[] { false, true })
+        {
+            var grade = korean ? "중간" : "Medium";
+            node["actionable_candidates"] = new JsonArray(new JsonObject
+            {
+                ["status_id"] = "main_thread_waiter",
+                ["confidence"] = grade,
+                ["module_filename"] = module,
+                ["primary_identifier"] = module,
+                ["supporting_families"] = new JsonArray("main_thread_waiter"),
+            });
+            await File.WriteAllTextAsync(path, node.ToJsonString());
+            var vm = new MainWindowViewModel(isKorean: korean);
+            vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            Require(vm.Suspects.Count == 1 && vm.Suspects[0].Module == module && vm.Suspects[0].Confidence == grade,
+                "the main-thread wait row must show the module and its confidence");
+            foreach (var text in new[] { vm.BuildCommunityShareText(), vm.BuildSummaryClipboardText() })
+            {
+                Require(text is not null && text.Contains((korean ? "메인 스레드 대기: " : "Main-thread wait: ") + module) &&
+                        !text.Contains(korean ? "CrashLogger 기준:" : "CrashLogger context:"),
+                    "shared evidence must identify the main-thread wait");
+                Require(text!.Contains(korean ? "근거 합의: 콜스택에서 확인한 메인 스레드 대기"
+                                              : "Evidence agreement: Main-thread wait on the call stack"),
+                    "shared evidence agreement must describe the wait on the call stack");
+            }
         }
     }
 
