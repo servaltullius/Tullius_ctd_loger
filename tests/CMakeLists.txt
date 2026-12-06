@@ -1196,6 +1196,10 @@ if(WIN32)
   add_test(NAME skydiag_helper_second_fault_runtime_tests
     COMMAND skydiag_helper_false_positive_runtime_tests --second-fault)
 
+  add_executable(skydiag_crash_dump_diagnostics_tests crash_dump_diagnostics_tests.cpp)
+  target_link_libraries(skydiag_crash_dump_diagnostics_tests PRIVATE skydiag_helper_runtime_test_support)
+  add_test(NAME skydiag_crash_dump_diagnostics_tests COMMAND skydiag_crash_dump_diagnostics_tests)
+
   add_executable(skydiag_helper_hang_runtime_tests
     helper_hang_runtime_tests.cpp
   )
