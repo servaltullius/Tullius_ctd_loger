@@ -4,26 +4,16 @@ internal static class DumpDiscoveryService
 {
     private const string DefaultOutputSubfolderName = "Tullius Ctd Logs";
 
-    private enum DumpSearchRootKind
+    private static readonly HashSet<string> s_cacheDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        Learned,
-        Registered,
-        Automatic,
-    }
+        ".skydiag-analysis",
+        ".skydiag-triage",
+        ".skydiag-locks",
+    };
 
-    private sealed record DumpSearchRoot(string Path, DumpSearchRootKind Kind, string SourceLabel, bool IsRemovable);
+    private sealed record DumpSearchRoot(string Path, string SourceLabel, bool IsRemovable);
     private sealed record DumpFileCandidate(string FullPath, string DirectoryPath, string SourceLabel, DateTime LastWriteTimeLocal, long SizeBytes);
     private sealed record HelperLayout(string HelperDirectoryPath, string HelperIniPath);
-
-    public static IReadOnlyList<DumpDiscoveryItem> DiscoverRecentDumps(
-        DumpDiscoveryState state,
-        string? currentDumpPath,
-        bool isKorean,
-        int maxResults = 30)
-    {
-        var roots = BuildSearchRoots(state, currentDumpPath, isKorean);
-        return DiscoverRecentDumpsFromRoots(roots, isKorean, maxResults);
-    }
 
     public static (IReadOnlyList<DumpDiscoveryItem> RecentDumps, IReadOnlyList<DumpSearchLocationItem> SearchLocations)
         DiscoverRecentDumpsAndLocations(
@@ -32,7 +22,7 @@ internal static class DumpDiscoveryService
             bool isKorean,
             int maxResults = 30)
     {
-        var roots = BuildSearchRoots(state, currentDumpPath, isKorean);
+        var roots = BuildSearchRoots(state, isKorean);
         return (
             DiscoverRecentDumpsFromRoots(roots, isKorean, maxResults),
             BuildSearchLocationItemsFromRoots(roots));
@@ -104,14 +94,6 @@ internal static class DumpDiscoveryService
             .ToList();
     }
 
-    public static IReadOnlyList<DumpSearchLocationItem> BuildSearchLocationItems(
-        DumpDiscoveryState state,
-        string? currentDumpPath,
-        bool isKorean)
-    {
-        return BuildSearchLocationItemsFromRoots(BuildSearchRoots(state, currentDumpPath, isKorean));
-    }
-
     private static IReadOnlyList<DumpSearchLocationItem> BuildSearchLocationItemsFromRoots(
         IReadOnlyList<DumpSearchRoot> roots)
     {
@@ -144,7 +126,7 @@ internal static class DumpDiscoveryService
             return false;
         }
 
-        foreach (var root in BuildSearchRoots(state, currentDumpPath: null, isKorean: false))
+        foreach (var root in BuildSearchRoots(state, isKorean: false))
         {
             if (IsPathWithinRoot(directoryPath, root.Path))
             {
@@ -157,13 +139,12 @@ internal static class DumpDiscoveryService
 
     private static IReadOnlyList<DumpSearchRoot> BuildSearchRoots(
         DumpDiscoveryState state,
-        string? currentDumpPath,
         bool isKorean)
     {
         var roots = new List<DumpSearchRoot>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void addRoot(string path, DumpSearchRootKind kind, string sourceLabel, bool isRemovable)
+        void addRoot(string path, string sourceLabel, bool isRemovable)
         {
             if (string.IsNullOrWhiteSpace(path))
             {
@@ -186,22 +167,22 @@ internal static class DumpDiscoveryService
                 return;
             }
 
-            roots.Add(new DumpSearchRoot(normalized, kind, sourceLabel, isRemovable));
+            roots.Add(new DumpSearchRoot(normalized, sourceLabel, isRemovable));
         }
 
         foreach (var root in state.LearnedRoots)
         {
-            addRoot(root, DumpSearchRootKind.Learned, isKorean ? "최근 성공 출력 위치" : "Recent output location", true);
+            addRoot(root, isKorean ? "최근 성공 출력 위치" : "Recent output location", true);
         }
 
         foreach (var root in state.RegisteredRoots)
         {
-            addRoot(root, DumpSearchRootKind.Registered, isKorean ? "등록된 출력 위치" : "Saved output location", true);
+            addRoot(root, isKorean ? "등록된 출력 위치" : "Saved output location", true);
         }
 
         foreach (var automaticRoot in BuildAutomaticOutputRoots(isKorean))
         {
-            addRoot(automaticRoot.Path, automaticRoot.Kind, automaticRoot.SourceLabel, automaticRoot.IsRemovable);
+            addRoot(automaticRoot.Path, automaticRoot.SourceLabel, automaticRoot.IsRemovable);
         }
 
         return roots;
@@ -219,7 +200,6 @@ internal static class DumpDiscoveryService
         {
             roots.Add(new DumpSearchRoot(
                 configuredOutputRoot,
-                DumpSearchRootKind.Automatic,
                 isKorean ? "설정된 OutputDir" : "Configured OutputDir",
                 false));
         }
@@ -262,7 +242,7 @@ internal static class DumpDiscoveryService
         {
             if (Directory.Exists(candidate))
             {
-                roots.Add(new DumpSearchRoot(candidate, DumpSearchRootKind.Automatic, label, false));
+                roots.Add(new DumpSearchRoot(candidate, label, false));
             }
         }
 
@@ -348,12 +328,10 @@ internal static class DumpDiscoveryService
             {
                 new DumpSearchRoot(
                     Path.Combine(mo2BaseDirectory, "overwrite", "SKSE", "Plugins", "Tullius Ctd Logs"),
-                    DumpSearchRootKind.Automatic,
                     "MO2 overwrite",
                     false),
                 new DumpSearchRoot(
                     Path.Combine(mo2BaseDirectory, "overwrite", "SKSE", "Plugins"),
-                    DumpSearchRootKind.Automatic,
                     isKorean ? "기존 기본 출력 위치" : "Legacy default output folder",
                     false),
             };
@@ -363,12 +341,10 @@ internal static class DumpDiscoveryService
         {
             new DumpSearchRoot(
                 Path.Combine(layout.HelperDirectoryPath, DefaultOutputSubfolderName),
-                DumpSearchRootKind.Automatic,
                 isKorean ? "기본 출력 위치" : "Default output folder",
                 false),
             new DumpSearchRoot(
                 layout.HelperDirectoryPath,
-                DumpSearchRootKind.Automatic,
                 isKorean ? "기존 기본 출력 위치" : "Legacy default output folder",
                 false),
         };
@@ -521,7 +497,10 @@ internal static class DumpDiscoveryService
 
             foreach (var subdirectory in subdirectories)
             {
-                pending.Push(subdirectory);
+                if (!s_cacheDirectoryNames.Contains(Path.GetFileName(subdirectory)))
+                {
+                    pending.Push(subdirectory);
+                }
             }
         }
     }

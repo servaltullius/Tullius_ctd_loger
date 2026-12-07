@@ -1,0 +1,77 @@
+using System.Text.Json;
+using static SkyrimDiagDumpToolWinUI.ViewerJson;
+
+namespace SkyrimDiagDumpToolWinUI;
+
+internal sealed partial class AnalysisSummary
+{
+    private static List<SuspectItem> ParseSuspects(JsonElement root)
+    {
+        return ParseObjectArray(root, "suspects", item =>
+        {
+            var filename = ReadString(item, "module_filename");
+            var path = ReadString(item, "module_path");
+            return new SuspectItem(
+                ReadString(item, "confidence"),
+                FirstNonEmpty(filename, path, ReadString(item, "inferred_mod_name")),
+                ReadString(item, "reason"))
+            {
+                ModuleFilename = FirstNonEmpty(filename, Path.GetFileName(path.Replace('\\', '/'))),
+            };
+        });
+    }
+
+    private static List<ActionableCandidateItem> ParseActionableCandidates(JsonElement root)
+    {
+        return ParseObjectArray(root, "actionable_candidates", item => new ActionableCandidateItem(
+            ReadString(item, "status_id"),
+            ReadString(item, "confidence"),
+            ReadString(item, "display_name"),
+            ReadString(item, "primary_identifier"),
+            ReadString(item, "secondary_label"),
+            ReadString(item, "plugin_name"),
+            ReadString(item, "mod_name"),
+            ReadString(item, "module_filename"),
+            ReadString(item, "explanation"),
+            ReadInt32(item, "family_count"),
+            ReadBool(item, "cross_validated"),
+            ReadBool(item, "has_conflict"),
+            ReadBool(item, "standalone_callstack"),
+            ParseStringArray(item, "supporting_families"),
+            ParseStringArray(item, "conflicting_families")));
+    }
+
+    private static List<ResourceViewItem> ParseResources(JsonElement root)
+    {
+        return ParseObjectArray(root, "resources", item =>
+        {
+            var providers = ParseStringArray(item, "providers");
+            var kind = ReadString(item, "kind");
+            return new ResourceViewItem(
+                string.IsNullOrWhiteSpace(kind) ? "resource" : kind,
+                ReadString(item, "path"),
+                providers.Count == 0 ? "-" : string.Join(", ", providers),
+                ReadBool(item, "is_conflict") ? "conflict" : "");
+        });
+    }
+
+    private static QuickAnswerItem? ParseQuickAnswer(JsonElement root)
+    {
+        var quickAnswerElement = root.TryGetProperty("quick_answer", out var quickAnswerTemp)
+            && quickAnswerTemp.ValueKind == JsonValueKind.Object ? quickAnswerTemp : default;
+        return quickAnswerElement.ValueKind == JsonValueKind.Object &&
+               !string.IsNullOrWhiteSpace(ReadString(quickAnswerElement, "headline"))
+            ? new QuickAnswerItem(
+                ReadString(quickAnswerElement, "kind"),
+                ReadString(quickAnswerElement, "case"),
+                ReadString(quickAnswerElement, "suspect_mod"),
+                ReadString(quickAnswerElement, "suspect_file"),
+                ReadString(quickAnswerElement, "likelihood"),
+                ReadString(quickAnswerElement, "likelihood_text"),
+                ReadString(quickAnswerElement, "headline"),
+                ReadString(quickAnswerElement, "action"),
+                ReadString(quickAnswerElement, "why_not_certain"),
+                ReadString(quickAnswerElement, "how_it_crashed"))
+            : null;
+    }
+}

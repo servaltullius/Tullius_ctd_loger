@@ -1,5 +1,3 @@
-using System.Linq;
-
 namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class MainWindowViewModel
@@ -75,7 +73,7 @@ internal sealed partial class MainWindowViewModel
             return T("Main-thread + stable worker group", "메인 스레드 + 정지 워커 그룹");
         }
 
-        if (IsStrongStandaloneCallstackCandidate(candidate))
+        if (candidate.StandaloneCallstack)
         {
             return T("Tullius callstack first", "Tullius 콜스택 우선");
         }
@@ -189,7 +187,7 @@ internal sealed partial class MainWindowViewModel
             return T("Main-thread wait", "메인 스레드 대기");
         }
         if (summary.ActionableCandidates.Count > 0 &&
-            IsStrongStandaloneCallstackCandidate(summary.ActionableCandidates[0]))
+            summary.ActionableCandidates[0].StandaloneCallstack)
         {
             return T("Tullius callstack", "Tullius 콜스택");
         }
@@ -222,7 +220,7 @@ internal sealed partial class MainWindowViewModel
         var dllGuidance = T("DLL guidance", "DLL 점검 안내");
 
         if (summary.ActionableCandidates.Count > 0 &&
-            IsStrongStandaloneCallstackCandidate(summary.ActionableCandidates[0]))
+            summary.ActionableCandidates[0].StandaloneCallstack)
         {
             return _isKorean
                 ? $"{BuildPrimaryCandidateValue(summary)} — Tullius 콜스택 첫 후보 — {dllGuidance}"
@@ -259,7 +257,7 @@ internal sealed partial class MainWindowViewModel
 
         if (summary.CulpritRef is { } topRef)
         {
-            var espName = FirstNonEmpty(
+            var espName = AnalysisSummary.FirstNonEmpty(
                 topRef.EspName,
                 summary.InferredModName,
                 T("CrashLogger object ref", "CrashLogger 오브젝트 참조"));
@@ -292,7 +290,7 @@ internal sealed partial class MainWindowViewModel
             return BuildPrimaryCandidateValue(summary);
         }
 
-        var observedFrame = FirstNonEmpty(
+        var observedFrame = AnalysisSummary.FirstNonEmpty(
             summary.CrashLoggerDirectFaultModule,
             summary.CrashLoggerFirstActionableProbableModule,
             summary.CrashLoggerProbableStreakModule);
@@ -323,13 +321,6 @@ internal sealed partial class MainWindowViewModel
         return T(
             "This capture has limited crash-context details.",
             "이번 캡처에는 크래시 컨텍스트 정보가 제한적입니다.");
-    }
-
-    // The analyzer decides (stack weight, not the total score this used to
-    // compare), so the label and the next action match the report.
-    private static bool IsStrongStandaloneCallstackCandidate(ActionableCandidateItem candidate)
-    {
-        return candidate.StandaloneCallstack;
     }
 
     private string BuildFamilySummary(ActionableCandidateItem candidate)
@@ -369,7 +360,7 @@ internal sealed partial class MainWindowViewModel
 
     private string BuildCandidateDisplayName(ActionableCandidateItem candidate)
     {
-        return FirstNonEmpty(
+        return AnalysisSummary.FirstNonEmpty(
             candidate.PrimaryIdentifier,
             candidate.DisplayName,
             candidate.PluginName,
@@ -429,7 +420,7 @@ internal sealed partial class MainWindowViewModel
         _ => familyId,
     };
 
-    public string BuildEspRefReason(CrashLoggerRefItem espRef)
+    private string BuildEspRefReason(CrashLoggerRefItem espRef)
     {
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(espRef.ObjectType))
@@ -447,7 +438,7 @@ internal sealed partial class MainWindowViewModel
             : string.Join(" — ", parts);
     }
 
-    public string MapRelevanceToConfidence(int score)
+    private string MapRelevanceToConfidence(int score)
     {
         if (score >= 16) return T("ESP ref (high)", "ESP 참조 (높음)");
         if (score >= 10) return T("ESP ref", "ESP 참조");

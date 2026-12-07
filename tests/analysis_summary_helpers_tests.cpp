@@ -11,7 +11,9 @@ using skydiag::tests::source_guard::ReadAllText;
 int main()
 {
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-  const auto src = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.cs");
+  const auto src = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.cs") +
+    ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.Parsing.cs") +
+    ReadAllText(repoRoot / "dump_tool_winui" / "ViewerJson.cs");
 
   // Verify new helpers exist
   assert(src.find("ParseStringArray") != std::string::npos && "ParseStringArray helper missing");
