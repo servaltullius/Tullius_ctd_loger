@@ -109,17 +109,18 @@ inline std::filesystem::path MakeTempDir(const wchar_t* prefix)
   const DWORD tempPathLen = GetTempPathW(MAX_PATH, tempPath);
   Require(tempPathLen > 0 && tempPathLen < MAX_PATH, "GetTempPathW failed");
 
-  wchar_t tempFile[MAX_PATH]{};
-  const UINT uniqueResult = GetTempFileNameW(tempPath, prefix, 0, tempFile);
-  Require(uniqueResult != 0, "GetTempFileNameW failed");
-
-  std::error_code ec;
-  std::filesystem::remove(tempFile, ec);
-  ec.clear();
-  std::filesystem::create_directories(tempFile, ec);
-  Require(!ec, "Failed to create temp directory");
-  CurrentTestDir() = tempFile;
-  return tempFile;
+  // Claim the directory itself. Removing a reserved temp file first gave
+  // concurrent captures a chance to take the same name and mix their dumps.
+  const std::wstring shortPrefix(std::wstring_view(prefix).substr(0, 3));
+  for (auto suffix = GetTickCount64(); ; ++suffix) {
+    const auto dir = std::filesystem::path(tempPath) / (shortPrefix + std::to_wstring(suffix) + L".tmp");
+    if (CreateDirectoryW(dir.c_str(), nullptr)) {
+      CurrentTestDir() = dir;
+      return dir;
+    }
+    const DWORD error = GetLastError();
+    Require(error == ERROR_ALREADY_EXISTS, "CreateDirectoryW failed, error " + std::to_string(error));
+  }
 }
 
 inline std::string ReadAllTextUtf8(const std::filesystem::path& path)

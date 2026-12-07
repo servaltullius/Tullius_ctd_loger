@@ -103,11 +103,20 @@ void TestModalDialogHangIsClassifiedAndAttributedToDialogCaller()
   const auto outBase = MakeTempDir(L"skydiag_modal_dialog_hang_e2e");
   ClearLog(outBase);
 
+  // Keep the real MessageBox visible to the capture thread while desktop input
+  // and title-based cleanup in other test processes cannot dismiss it.
+  const HDESK originalDesktop = GetThreadDesktop(GetCurrentThreadId());
+  const std::wstring desktopName = L"SkyrimDiagModalHang-" + std::to_wstring(GetCurrentProcessId());
+  const HDESK desktop = CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, GENERIC_READ | GENERIC_WRITE, nullptr);
+  Require(desktop != nullptr, "Could not create the modal hang test desktop");
+  Require(SetThreadDesktop(desktop), "Could not attach the capture thread to the test desktop");
+
   DWORD dialogTid = 0;
   DialogThreadResult box;
   HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   Require(started != nullptr, "CreateEventW failed");
   std::thread dialogThread([&]() {
+    Require(SetThreadDesktop(desktop), "Could not attach the MessageBox thread to the test desktop");
     dialogTid = GetCurrentThreadId();
     SetEvent(started);
     const int result =
@@ -142,12 +151,17 @@ void TestModalDialogHangIsClassifiedAndAttributedToDialogCaller()
   HangCaptureState state{};
   if (dialogVisible) {
     ExecuteConfirmedHangCapture(MakeTestConfig(), proc, outBase, decision, 0u, &pendingViewer, &state);
+    if (box.returned.load()) {
+      skydiag::tests::runtime::Fail("MessageBoxW returned before test cleanup, result " + std::to_string(box.result.load()));
+    }
   }
 
   Require(
     skydiag::tests::runtime::CloseDialogAndJoin(dialogThread, kDialogTitle), "Test MessageBox did not close");
   ShutdownRetentionWorker();
   CloseAttachedProcess(&proc);
+  Require(SetThreadDesktop(originalDesktop), "Could not restore the capture thread's desktop");
+  Require(CloseDesktop(desktop), "Could not close the modal hang test desktop");
 
   Require(dialogVisible, missingDialog);
   Require(
