@@ -1,8 +1,8 @@
 #include "TroubleshootingGuide.h"
+#include "FileRead.h"
 #include "Utf.h"
 
 #include <cstdio>
-#include <fstream>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -79,12 +79,11 @@ bool TroubleshootingGuideDatabase::LoadFromJson(const std::filesystem::path& jso
   m_guides.clear();
 
   try {
-    std::ifstream f(jsonPath);
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(jsonPath, /*allowExceptions=*/true);
+    if (!document) {
       return false;
     }
-
-    const auto j = nlohmann::json::parse(f, nullptr, /*allow_exceptions=*/true);
+    const auto& j = *document;
     if (!j.is_object() ||
         !j.contains("version") ||
         !j["version"].is_number_integer() ||

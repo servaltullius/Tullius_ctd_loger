@@ -1,4 +1,5 @@
 #include "ModalDialogWait.h"
+#include "I18nCore.h"
 
 #include <algorithm>
 #include <array>
@@ -8,17 +9,6 @@
 
 namespace skydiag::dump_tool {
 namespace {
-
-std::wstring LowerAscii(std::wstring_view value)
-{
-  std::wstring out(value);
-  for (auto& ch : out) {
-    if (ch >= L'A' && ch <= L'Z') {
-      ch = static_cast<wchar_t>(ch + (L'a' - L'A'));
-    }
-  }
-  return out;
-}
 
 constexpr std::array<std::wstring_view, 19> kUser32ModalApis = {
   // Exported entry points (resolvable from export tables without PDBs).
@@ -53,7 +43,7 @@ constexpr std::array<std::wstring_view, 2> kComctl32ModalApis = {
 // account name from user-profile paths the same way module paths are redacted.
 std::wstring RedactUserProfileSegments(const std::wstring& text)
 {
-  const std::wstring lower = LowerAscii(text);
+  const std::wstring lower = i18n::WideAsciiLower(text);
   constexpr std::wstring_view kMarkers[] = { L"\\users\\", L"/users/" };
   std::wstring out;
   out.reserve(text.size());
@@ -159,7 +149,7 @@ bool ContainsFileNameToken(std::wstring_view lowerText, std::wstring_view lowerN
 // "Foo.dll" names quoted in the text (a path keeps only its file name).
 void AppendQuotedDllNames(std::wstring_view text, std::vector<std::wstring>* out)
 {
-  const std::wstring lower = LowerAscii(text);
+  const std::wstring lower = i18n::WideAsciiLower(text);
   constexpr std::wstring_view kDll = L".dll";
   std::size_t pos = lower.find(kDll);
   while (pos != std::wstring::npos) {
@@ -174,9 +164,9 @@ void AppendQuotedDllNames(std::wstring_view text, std::vector<std::wstring>* out
       }
       if (start < pos) {
         std::wstring name(text.substr(start, end - start));
-        const std::wstring lowerName = LowerAscii(name);
+        const std::wstring lowerName = i18n::WideAsciiLower(name);
         const bool seen = std::any_of(out->begin(), out->end(),
-          [&](const std::wstring& existing) { return LowerAscii(existing) == lowerName; });
+          [&](const std::wstring& existing) { return i18n::WideAsciiLower(existing) == lowerName; });
         if (!seen) {
           out->push_back(std::move(name));
         }
@@ -192,14 +182,14 @@ std::vector<const ModalLoadedModule*> FindNamedLoadedModules(
   const std::vector<ModalLoadedModule>& modules)
 {
   std::vector<const ModalLoadedModule*> out;
-  const std::wstring lowerText = LowerAscii(text);
+  const std::wstring lowerText = i18n::WideAsciiLower(text);
   for (const auto& module : modules) {
     if (module.is_system || module.is_game_exe || module.filename.empty()) {
       continue;
     }
-    const std::wstring lowerName = LowerAscii(module.filename);
+    const std::wstring lowerName = i18n::WideAsciiLower(module.filename);
     const bool seen = std::any_of(out.begin(), out.end(),
-      [&](const ModalLoadedModule* existing) { return LowerAscii(existing->filename) == lowerName; });
+      [&](const ModalLoadedModule* existing) { return i18n::WideAsciiLower(existing->filename) == lowerName; });
     if (!seen && ContainsFileNameToken(lowerText, lowerName)) {
       out.push_back(&module);
     }
@@ -234,7 +224,7 @@ void ResolveDialogNamedModule(const std::vector<ModalLoadedModule>& modules, Mod
     info->named_module_source = inTitle.empty() ? "text" : "title";
     info->named_module_version_issue =
       !info->address_library_issue.empty() || DialogTextReportsUnsupportedGameVersion(info->dialog_text);
-    const bool exactTitle = LowerAscii(TrimSpaces(info->dialog_title)) == LowerAscii(module.filename);
+    const bool exactTitle = i18n::WideAsciiLower(TrimSpaces(info->dialog_title)) == i18n::WideAsciiLower(module.filename);
     info->named_module_level = (exactTitle || info->named_module_version_issue) ? i18n::ConfidenceLevel::kHigh
                                                                                 : i18n::ConfidenceLevel::kMedium;
     return;
@@ -249,10 +239,10 @@ void ResolveDialogNamedModule(const std::vector<ModalLoadedModule>& modules, Mod
   AppendQuotedDllNames(info->dialog_title, &quoted);
   AppendQuotedDllNames(info->dialog_text, &quoted);
   for (auto& name : quoted) {
-    const std::wstring lowerName = LowerAscii(name);
+    const std::wstring lowerName = i18n::WideAsciiLower(name);
     // A loaded system or game module is no mod and is not "missing" either.
     const bool loaded = std::any_of(modules.begin(), modules.end(),
-      [&](const ModalLoadedModule& module) { return LowerAscii(module.filename) == lowerName; });
+      [&](const ModalLoadedModule& module) { return i18n::WideAsciiLower(module.filename) == lowerName; });
     if (!loaded) {
       info->named_unloaded_modules.push_back(std::move(name));
     }
@@ -266,7 +256,7 @@ bool IsModalDialogApiFrame(const ModalStackFrame& frame)
   if (!frame.has_module || frame.symbol.empty() || frame.displacement > kModalApiMaxDisplacement) {
     return false;
   }
-  const auto module = LowerAscii(frame.module_filename);
+  const auto module = i18n::WideAsciiLower(frame.module_filename);
   if (module == L"user32.dll") {
     return ContainsName(kUser32ModalApis, frame.symbol);
   }
@@ -341,7 +331,7 @@ std::string ClassifyAddressLibraryDialogText(std::wstring_view text)
     L"failed to locate an appropriate address library",
     L"failed to open address library file",
   };
-  const auto lower = LowerAscii(text);
+  const auto lower = i18n::WideAsciiLower(text);
   for (const auto needle : kPluginIncompatible) {
     if (lower.find(needle) != std::wstring::npos) {
       return "plugin_incompatible";
@@ -360,7 +350,7 @@ bool DialogTextReportsUnsupportedGameVersion(std::wstring_view text)
   if (!ClassifyAddressLibraryDialogText(text).empty()) {
     return true;
   }
-  const auto lower = LowerAscii(text);
+  const auto lower = i18n::WideAsciiLower(text);
   const auto has = [&](std::wstring_view needle) { return lower.find(needle) != std::wstring::npos; };
   const bool unsupported = has(L"not support") || has(L"unsupported") || has(L"incompatible") ||
     has(L"not compatible");

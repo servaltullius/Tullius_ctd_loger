@@ -113,9 +113,12 @@ static void Test_EntryPointsDefaultToTheDisplayLanguage()
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
   for (const auto* file : { "DumpToolCliMain.cpp", "NativeApi.cpp" }) {
     const auto src = ReadAllText(repoRoot / "dump_tool" / "src" / file);
-    assert(src.find("LanguageFromWindowsUiLangId(GetUserDefaultUILanguage())") != std::string::npos &&
-           "an entry point without a language must follow the display language");
+    assert(src.find("BuildAnalyzeOptions(") != std::string::npos &&
+           "both entry points must use the shared language default");
   }
+  const auto startup = ReadAllText(repoRoot / "dump_tool" / "src" / "DumpToolStartupUtil.h");
+  assert(startup.find("LanguageFromWindowsUiLangId(GetUserDefaultUILanguage())") != std::string::npos &&
+         "an entry point without a language must follow the display language");
 }
 
 int main()

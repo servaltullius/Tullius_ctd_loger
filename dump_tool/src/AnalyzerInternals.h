@@ -6,12 +6,14 @@
 #include "MainThreadWait.h"
 #include "ModalDialogWait.h"
 #include "WctTypes.h"
+#include "Utf.h"
 
 #include <Windows.h>
 
 #include <DbgHelp.h>
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -34,6 +36,24 @@ inline bool IsCrashLoggerModuleName(std::wstring_view filename)
 {
   const auto lower = minidump::WideLower(filename);
   return lower == L"crashlogger.dll" || lower == L"crashloggersse.dll";
+}
+
+inline std::wstring DecodePackedShortText(std::uint64_t b, std::uint64_t c, std::uint64_t d)
+{
+  char bytes[24]{};
+  std::memcpy(bytes, &b, sizeof(b));
+  std::memcpy(bytes + sizeof(b), &c, sizeof(c));
+  std::memcpy(bytes + sizeof(b) + sizeof(c), &d, sizeof(d));
+  bytes[23] = '\0';
+  return WidenBytes(bytes);
+}
+
+inline bool IsActionableModuleName(std::wstring_view moduleName)
+{
+  return !moduleName.empty() &&
+         !minidump::IsSystemishModule(moduleName) &&
+         !minidump::IsExternalSoftwareModule(moduleName) &&
+         !minidump::IsGameExeModule(moduleName);
 }
 
 std::wstring EventTypeName(std::uint16_t t);
@@ -120,8 +140,6 @@ std::vector<std::uint32_t> FindThreadsWithNearStackModule(
   std::wstring_view moduleFilename,
   std::size_t maxSlots,
   std::wstring_view modulePath = {});
-
-bool TryReadContextFromLocation(void* dumpBase, std::uint64_t dumpSize, const MINIDUMP_LOCATION_DESCRIPTOR& loc, CONTEXT& out);
 
 bool TryComputeStackwalkSuspects(
   void* dumpBase,

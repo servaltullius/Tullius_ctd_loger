@@ -7,7 +7,6 @@
 #include "DumpObjects.h"
 #include "GameLockWait.h"
 #include "MainThreadWait.h"
-#include "SkyrimDiagShared.h"
 
 namespace skydiag::dump_tool::internal {
 
@@ -210,14 +209,13 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     e.confidence_level = i18n::ConfidenceLevel::kMedium;
     e.confidence = ConfidenceText(lang, e.confidence_level);
     e.title = en ? L"The game engine was looping on a NaN value" : L"게임 엔진이 NaN 값으로 같은 계산을 반복하고 있었음";
-    wchar_t bits[32]{};
-    swprintf_s(bits, L"0x%llX", static_cast<unsigned long long>(spin.nan_bits));
+    const auto bits = WideHexUpper(spin.nan_bits);
     std::vector<std::wstring> parts = {
       (spin.is_main_thread ? (en ? L"main thread " : L"메인 스레드 ") : (en ? L"thread " : L"스레드 ")) +
         std::to_wstring(spin.tid),
       en ? L"WCT: running in both passes" : L"WCT: 두 번 모두 실행 중",
-      (en ? L"loop: " : L"루프: ") + EngineSpinLocation(spin) + L" (" + ToWideAscii(spin.compare) + L")",
-      ToWideAscii(spin.nan_register) + L" = " + bits + L" (NaN)",
+      (en ? L"loop: " : L"루프: ") + EngineSpinLocation(spin) + L" (" + WidenBytes(spin.compare) + L")",
+      WidenBytes(spin.nan_register) + L" = " + bits + L" (NaN)",
     };
     if (!spin.call_path_modules.empty()) {
       parts.push_back((en ? L"plugins on its stack (call path only): " : L"그 스레드 스택의 플러그인(호출 경로일 뿐): ") +
@@ -347,16 +345,16 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     }
     if (!modal.caller_module_filename.empty()) {
       parts.push_back((en ? L"opened by: " : L"호출 모듈: ") + modal.caller_module_filename +
-        L" [" + ToWideAscii(modal.caller_kind) + L"]");
+        L" [" + WidenBytes(modal.caller_kind) + L"]");
     }
     if (!modal.named_module_filename.empty()) {
       parts.push_back((en ? L"named in the dialog: " : L"대화상자에 적힌 모드 DLL: ") + DialogNamedModuleDisplay(modal) +
-        L" [" + ToWideAscii(modal.named_module_source) + L"]");
+        L" [" + WidenBytes(modal.named_module_source) + L"]");
     } else if (const auto files = DescribeDialogNamedFiles(modal, en); !files.empty()) {
       parts.push_back(files);
     }
     if (!modal.address_library_issue.empty()) {
-      parts.push_back(L"Address Library: " + ToWideAscii(modal.address_library_issue));
+      parts.push_back(L"Address Library: " + WidenBytes(modal.address_library_issue));
     }
     if (!modal.dialog_text.empty()) {
       parts.push_back((en ? L"text: " : L"내용: ") + modal.dialog_text);
@@ -399,7 +397,7 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     std::wstring details = L"threads=" + std::to_wstring(wct->threads) +
       L", cycleThreads=" + std::to_wstring(wct->cycles);
     if (wct->has_capture && wct->thresholdSec > 0u) {
-      details = L"capture=" + ToWideAscii(wct->capture_kind) + L", " + details +
+      details = L"capture=" + WidenBytes(wct->capture_kind) + L", " + details +
         L", heartbeatAge=" + FormatDecimal(wct->secondsSinceHeartbeat, 1) +
         L"s (threshold=" + std::to_wstring(wct->thresholdSec) +
         L"s, loading=" + (wct->isLoading ? L"1" : L"0") + L")";

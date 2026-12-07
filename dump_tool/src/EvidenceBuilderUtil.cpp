@@ -1,6 +1,7 @@
 #include "EvidenceBuilderPrivate.h"
 
 #include <algorithm>
+#include <limits>
 #include <cstdio>
 #include <ctime>
 #include <cwchar>
@@ -27,35 +28,6 @@ namespace skydiag::dump_tool::internal {
 
 using skydiag::WideLower;
 
-std::wstring JoinList(const std::vector<std::wstring>& items, std::size_t maxN, std::wstring_view sep)
-{
-  if (items.empty() || maxN == 0) {
-    return {};
-  }
-  const std::size_t n = std::min<std::size_t>(items.size(), maxN);
-  std::wstring out;
-  for (std::size_t i = 0; i < n; i++) {
-    if (i > 0) {
-      out += sep;
-    }
-    out += items[i];
-  }
-  if (items.size() > n) {
-    out += sep;
-    out += L"...";
-  }
-  return out;
-}
-
-std::wstring ToWideAscii(std::string_view s)
-{
-  std::wstring out;
-  out.reserve(s.size());
-  for (const unsigned char c : s) {
-    out.push_back(static_cast<wchar_t>(c));
-  }
-  return out;
-}
 
 std::wstring FormatDecimal(double value, int decimals)
 {
@@ -66,7 +38,7 @@ std::wstring FormatDecimal(double value, int decimals)
   std::string text(static_cast<std::size_t>(length) + 1u, '\0');
   std::snprintf(text.data(), text.size(), "%.*f", decimals, value);
   text.resize(static_cast<std::size_t>(length));
-  return ToWideAscii(text);
+  return WidenBytes(text);
 }
 
 std::wstring ForcedCloseLead(const ForcedCloseInfo& forcedClose, bool en)
@@ -157,11 +129,17 @@ std::wstring OtherSaveLoadedSentence(const SaveLoadInfo& saveLoad, bool en)
             : (L"다른 세이브(" + other + L")는 " + when + L"에 정상적으로 열렸습니다.");
 }
 
+bool IsNearbyProbableDll(std::wstring_view module, std::wstring_view faultLower)
+{
+  // The SKSE runtime is the path plugin tasks take.
+  return minidump::WideLower(module) != faultLower && !minidump::IsSkseModule(module);
+}
+
 bool HasNearbyProbableDll(const AnalysisResult& r)
 {
   const std::wstring faultLower = minidump::WideLower(r.fault_module_filename);
   for (const auto& module : r.crash_logger_top_modules) {
-    if (minidump::WideLower(module) != faultLower && !minidump::IsSkseModule(module)) {
+    if (IsNearbyProbableDll(module, faultLower)) {
       return true;
     }
   }
@@ -201,13 +179,6 @@ std::wstring DescribeGameStateAtCapture(const BlackboxFreezeSummary& blackbox, b
   return out;
 }
 
-std::wstring Hex64(std::uint64_t v)
-{
-  wchar_t buf[32]{};
-  swprintf_s(buf, L"0x%llX", static_cast<unsigned long long>(v));
-  return buf;
-}
-
 std::optional<std::wstring> TryExplainExceptionInfo(const AnalysisResult& r, bool en)
 {
   if (r.exc_info.empty()) {
@@ -233,7 +204,7 @@ std::optional<std::wstring> TryExplainExceptionInfo(const AnalysisResult& r, boo
   //   [1] = address being accessed
   if (r.exc_code == 0xC0000005u && r.exc_info.size() >= 2) {
     const auto kind = accessKind(r.exc_info[0]);
-    const auto addr = Hex64(r.exc_info[1]);
+    const auto addr = WideHexUpper(r.exc_info[1]);
     return en
       ? (L"EXCEPTION_ACCESS_VIOLATION: " + kind + L" at " + addr)
       : (L"접근 위반: " + kind + L" 주소=" + addr);
@@ -245,8 +216,8 @@ std::optional<std::wstring> TryExplainExceptionInfo(const AnalysisResult& r, boo
   //   [2] = NTSTATUS
   if (r.exc_code == 0xC0000006u && r.exc_info.size() >= 3) {
     const auto kind = accessKind(r.exc_info[0]);
-    const auto addr = Hex64(r.exc_info[1]);
-    const auto status = Hex64(r.exc_info[2]);
+    const auto addr = WideHexUpper(r.exc_info[1]);
+    const auto status = WideHexUpper(r.exc_info[2]);
     return en
       ? (L"EXCEPTION_IN_PAGE_ERROR: " + kind + L" at " + addr + L" (NTSTATUS " + status + L")")
       : (L"페이지 오류: " + kind + L" 주소=" + addr + L" (NTSTATUS " + status + L")");
@@ -301,28 +272,8 @@ std::optional<WctInfo> TrySummarizeWct(std::string_view utf8)
 
 HitchSummary ComputeHitchSummary(const std::vector<EventRow>& events)
 {
-  HitchSummary out{};
-  std::vector<std::uint64_t> ms;
-  for (const auto& e : events) {
-    if (e.type != static_cast<std::uint16_t>(skydiag::EventType::kPerfHitch)) {
-      continue;
-    }
-    if (e.a == 0) {
-      continue;
-    }
-    ms.push_back(e.a);
-    out.count++;
-    out.maxMs = std::max<std::uint64_t>(out.maxMs, e.a);
-  }
-
-  if (ms.empty()) {
-    return out;
-  }
-
-  std::sort(ms.begin(), ms.end());
-  const std::size_t idx = (ms.size() - 1) * 95 / 100;
-  out.p95Ms = ms[std::min<std::size_t>(idx, ms.size() - 1)];
-  return out;
+  const auto infinity = std::numeric_limits<double>::infinity();
+  return ComputeHitchSummaryInRange(events, -infinity, infinity);
 }
 
 HitchSummary ComputeHitchSummaryInRange(const std::vector<EventRow>& events, double fromMs, double toMs)
@@ -516,6 +467,31 @@ std::vector<const ResourceRow*> FindResourcesNearAnchor(
   return hits;
 }
 
+static std::vector<std::wstring> FormatTopProviderScores(const std::unordered_map<std::wstring, std::uint32_t>& score)
+{
+  struct Row
+  {
+    std::wstring name;
+    std::uint32_t score = 0;
+  };
+  std::vector<Row> rows;
+  rows.reserve(score.size());
+  for (const auto& [k, v] : score) {
+    rows.push_back(Row{ k, v });
+  }
+  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.score > b.score; });
+
+  std::vector<std::wstring> out;
+  out.reserve(std::min<std::size_t>(rows.size(), 5));
+  for (const auto& r : rows) {
+    out.push_back(r.name + L" (" + std::to_wstring(r.score) + L")");
+    if (out.size() >= 5) {
+      break;
+    }
+  }
+  return out;
+}
+
 std::vector<std::wstring> InferProviderScoresFromResources(const std::vector<const ResourceRow*>& hits)
 {
   if (hits.empty()) {
@@ -532,27 +508,7 @@ std::vector<std::wstring> InferProviderScoresFromResources(const std::vector<con
     }
   }
 
-  struct Row
-  {
-    std::wstring name;
-    std::uint32_t score = 0;
-  };
-  std::vector<Row> rows;
-  rows.reserve(score.size());
-  for (auto& [k, v] : score) {
-    rows.push_back(Row{ std::move(k), v });
-  }
-  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.score > b.score; });
-
-  std::vector<std::wstring> out;
-  out.reserve(std::min<std::size_t>(rows.size(), 5));
-  for (const auto& r : rows) {
-    out.push_back(r.name + L" (" + std::to_wstring(r.score) + L")");
-    if (out.size() >= 5) {
-      break;
-    }
-  }
-  return out;
+  return FormatTopProviderScores(score);
 }
 
 std::wstring Mo2ProvidersCaveat(const AnalysisResult& r, bool en)
@@ -609,27 +565,7 @@ std::vector<std::wstring> InferPerfSuspectsFromResourceCorrelation(const std::ve
     }
   }
 
-  struct Row
-  {
-    std::wstring name;
-    std::uint32_t score = 0;
-  };
-  std::vector<Row> rows;
-  rows.reserve(score.size());
-  for (auto& [k, v] : score) {
-    rows.push_back(Row{ std::move(k), v });
-  }
-  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.score > b.score; });
-
-  std::vector<std::wstring> out;
-  out.reserve(std::min<std::size_t>(rows.size(), 5));
-  for (const auto& r : rows) {
-    out.push_back(r.name + L" (" + std::to_wstring(r.score) + L")");
-    if (out.size() >= 5) {
-      break;
-    }
-  }
-  return out;
+  return FormatTopProviderScores(score);
 }
 
 const AnalysisResult::CrashLoggerModReference* FirstCulpritObjectRef(const AnalysisResult& r)
@@ -688,6 +624,12 @@ bool IsActionableSuspect(const SuspectItem& s)
   return !minidump::IsKnownHookFramework(s.module_filename) &&
          !minidump::IsSystemishModuleAt(s.module_filename, s.module_path) &&
          !minidump::IsGameExeModule(s.module_filename);
+}
+
+const SuspectItem* FirstActionableSuspect(const AnalysisResult& r)
+{
+  const auto found = std::find_if(r.suspects.begin(), r.suspects.end(), IsActionableSuspect);
+  return found == r.suspects.end() ? nullptr : &*found;
 }
 
 const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r, const EvidenceBuildContext& ctx)
@@ -778,12 +720,6 @@ bool DumpModuleIsSystemish(const AnalysisResult& r, std::wstring_view filename)
     }
   }
   return minidump::IsSystemishModuleAt(filename, path);
-}
-
-bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view familyId)
-{
-  return std::find(candidate.supporting_families.begin(), candidate.supporting_families.end(), familyId) !=
-         candidate.supporting_families.end();
 }
 
 i18n::ConfidenceLevel CrashSuspectLevel(const AnalysisResult& r, const SuspectItem& suspect)
@@ -890,31 +826,66 @@ bool CandidateHasStandaloneCallstackSupport(const AnalysisResult& r, const Actio
          candidate.stack_weight >= policy::kStackWeightForMedium;
 }
 
+bool SameFile(std::wstring_view a, std::wstring_view b)
+{
+  return !a.empty() && !b.empty() && minidump::WideLower(a) == minidump::WideLower(b);
+}
+
 bool CandidateMatchesModule(const ActionableCandidate& candidate, std::wstring_view module)
 {
-  if (candidate.module_filename.empty() || module.empty()) {
-    return false;
+  return SameFile(candidate.module_filename, module);
+}
+
+namespace {
+
+enum class CrashLoggerFrameMatch { kNone, kDirectFault, kFirstActionable, kStreak };
+
+CrashLoggerFrameMatch MatchCrashLoggerFrame(const AnalysisResult& r, const ActionableCandidate& candidate)
+{
+  if (r.crash_logger_direct_fault_eligible &&
+      CandidateMatchesModule(candidate, r.crash_logger_direct_fault_module)) {
+    return CrashLoggerFrameMatch::kDirectFault;
   }
-  return minidump::WideLower(candidate.module_filename) == minidump::WideLower(module);
+  if (r.crash_logger_first_actionable_probable_eligible &&
+      CandidateMatchesModule(candidate, r.crash_logger_first_actionable_probable_module)) {
+    return CrashLoggerFrameMatch::kFirstActionable;
+  }
+  if (r.crash_logger_probable_streak_eligible &&
+      CandidateMatchesModule(candidate, r.crash_logger_probable_streak_module)) {
+    return CrashLoggerFrameMatch::kStreak;
+  }
+  return CrashLoggerFrameMatch::kNone;
+}
+
+}  // namespace
+
+bool CandidateBackedByCrashLoggerFrame(const AnalysisResult& r, const ActionableCandidate& candidate)
+{
+  return MatchCrashLoggerFrame(r, candidate) != CrashLoggerFrameMatch::kNone;
+}
+
+bool IsActionableDllCandidate(const AnalysisResult& r, const ActionableCandidate& candidate)
+{
+  return !candidate.module_filename.empty() &&
+         !minidump::IsKnownHookFramework(candidate.module_filename) &&
+         !DumpModuleIsSystemish(r, candidate.module_filename) &&
+         !minidump::IsGameExeModule(candidate.module_filename);
 }
 
 std::wstring DescribeCrashLoggerFrameSupport(const AnalysisResult& r, const ActionableCandidate& candidate, bool en)
 {
-  if (r.crash_logger_direct_fault_eligible &&
-      CandidateMatchesModule(candidate, r.crash_logger_direct_fault_module)) {
-    return en ? L"Crash Logger frame first (direct DLL fault)" : L"Crash Logger 프레임(DLL 안에서 바로 난 예외)";
-  }
-  if (r.crash_logger_first_actionable_probable_eligible &&
-      CandidateMatchesModule(candidate, r.crash_logger_first_actionable_probable_module)) {
-    return en ? L"Crash Logger frame first (first actionable probable DLL frame)"
+  // Korean particles after these labels assume they end in "프레임" (이/과).
+  switch (MatchCrashLoggerFrame(r, candidate)) {
+    case CrashLoggerFrameMatch::kDirectFault:
+      return en ? L"Crash Logger frame first (direct DLL fault)" : L"Crash Logger 프레임(DLL 안에서 바로 난 예외)";
+    case CrashLoggerFrameMatch::kFirstActionable:
+      return en ? L"Crash Logger frame first (first actionable probable DLL frame)"
               : L"Crash Logger 프레임(첫 번째 유력 DLL 프레임)";
+    case CrashLoggerFrameMatch::kStreak:
+      return en ? L"Crash Logger frame first (probable frame streak)" : L"Crash Logger 프레임(유력 DLL 프레임 연속)";
+    default:
+      return en ? L"Crash Logger frame first" : L"Crash Logger 프레임";
   }
-  if (r.crash_logger_probable_streak_eligible &&
-      CandidateMatchesModule(candidate, r.crash_logger_probable_streak_module)) {
-    return en ? L"Crash Logger frame first (probable frame streak)" : L"Crash Logger 프레임(유력 DLL 프레임 연속)";
-  }
-  // Korean particles after this label assume it ends in "프레임" (이/과).
-  return en ? L"Crash Logger frame first" : L"Crash Logger 프레임";
 }
 
 bool IsWeakFaultLocationOnlySuspect(const AnalysisResult& r, const EvidenceBuildContext& ctx)

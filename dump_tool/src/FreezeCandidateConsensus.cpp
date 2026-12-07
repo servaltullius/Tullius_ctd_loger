@@ -1,4 +1,6 @@
 #include "FreezeCandidateConsensus.h"
+#include "CandidateConsensus.h"
+#include "TextFormat.h"
 
 #include <algorithm>
 #include <string>
@@ -10,20 +12,6 @@
 
 namespace skydiag::dump_tool {
 namespace {
-
-std::wstring PickCandidateName(const ActionableCandidate& candidate)
-{
-  if (!candidate.display_name.empty()) {
-    return candidate.display_name;
-  }
-  if (!candidate.plugin_name.empty()) {
-    return candidate.plugin_name;
-  }
-  if (!candidate.mod_name.empty()) {
-    return candidate.mod_name;
-  }
-  return candidate.module_filename;
-}
 
 std::wstring JoinModules(const std::vector<std::wstring>& items, std::size_t maxCount)
 {
@@ -68,7 +56,7 @@ FreezeRelatedCandidate ToRelatedCandidate(const ActionableCandidate& candidate, 
   row.confidence = candidate.confidence.empty()
     ? i18n::ConfidenceText(language, candidate.confidence_level)
     : candidate.confidence;
-  row.display_name = PickCandidateName(candidate);
+  row.display_name = internal::PickCandidateName(candidate);
   return row;
 }
 
@@ -119,18 +107,6 @@ std::string DetermineSupportQuality(
     return "live_process";
   }
   return "unknown";
-}
-
-std::wstring JoinNames(const std::vector<std::wstring>& names)
-{
-  std::wstring out;
-  for (const auto& name : names) {
-    if (!out.empty()) {
-      out += L", ";
-    }
-    out += name;
-  }
-  return out;
 }
 
 // What the main thread was doing, as the first reason: it decides how much the
@@ -192,8 +168,8 @@ void AddMainThreadWaitReason(
   }
   if ((IsBystanderWait(wait) || lockOwner) && !wait.path_modules.empty()) {
     line += en
-      ? (L"; plugins further down its stack (call path only): " + JoinNames(wait.path_modules))
-      : (L"; 스택 아래쪽 플러그인(호출 경로일 뿐): " + JoinNames(wait.path_modules));
+      ? (L"; plugins further down its stack (call path only): " + internal::JoinCommaSeparated(wait.path_modules))
+      : (L"; 스택 아래쪽 플러그인(호출 경로일 뿐): " + internal::JoinCommaSeparated(wait.path_modules));
   }
   // A deadlock, module-level stall or loader stall keeps its own reasons first.
   const bool stallExplained = result->state_id == "deadlock_likely" ||
@@ -207,7 +183,7 @@ void AddMainThreadWaitReason(
   }
   if (HasCallPathGameThread(wait) && result->state_id != "engine_spin_nan") {
     const std::wstring tid = std::to_wstring(wait.blocked_thread_tid);
-    const std::wstring path = JoinNames(wait.blocked_path_modules);
+    const std::wstring path = internal::JoinCommaSeparated(wait.blocked_path_modules);
     result->primary_reasons.push_back(en
       ? (L"The game thread it waited for (tid " + tid + L") was running game engine code (top: " + wait.blocked_top +
           L")" + (path.empty() ? std::wstring{} : (L"; plugins further down its stack (call path only): " + path)))
@@ -238,8 +214,8 @@ void AddEngineSpinNanReasons(const EngineSpinInfo& spin, i18n::Language language
         L"맞지 않음"));
   if (!spin.call_path_modules.empty()) {
     result->primary_reasons.push_back(en
-      ? (L"Plugins on that thread's stack were only on the call path: " + JoinNames(spin.call_path_modules))
-      : (L"그 스레드 스택의 플러그인은 호출 경로에 있었을 뿐임: " + JoinNames(spin.call_path_modules)));
+      ? (L"Plugins on that thread's stack were only on the call path: " + internal::JoinCommaSeparated(spin.call_path_modules))
+      : (L"그 스레드 스택의 플러그인은 호출 경로에 있었을 뿐임: " + internal::JoinCommaSeparated(spin.call_path_modules)));
   }
 }
 
@@ -324,10 +300,7 @@ void AddCrashLoggerThreadDumpDeadlockReasons(
 
 std::wstring DescribeModalDialogCaller(const ModalDialogWaitInfo& modal)
 {
-  if (!modal.caller_inferred_mod_name.empty()) {
-    return modal.caller_inferred_mod_name + L" (" + modal.caller_module_filename + L")";
-  }
-  return modal.caller_module_filename;
+  return internal::NameWithFile(modal.caller_inferred_mod_name, modal.caller_module_filename);
 }
 
 void AddModalDialogReasons(const ModalDialogWaitInfo& modal, i18n::Language language, FreezeAnalysisResult* result)

@@ -12,7 +12,7 @@
 #include "MinidumpThreadNames.h"
 #include "ModalDialogWait.h"
 #include "Mo2Index.h"
-#include "OutputWriterInternals.h"
+#include "FileRead.h"
 #include "PluginRules.h"
 #include "Utf.h"
 
@@ -30,13 +30,13 @@
 
 #include "SkyrimDiagGameLocks.h"
 #include "SkyrimDiagHangObjectThreads.h"
+#include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagProtocol.h"
 #include "SkyrimDiagSecondFault.h"
 #include "SkyrimDiagShared.h"
 
 namespace skydiag::dump_tool {
 
-using skydiag::dump_tool::internal::output_writer::ReadTextFileUtf8;
 using skydiag::dump_tool::minidump::ExternalSoftwareName;
 using skydiag::dump_tool::minidump::FindModuleIndexForAddress;
 using skydiag::dump_tool::minidump::IsExternalSoftwareModule;
@@ -76,7 +76,7 @@ std::optional<CONTEXT> ParseExceptionInfo(
     }
   }
   CONTEXT ctx{};
-  if (internal::TryReadContextFromLocation(dumpBase, dumpSize, es->ThreadContext, ctx)) {
+  if (minidump::TryReadContextFromLocation(dumpBase, dumpSize, es->ThreadContext, ctx)) {
     return ctx;
   }
   return std::nullopt;
@@ -332,7 +332,7 @@ void LoadPluginScanJson(
     const std::filesystem::path dumpFs(dumpPath);
     const auto sidecarPath = dumpFs.parent_path() / (dumpFs.stem().wstring() + L"_PluginScan.json");
     std::string sidecarJson;
-    if (ReadTextFileUtf8(sidecarPath, &sidecarJson) && !sidecarJson.empty()) {
+    if (ReadTextFileUtf8(skydiag::PathForIo(sidecarPath), &sidecarJson) && !sidecarJson.empty()) {
       out.has_plugin_scan = true;
       out.plugin_scan_json_utf8 = std::move(sidecarJson);
     }
@@ -352,7 +352,7 @@ void LoadGpuDriverLog(
   const std::filesystem::path dumpFs(dumpPath);
   const auto sidecarPath = dumpFs.parent_path() / (dumpFs.stem().wstring() + L"_GpuDriverEvents.json");
   std::string sidecarJson;
-  if (ReadTextFileUtf8(sidecarPath, &sidecarJson) && !sidecarJson.empty()) {
+  if (ReadTextFileUtf8(skydiag::PathForIo(sidecarPath), &sidecarJson) && !sidecarJson.empty()) {
     ApplyGpuDriverLogJson(sidecarJson, out.gpu_driver_log);
   }
 }
@@ -519,17 +519,6 @@ DumpGameData ReadDumpGameData(
   return data;
 }
 
-DumpMemoryReader DumpOnlyReader(const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& memory)
-{
-  if (!memory) {
-    return {};
-  }
-  return [memory](std::uint64_t address, void* destination, std::size_t size) {
-    std::size_t got = 0;
-    return memory->ReadDump(address, destination, size, got) && got == size;
-  };
-}
-
 std::vector<GameFrameRef> FrameRefs(const std::vector<ModuleInfo>& allModules, const std::vector<std::uint64_t>& pcs)
 {
   std::vector<GameFrameRef> refs;
@@ -671,7 +660,7 @@ void DetectGameLockWaits(
   for (const auto& t : threads) {
     dumpTids.push_back(t.tid);
   }
-  out.game_lock_waits = FindGameLockWaits(inputs, data.image, DumpOnlyReader(data.memory), dumpTids);
+  out.game_lock_waits = FindGameLockWaits(inputs, data.image, internal::stackwalk_internal::DumpOnlyReader(*data.memory), dumpTids);
   auto& deadlock = out.engine_lock_deadlock;
   deadlock.module = data.image.module;
   deadlock.cycle = FindEngineLockCycle(out.game_lock_waits);
@@ -1014,8 +1003,7 @@ void IntegrateCrashLoggerLog(
     if (m.path.empty() || m.filename.empty()) {
       continue;
     }
-    const std::wstring lower = WideLower(m.filename);
-    if (lower == L"skyrimse.exe" || lower == L"skyrimae.exe" || lower == L"skyrimvr.exe" || lower == L"skyrim.exe") {
+    if (minidump::IsGameExeModule(m.filename)) {
       // CrashLogger.ini and a relative Crashlog Directory are read from here.
       if (const auto dir = std::filesystem::path(m.path).parent_path(); IsLocalFixedDriveFolder(dir)) {
         gameRootDir = dir;

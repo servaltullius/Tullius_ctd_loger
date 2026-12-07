@@ -1,9 +1,9 @@
 // The quick answer (QuickAnswer.h): the lead the summary sentence follows,
+#include "AnalyzerInternals.h"
 // said in everyday words for players. It mirrors the branch order of
 // BuildSummarySentence so both name the same mod, and it reads the finished
 // candidates and confidence without changing them.
 
-#include "EvidenceBuilderEvidencePipeline.h"
 #include "ModNames.h"
 #include "EvidenceBuilderPrivate.h"
 
@@ -71,11 +71,6 @@ struct Lead
   Doubt doubt = Doubt::kNone;
   std::wstring conflict_name;  // the other mod, for Doubt::kConflict
 };
-
-bool SameFile(std::wstring_view a, std::wstring_view b)
-{
-  return !a.empty() && !b.empty() && minidump::WideLower(a) == minidump::WideLower(b);
-}
 
 bool IsPluginFileName(std::wstring_view name)
 {
@@ -249,13 +244,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
   const ActionableCandidate* top = r.actionable_candidates.empty() ? nullptr : &r.actionable_candidates[0];
   const ActionableCandidate* second = FindConflictPeer(r.actionable_candidates);
   const SuspectItem* topSuspect = r.suspects.empty() ? nullptr : &r.suspects[0];
-  const SuspectItem* nonHookSuspect = nullptr;
-  for (const auto& s : r.suspects) {
-    if (IsActionableSuspect(s)) {
-      nonHookSuspect = &s;
-      break;
-    }
-  }
+  const SuspectItem* nonHookSuspect = FirstActionableSuspect(r);
   const auto suspectLevel = [&r](const SuspectItem& s) { return CrashSuspectLevel(r, s); };
   // A stack-scan suspect was only seen nearby, unless its candidate rests on
   // more than the scan (a Crash Logger frame, say): that candidate's grade is
@@ -268,12 +257,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     return candidate == nullptr || CandidateFromStackScanOnly(r, *candidate);
   };
   const bool topMatchesFault = top && SameFile(top->module_filename, r.fault_module_filename);
-  const bool topBackedByFrame =
-    top && ((r.crash_logger_direct_fault_eligible && SameFile(top->module_filename, r.crash_logger_direct_fault_module)) ||
-            (r.crash_logger_first_actionable_probable_eligible &&
-             SameFile(top->module_filename, r.crash_logger_first_actionable_probable_module)) ||
-            (r.crash_logger_probable_streak_eligible &&
-             SameFile(top->module_filename, r.crash_logger_probable_streak_module)));
+  const bool topBackedByFrame = top && CandidateBackedByCrashLoggerFrame(r, *top);
   const bool topHasFrame = top && CandidateHasFamily(*top, "crash_logger_frame");
   const auto conflictLead = [&]() {
     Lead lead = CandidateLead(r, *top);
@@ -284,9 +268,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
 
   Lead lead;
   if (ctx.hasModule && !ctx.isSystem && !ctx.isGameExe && ctx.isHookFramework) {
-    const bool topIsActionableDll = top && !top->module_filename.empty() &&
-      !minidump::IsKnownHookFramework(top->module_filename) && !DumpModuleIsSystemish(r, top->module_filename) &&
-      !minidump::IsGameExeModule(top->module_filename);
+    const bool topIsActionableDll = top && IsActionableDllCandidate(r, *top);
     if (top && top->status_id == "conflicting" && second) {
       lead = conflictLead();
     } else if (topIsActionableDll && topBackedByFrame) {
@@ -297,8 +279,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
         lead.doubt = Doubt::kNearbyOnly;
       }
     } else {
-      const std::wstring fault = minidump::WideLower(r.fault_module_filename);
-      if (fault == L"crashlogger.dll" || fault == L"crashloggersse.dll") {
+      if (IsCrashLoggerModuleName(r.fault_module_filename)) {
         return lead;  // Crash Logger's own secondary fault names no mod.
       }
       lead = ModLead(r, r.fault_module_filename, r.inferred_mod_name, i18n::ConfidenceLevel::kLow);
@@ -445,13 +426,7 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
 {
   const bool en = ctx.en;
   const SuspectItem* suspect = FindFreezeDisplaySuspect(r, ctx);
-  const SuspectItem* nonHookSuspect = nullptr;
-  for (const auto& s : r.suspects) {
-    if (IsActionableSuspect(s)) {
-      nonHookSuspect = &s;
-      break;
-    }
-  }
+  const SuspectItem* nonHookSuspect = FirstActionableSuspect(r);
   const auto suspectLevel = [](const SuspectItem& s) {
     return s.confidence_level == i18n::ConfidenceLevel::kUnknown ? i18n::ConfidenceLevel::kMedium : s.confidence_level;
   };
@@ -823,6 +798,31 @@ void AddFaultInstructionClue(const AnalysisResult& r, bool en, QuickAnswer& answ
   }
 }
 
+std::pair<std::wstring, std::wstring> EarlierCrashLocation(
+  const AnalysisResult& r, const std::wstring& faultFile, bool en)
+{
+  std::wstring earlierModule = IsModModule(r, faultFile)
+    ? ModLead(r, faultFile, {}, i18n::ConfidenceLevel::kLow).name : faultFile;
+  std::wstring earlierLabel = earlierModule.empty() ? L""
+    : (en ? L" (" : L"(") + earlierModule + L")";
+  return {std::move(earlierModule), std::move(earlierLabel)};
+}
+
+void AddCrashLocationHeadline(QuickAnswer& answer, bool en)
+{
+  if (!answer.suspect_mod.empty()) {
+    answer.headline += en
+      ? L" That location is in " + answer.suspect_mod + L" (" + answer.suspect_file + L")."
+      : L" 그 위치는 " + answer.suspect_mod + L"(" + answer.suspect_file + L")입니다.";
+  }
+}
+
+void AddOtherCrashCaution(QuickAnswer& answer, const std::wstring& earlierModule, bool en)
+{
+  answer.action += en ? L" Do not treat " + earlierModule + L" from this dump as the cause of the crash."
+                      : L" 덤프에 찍힌 " + earlierModule + L"은(는) 이 크래시의 원인으로 보지 마세요.";
+}
+
 QuickAnswer LaterCrashAnswer(const AnalysisResult& r, bool en)
 {
   QuickAnswer answer;
@@ -841,10 +841,7 @@ QuickAnswer LaterCrashAnswer(const AnalysisResult& r, bool en)
   }
 
   const auto& faultFile = r.fault_module_filename;
-  const std::wstring earlierModule = IsModModule(r, faultFile)
-    ? ModLead(r, faultFile, {}, i18n::ConfidenceLevel::kLow).name : faultFile;
-  const std::wstring earlierLabel = earlierModule.empty() ? L""
-    : (en ? L" (" : L"(") + earlierModule + L")";
+  const auto [earlierModule, earlierLabel] = EarlierCrashLocation(r, faultFile, en);
   const auto interval = CrashLoggerLaterCrashInterval(r, en);
   answer.headline = KindPhrase(answer.kind, en);
   if (en) {
@@ -860,11 +857,7 @@ QuickAnswer LaterCrashAnswer(const AnalysisResult& r, bool en)
         L" 앞서 다른 스레드에서 나서 게임이 처리하던 예외" + earlierLabel + L"를 찍었습니다.";
     answer.headline += L" 게임을 끝낸 크래시는 Crash Logger 로그에 있습니다: " + r.crash_logger_exception_location + L".";
   }
-  if (!answer.suspect_mod.empty()) {
-    answer.headline += en
-      ? L" That location is in " + answer.suspect_mod + L" (" + answer.suspect_file + L")."
-      : L" 그 위치는 " + answer.suspect_mod + L"(" + answer.suspect_file + L")입니다.";
-  }
+  AddCrashLocationHeadline(answer, en);
 
   const auto logFile = BaseName(r.crash_logger_log_path);
   answer.action = en
@@ -873,8 +866,7 @@ QuickAnswer LaterCrashAnswer(const AnalysisResult& r, bool en)
     : L"Crash Logger 로그(" + logFile +
       L")에서 그 크래시의 관련 오브젝트와 콜스택을 확인하고, 도움을 요청할 때 그 로그를 함께 공유하세요.";
   if (!earlierModule.empty() && !SameFile(module, faultFile)) {
-    answer.action += en ? L" Do not treat " + earlierModule + L" from this dump as the cause of the crash."
-                        : L" 덤프에 찍힌 " + earlierModule + L"은(는) 이 크래시의 원인으로 보지 마세요.";
+    AddOtherCrashCaution(answer, earlierModule, en);
   }
   answer.why_not_certain = en
     ? L"This dump does not hold the crash that ended the game, so that crash is seen only through the Crash Logger log."
@@ -901,10 +893,7 @@ QuickAnswer SecondFaultAnswer(const AnalysisResult& r, bool en)
   }
 
   const auto& faultFile = r.fault_module_filename;
-  const std::wstring earlierModule = IsModModule(r, faultFile)
-    ? ModLead(r, faultFile, {}, i18n::ConfidenceLevel::kLow).name : faultFile;
-  const std::wstring earlierLabel = earlierModule.empty() ? L""
-    : (en ? L" (" : L"(") + earlierModule + L")";
+  const auto [earlierModule, earlierLabel] = EarlierCrashLocation(r, faultFile, en);
   const auto thread = SecondFaultThread(r, en);
   const auto interval = SecondFaultInterval(r, en);
   const auto file = Utf8ToWide(second.dump_filename);
@@ -924,11 +913,7 @@ QuickAnswer SecondFaultAnswer(const AnalysisResult& r, bool en)
       L"를 찍었습니다. 게임을 " + (anotherCrash ? L"끝냈을 수 있는" : L"끝낸") + L" 크래시(" + location + L")의 덤프는 " +
       file + L"에 따로 남았습니다.";
   }
-  if (!answer.suspect_mod.empty()) {
-    answer.headline += en
-      ? L" That location is in " + answer.suspect_mod + L" (" + answer.suspect_file + L")."
-      : L" 그 위치는 " + answer.suspect_mod + L"(" + answer.suspect_file + L")입니다.";
-  }
+  AddCrashLocationHeadline(answer, en);
 
   answer.action = en ? L"Open " + file + L" in the viewer to see the analysis of that crash."
                      : L"뷰어에서 " + file + L" 파일을 열어 그 크래시의 분석을 확인하세요.";
@@ -947,8 +932,7 @@ QuickAnswer SecondFaultAnswer(const AnalysisResult& r, bool en)
   const auto otherModule = BaseName(otherLocation.substr(0, otherLocation.rfind(L'+')));
   if (!earlierModule.empty() && !SameFile(second.module_filename, faultFile) &&
       !(anotherCrash && SameFile(otherModule, faultFile))) {
-    answer.action += en ? L" Do not treat " + earlierModule + L" from this dump as the cause of the crash."
-                        : L" 덤프에 찍힌 " + earlierModule + L"은(는) 이 크래시의 원인으로 보지 마세요.";
+    AddOtherCrashCaution(answer, earlierModule, en);
   }
   answer.why_not_certain = anotherCrash
     ? (en ? L"This dump does not hold the crash that ended the game, and the Crash Logger log names another crash, so "
@@ -1057,9 +1041,7 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
     answer.kind = "process_exit_crash";
     answer.case_id = "process_exit_crash";
     if (exit.initiator == Initiator::kModule) {
-      const auto caller = exit.initiator_mod.empty()
-        ? exit.initiator_module
-        : exit.initiator_mod + L" (" + exit.initiator_module + L")";
+      const auto caller = NameWithFile(exit.initiator_mod, exit.initiator_module);
       answer.headline = en
         ? L"An error happened while the game was closing. The call to close it came from " + caller +
           L". It may have intercepted a request to quit."
@@ -1242,10 +1224,7 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
   QuickAnswer freeze = Finish(kind, lead, en);
   if (lead.case_id == "engine_spin_nan") {
     const auto& mods = r.engine_spin.call_path_modules;
-    std::wstring callPath;
-    for (const auto& mod : mods) {
-      callPath += (callPath.empty() ? L"" : L", ") + mod;
-    }
+    const auto callPath = JoinCommaSeparated(mods);
     freeze.likelihood = LikelihoodId(i18n::ConfidenceLevel::kMedium);
     freeze.likelihood_text = LikelihoodText(i18n::ConfidenceLevel::kMedium, en);
     freeze.headline = KindPhrase(freeze.kind, en) +

@@ -1,4 +1,5 @@
 #include "PluginRules.h"
+#include "FileRead.h"
 #include "JsonValue.h"
 #include "SkyrimDiagStringUtil.h"
 
@@ -7,7 +8,6 @@
 #include <cstdint>
 #include <cmath>
 #include <cwctype>
-#include <fstream>
 #include <iterator>
 #include <unordered_set>
 
@@ -43,21 +43,6 @@ bool IsCreationClubPluginName(std::string_view nameLower)
   const bool masterOrLight = nameLower.size() > 4u &&
     (nameLower.substr(nameLower.size() - 4u) == ".esm" || nameLower.substr(nameLower.size() - 4u) == ".esl");
   return masterOrLight && nameLower.rfind("cc", 0) == 0;
-}
-
-i18n::ConfidenceLevel ParseConfidenceLevel(std::string_view s)
-{
-  const std::string lower = AsciiLower(s);
-  if (lower == "high") {
-    return i18n::ConfidenceLevel::kHigh;
-  }
-  if (lower == "medium") {
-    return i18n::ConfidenceLevel::kMedium;
-  }
-  if (lower == "low") {
-    return i18n::ConfidenceLevel::kLow;
-  }
-  return i18n::ConfidenceLevel::kUnknown;
 }
 
 std::vector<int> ParseVersionSegments(std::string_view s)
@@ -446,11 +431,11 @@ std::wstring SummarizeSkseLogIssues(
 bool PluginRules::LoadFromJson(const std::filesystem::path& jsonPath)
 {
   try {
-    std::ifstream f(jsonPath);
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(jsonPath, /*allowExceptions=*/true);
+    if (!document) {
       return false;
     }
-    const auto j = nlohmann::json::parse(f, nullptr, true);
+    const auto& j = *document;
     if (!j.is_object() || !j.contains("rules") || !j["rules"].is_array()) {
       return false;
     }
@@ -582,7 +567,7 @@ std::vector<PluginRuleDiagnosis> PluginRules::Evaluate(const PluginRulesContext&
 
     PluginRuleDiagnosis diag{};
     diag.rule_id = rule.id;
-    diag.confidence_level = ParseConfidenceLevel(rule.confidence);
+    diag.confidence_level = i18n::ParseConfidenceLevelAscii(rule.confidence);
     // A missing master is only as certain as the list it was read from. Only
     // the game's own list (the MO2 profile's or the standard plugins.txt) is
     // trusted beyond Low; a plugins.txt beside the exe may be stale.

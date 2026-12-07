@@ -52,10 +52,11 @@ static void TestStackwalkConfidenceThresholds()
 static void TestStackwalkHookPromotionThreshold()
 {
   const auto src = ReadFile("dump_tool/src/AnalyzerInternalsStackwalkScoring.cpp");
-  assert(src.find("kHookFrameworkNearTieThreshold") != std::string::npos);
-  assert(src.find("= 4") != std::string::npos);
-  assert(src.find("kPassiveHookFallbackMinScore") != std::string::npos);
-  assert(src.find("ShouldPromoteHookFallback") != std::string::npos);
+  const auto policy = ReadFile("dump_tool/src/AnalyzerScoringPolicy.h");
+  const auto fallback = ReadFile("dump_tool/src/HookFallback.h");
+  assert(src.find("PromoteHookFallback(rows, modules, policy::kCallstackHookFallback)") != std::string::npos);
+  assert(policy.find("kCallstackHookFallback{ 4u, 4u, 8u }") != std::string::npos);
+  assert(fallback.find("ShouldPromoteHookFallback") != std::string::npos);
 }
 
 static void TestStackScanConfidenceIsAlwaysLow()
@@ -69,9 +70,11 @@ static void TestStackScanConfidenceIsAlwaysLow()
 static void TestStackScanHookPromotionThreshold()
 {
   const auto src = ReadFile("dump_tool/src/AnalyzerInternalsStackScan.cpp");
-  assert(src.find("kHookFrameworkNearTieThreshold = 8u") != std::string::npos);
-  assert(src.find("kPassiveHookFallbackMinScore") != std::string::npos);
-  assert(src.find("ShouldPromoteHookFallback") != std::string::npos);
+  const auto policy = ReadFile("dump_tool/src/AnalyzerScoringPolicy.h");
+  const auto fallback = ReadFile("dump_tool/src/HookFallback.h");
+  assert(src.find("PromoteHookFallback(rows, modules, policy::kStackScanHookFallback)") != std::string::npos);
+  assert(policy.find("kStackScanHookFallback{ 8u, 8u, 16u }") != std::string::npos);
+  assert(fallback.find("ShouldPromoteHookFallback") != std::string::npos);
 }
 
 static void TestResourceProviderScoreOnlyTuningPresent()
@@ -165,8 +168,8 @@ static void TestCrashLoggerPromotionUsesFrameSignals()
   assert(impl.find("bool CanPromoteCrashLoggerFrameModule(std::wstring_view module)") != std::string::npos);
   assert(impl.find("struct CrashLoggerFramePromotion") != std::string::npos);
   assert(impl.find("promotion.directFaultPromotion = directFaultMatches ? kCrashLoggerDirectFaultPromotion : 0u;") != std::string::npos);
-  assert(impl.find("scalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth)") != std::string::npos);
-  assert(impl.find("scalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth)") != std::string::npos);
+  assert(impl.find("ScalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth)") != std::string::npos);
+  assert(impl.find("ScalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth)") != std::string::npos);
   assert(impl.find("promotion.cppExceptionSupport = cppModuleMatches ? kCrashLoggerCppExceptionSupport : 0u;") != std::string::npos);
 }
 

@@ -1,4 +1,5 @@
 #include "MainThreadWait.h"
+#include "I18nCore.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -6,17 +7,6 @@
 
 namespace skydiag::dump_tool {
 namespace {
-
-std::wstring LowerAscii(std::wstring_view value)
-{
-  std::wstring out(value);
-  for (auto& ch : out) {
-    if (ch >= L'A' && ch <= L'Z') {
-      ch = static_cast<wchar_t>(ch + (L'a' - L'A'));
-    }
-  }
-  return out;
-}
 
 template <std::size_t N>
 bool Contains(const std::wstring_view (&names)[N], std::wstring_view value)
@@ -64,7 +54,7 @@ constexpr double kFileTimeTicksPerSecond = 10'000'000.0;
 // thread is in the kernel, which for a thread found there is usually a wait.
 bool IsSystemCallStub(const ModalStackFrame& frame)
 {
-  const auto module = LowerAscii(frame.module_filename);
+  const auto module = i18n::WideAsciiLower(frame.module_filename);
   const std::wstring_view symbol = frame.symbol;
   return (module == L"ntdll.dll" || module == L"win32u.dll") && frame.displacement <= kMaxWaitApiDisplacement &&
          (symbol.starts_with(L"Nt") || symbol.starts_with(L"Zw"));
@@ -111,12 +101,12 @@ bool LooksLikeGpuQueryPoll(const std::vector<std::uint8_t>& codeBefore)
 
 bool IsGraphicsDriverModule(std::wstring_view moduleFilename)
 {
-  return Contains(kGraphicsDrivers, LowerAscii(moduleFilename));
+  return Contains(kGraphicsDrivers, i18n::WideAsciiLower(moduleFilename));
 }
 
 bool IsGraphicsStackModule(std::wstring_view moduleFilename)
 {
-  const auto lower = LowerAscii(moduleFilename);
+  const auto lower = i18n::WideAsciiLower(moduleFilename);
   return Contains(kGraphicsDrivers, lower) || Contains(kGraphicsRuntimes, lower);
 }
 
@@ -228,7 +218,7 @@ MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& fr
     info.kind = "unknown";
   }
 
-  const auto waitingLower = LowerAscii(info.waiting_module);
+  const auto waitingLower = i18n::WideAsciiLower(info.waiting_module);
   std::vector<std::wstring> seen;
   for (std::size_t i = callerKnown ? caller : topEnd; i < frames.size(); ++i) {
     const auto& frame = frames[i];
@@ -236,7 +226,7 @@ MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& fr
         IsGraphicsStackFrame(frame)) {
       continue;
     }
-    const auto lower = LowerAscii(frame.module_filename);
+    const auto lower = i18n::WideAsciiLower(frame.module_filename);
     if (lower == waitingLower || std::find(seen.begin(), seen.end(), lower) != seen.end()) {
       continue;
     }
@@ -268,7 +258,7 @@ bool IsPluginFrame(const ModalStackFrame& frame)
       IsGraphicsStackFrame(frame)) {
     return false;
   }
-  return LowerAscii(frame.module_filename) != L"skyrimdiag.dll";
+  return i18n::WideAsciiLower(frame.module_filename) != L"skyrimdiag.dll";
 }
 
 std::wstring FrameName(const ModalStackFrame& frame)
@@ -477,7 +467,7 @@ std::vector<std::wstring> CallPathModules(const std::vector<ModalStackFrame>& fr
         IsGraphicsStackFrame(frame)) {
       continue;
     }
-    const auto lower = LowerAscii(frame.module_filename);
+    const auto lower = i18n::WideAsciiLower(frame.module_filename);
     if (std::find(seen.begin(), seen.end(), lower) != seen.end()) {
       continue;
     }

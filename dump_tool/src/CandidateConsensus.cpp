@@ -89,21 +89,15 @@ std::size_t CountNonBoostFamilies(const CandidateRow& row)
   return count;
 }
 
-bool HasFamily(const ActionableCandidate& candidate, std::string_view familyId)
-{
-  return std::find(candidate.supporting_families.begin(), candidate.supporting_families.end(), familyId) !=
-         candidate.supporting_families.end();
-}
-
 bool HasStrongFamily(const ActionableCandidate& candidate)
 {
-  return HasFamily(candidate, kFamilyCrashLoggerFrame) ||
-         HasFamily(candidate, kFamilyCrashLoggerObjectRef) ||
-         HasFamily(candidate, kFamilyStack) ||
-         HasFamily(candidate, kFamilyHangThreadGroup) ||
-         HasFamily(candidate, kFamilyModalDialogOwner) ||
-         HasFamily(candidate, kFamilyHookStubOwner) ||
-         HasFamily(candidate, kFamilyFreedHookOwner);
+  return internal::CandidateHasFamily(candidate, kFamilyCrashLoggerFrame) ||
+         internal::CandidateHasFamily(candidate, kFamilyCrashLoggerObjectRef) ||
+         internal::CandidateHasFamily(candidate, kFamilyStack) ||
+         internal::CandidateHasFamily(candidate, kFamilyHangThreadGroup) ||
+         internal::CandidateHasFamily(candidate, kFamilyModalDialogOwner) ||
+         internal::CandidateHasFamily(candidate, kFamilyHookStubOwner) ||
+         internal::CandidateHasFamily(candidate, kFamilyFreedHookOwner);
 }
 
 bool HasQualifiedCrossValidation(const CandidateRow& row)
@@ -213,12 +207,12 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   candidate.secondary_label = PickSecondaryLabel(candidate, candidate.primary_identifier, fallbackLabel);
   candidate.display_name = candidate.primary_identifier;
 
-  const bool hasCrashLoggerFrame = HasFamily(candidate, kFamilyCrashLoggerFrame);
-  const bool hasCrashLoggerObjectRef = HasFamily(candidate, kFamilyCrashLoggerObjectRef);
-  const bool hasStack = HasFamily(candidate, kFamilyStack);
-  const bool hasModalDialogOwner = HasFamily(candidate, kFamilyModalDialogOwner);
-  const bool hasHookStubOwner = HasFamily(candidate, kFamilyHookStubOwner);
-  const bool hasFreedHookOwner = HasFamily(candidate, kFamilyFreedHookOwner);
+  const bool hasCrashLoggerFrame = internal::CandidateHasFamily(candidate, kFamilyCrashLoggerFrame);
+  const bool hasCrashLoggerObjectRef = internal::CandidateHasFamily(candidate, kFamilyCrashLoggerObjectRef);
+  const bool hasStack = internal::CandidateHasFamily(candidate, kFamilyStack);
+  const bool hasModalDialogOwner = internal::CandidateHasFamily(candidate, kFamilyModalDialogOwner);
+  const bool hasHookStubOwner = internal::CandidateHasFamily(candidate, kFamilyHookStubOwner);
+  const bool hasFreedHookOwner = internal::CandidateHasFamily(candidate, kFamilyFreedHookOwner);
   const bool conflict = candidate.has_conflict;
   const std::size_t nonBoostFamilyCount = CountNonBoostFamilies(*row);
   std::uint32_t coreScore = CoreRowScore(*row);
@@ -249,16 +243,16 @@ void RefreshCandidateFields(CandidateRow* row, i18n::Language language)
   const bool strongStackOnly = stackOnly && stackWeight >= internal::policy::kStackWeightForMedium;
   const bool objectRefWithHistory =
     hasCrashLoggerObjectRef &&
-    HasFamily(candidate, kFamilyHistory) &&
+    internal::CandidateHasFamily(candidate, kFamilyHistory) &&
     !hasCrashLoggerFrame &&
     !hasStack;
   const bool stackWithHistory =
     hasStack &&
-    HasFamily(candidate, kFamilyHistory) &&
+    internal::CandidateHasFamily(candidate, kFamilyHistory) &&
     (!hasCrashLoggerFrame || weakFrameStackOverlap) &&
     !hasCrashLoggerObjectRef;
 
-  if (HasFamily(candidate, kFamilyMainThreadWaiter)) {
+  if (internal::CandidateHasFamily(candidate, kFamilyMainThreadWaiter)) {
     candidate.status_id = "main_thread_waiter";
     candidate.confidence_level = i18n::ConfidenceLevel::kMedium;
     candidate.cross_validated = false;

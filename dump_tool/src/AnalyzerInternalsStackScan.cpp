@@ -1,5 +1,6 @@
 #include "AnalyzerInternals.h"
 #include "AnalyzerScoringPolicy.h"
+#include "HookFallback.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -11,17 +12,12 @@ namespace {
 
 using skydiag::dump_tool::minidump::FindModuleIndexForAddress;
 using skydiag::dump_tool::minidump::GetThreadStackBytes;
-using skydiag::dump_tool::minidump::IsPassiveHookModule;
 using skydiag::dump_tool::minidump::LoadThreads;
 using skydiag::dump_tool::minidump::ModuleInfo;
 using skydiag::dump_tool::minidump::ReadThreadContextWin64;
 using skydiag::dump_tool::minidump::ThreadRecord;
 using skydiag::dump_tool::minidump::WideLower;
 using skydiag::dump_tool::i18n::ConfidenceText;
-
-constexpr std::uint32_t kHookFrameworkNearTieThreshold = 8u;
-constexpr std::uint32_t kPassiveHookFallbackMinScore = 8u;
-constexpr std::uint32_t kOtherHookFallbackMinScore = 16u;
 
 std::uint32_t StackScanSlotWeight(std::size_t slotIndex)
 {
@@ -151,28 +147,7 @@ std::vector<SuspectItem> ComputeStackScanSuspects(
 
   // Same policy as callstack scoring: when the top hit is a hook framework
   // (especially CrashLoggerSSE), prefer a non-hook candidate if available.
-  bool promotedHookTop = false;
-  if (rows.size() > 1 && modules[rows[0].modIndex].is_known_hook_framework) {
-    const auto fallbackIt = std::find_if(rows.begin() + 1, rows.end(), [&](const Row& r) {
-      return !modules[r.modIndex].is_known_hook_framework;
-    });
-    if (fallbackIt != rows.end()) {
-      // Crash Logger, the SKSE runtime or MO2's VFS (IsPassiveHookModule).
-      const bool topIsPassiveHook = IsPassiveHookModule(modules[rows[0].modIndex].filename);
-      const std::uint32_t minimumFallbackScore = topIsPassiveHook
-        ? kPassiveHookFallbackMinScore
-        : kOtherHookFallbackMinScore;
-      const bool promotionEligible = policy::ShouldPromoteHookFallback(
-        rows[0].score,
-        fallbackIt->score,
-        minimumFallbackScore,
-        kHookFrameworkNearTieThreshold);
-      if (promotionEligible) {
-        std::iter_swap(rows.begin(), fallbackIt);
-        promotedHookTop = true;
-      }
-    }
-  }
+  const bool promotedHookTop = PromoteHookFallback(rows, modules, policy::kStackScanHookFallback);
 
   const bool en = (lang == i18n::Language::kEnglish);
 

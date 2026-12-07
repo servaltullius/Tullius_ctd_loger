@@ -7,21 +7,11 @@
 #include <string_view>
 #include <vector>
 
+#include "DumpToolStartupUtil.h"
 #include "SkyrimDiagUtf.h"
 #include "SkyrimDiagWine.h"
 
 namespace {
-
-std::filesystem::path GetCurrentExeDir()
-{
-  std::vector<wchar_t> buffer(32768, L'\0');
-  const DWORD copied = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-  if (copied == 0 || copied >= buffer.size()) {
-    return {};
-  }
-
-  return std::filesystem::path(std::wstring_view(buffer.data(), copied)).parent_path();
-}
 
 std::wstring QuoteArg(std::wstring_view arg)
 {
@@ -203,7 +193,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool headless = argv && HasArg(argc, argv, L"--headless");
 
-  const auto launcherDir = GetCurrentExeDir();
+  const auto launcherDir = skydiag::dump_tool::startup::GetCurrentExeDir();
   if (launcherDir.empty()) {
     if (argv) {
       LocalFree(reinterpret_cast<HLOCAL>(argv));

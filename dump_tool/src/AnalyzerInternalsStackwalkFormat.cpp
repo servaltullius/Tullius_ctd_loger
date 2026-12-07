@@ -25,6 +25,33 @@ std::wstring FormatModulePlusOffset(const std::vector<ModuleInfo>& modules, std:
   return buf;
 }
 
+std::optional<std::pair<std::wstring, DWORD64>> TrySymbolName(HANDLE process, std::uint64_t addr)
+{
+  alignas(SYMBOL_INFOW) unsigned char symBuf[sizeof(SYMBOL_INFOW) + (MAX_SYM_NAME * sizeof(wchar_t))]{};
+  auto* sym = reinterpret_cast<PSYMBOL_INFOW>(symBuf);
+  sym->SizeOfStruct = sizeof(SYMBOL_INFOW);
+  sym->MaxNameLen = MAX_SYM_NAME;
+
+  DWORD64 displacement = 0;
+  if (!SymFromAddrW(process, static_cast<DWORD64>(addr), &displacement, sym) || sym->NameLen == 0) {
+    return std::nullopt;
+  }
+  // Without a PDB, DbgHelp names an address after the nearest exported
+  // function below it, however far away. A mod DLL usually exports only
+  // SKSEPlugin_Load and friends, so most of its code would be shown as
+  // SKSEPlugin_Load+0x7bd57. Keep an export name only when the address is
+  // close enough to plausibly be inside that function.
+  constexpr DWORD64 kMaxExportSymbolDisplacement = 0x1000;
+  IMAGEHLP_MODULEW64 moduleInfo{};
+  moduleInfo.SizeOfStruct = sizeof(moduleInfo);
+  if (displacement > kMaxExportSymbolDisplacement &&
+      SymGetModuleInfoW64(process, static_cast<DWORD64>(addr), &moduleInfo) &&
+      (moduleInfo.SymType == SymExport || moduleInfo.SymType == SymVirtual)) {
+    return std::nullopt;
+  }
+  return std::pair{std::wstring(sym->Name, sym->NameLen), displacement};
+}
+
 std::wstring FormatSymbolizedFrame(
   HANDLE process,
   const std::vector<ModuleInfo>& modules,
@@ -44,26 +71,8 @@ std::wstring FormatSymbolizedFrame(
     return fallback;
   }
 
-  alignas(SYMBOL_INFOW) unsigned char symBuf[sizeof(SYMBOL_INFOW) + (MAX_SYM_NAME * sizeof(wchar_t))]{};
-  auto* sym = reinterpret_cast<PSYMBOL_INFOW>(symBuf);
-  sym->SizeOfStruct = sizeof(SYMBOL_INFOW);
-  sym->MaxNameLen = MAX_SYM_NAME;
-
-  DWORD64 displacement = 0;
-  if (!SymFromAddrW(process, static_cast<DWORD64>(addr), &displacement, sym) || sym->NameLen == 0) {
-    return fallback;
-  }
-  // Without a PDB, DbgHelp names an address after the nearest exported
-  // function below it, however far away. A mod DLL usually exports only
-  // SKSEPlugin_Load and friends, so most of its code would be shown as
-  // SKSEPlugin_Load+0x7bd57. Keep an export name only when the address is
-  // close enough to plausibly be inside that function.
-  constexpr DWORD64 kMaxExportSymbolDisplacement = 0x1000;
-  IMAGEHLP_MODULEW64 moduleInfo{};
-  moduleInfo.SizeOfStruct = sizeof(moduleInfo);
-  if (displacement > kMaxExportSymbolDisplacement &&
-      SymGetModuleInfoW64(process, static_cast<DWORD64>(addr), &moduleInfo) &&
-      (moduleInfo.SymType == SymExport || moduleInfo.SymType == SymVirtual)) {
+  const auto symbol = TrySymbolName(process, addr);
+  if (!symbol) {
     return fallback;
   }
   if (outHasSymbol) {
@@ -75,10 +84,10 @@ std::wstring FormatSymbolizedFrame(
     frame = modules[*idx].filename;
     frame += L"!";
   }
-  frame.append(sym->Name, sym->NameLen);
+  frame += symbol->first;
 
   wchar_t offBuf[64]{};
-  swprintf_s(offBuf, L"+0x%llx", static_cast<unsigned long long>(displacement));
+  swprintf_s(offBuf, L"+0x%llx", static_cast<unsigned long long>(symbol->second));
   frame += offBuf;
 
   IMAGEHLP_LINEW64 line{};
@@ -241,23 +250,9 @@ std::vector<ModalStackFrame> BuildModalProbeFrames(
       frame.is_hook_framework = m.is_known_hook_framework;
       // Modal entry points live in system DLLs; only those need names.
       if (m.is_systemish && process) {
-        alignas(SYMBOL_INFOW) unsigned char symBuf[sizeof(SYMBOL_INFOW) + (MAX_SYM_NAME * sizeof(wchar_t))]{};
-        auto* sym = reinterpret_cast<PSYMBOL_INFOW>(symBuf);
-        sym->SizeOfStruct = sizeof(SYMBOL_INFOW);
-        sym->MaxNameLen = MAX_SYM_NAME;
-        DWORD64 displacement = 0;
-        if (SymFromAddrW(process, static_cast<DWORD64>(pcs[i]), &displacement, sym) && sym->NameLen > 0) {
-          constexpr DWORD64 kMaxExportSymbolDisplacement = 0x1000;
-          IMAGEHLP_MODULEW64 moduleInfo{};
-          moduleInfo.SizeOfStruct = sizeof(moduleInfo);
-          const bool farExportSymbol =
-            displacement > kMaxExportSymbolDisplacement &&
-            SymGetModuleInfoW64(process, static_cast<DWORD64>(pcs[i]), &moduleInfo) &&
-            (moduleInfo.SymType == SymExport || moduleInfo.SymType == SymVirtual);
-          if (!farExportSymbol) {
-            frame.symbol.assign(sym->Name, sym->NameLen);
-            frame.displacement = static_cast<std::uint64_t>(displacement);
-          }
+        if (auto symbol = TrySymbolName(process, pcs[i])) {
+          frame.symbol = std::move(symbol->first);
+          frame.displacement = static_cast<std::uint64_t>(symbol->second);
         }
       }
     }
