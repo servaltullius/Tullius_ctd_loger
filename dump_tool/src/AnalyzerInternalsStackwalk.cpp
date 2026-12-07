@@ -359,24 +359,6 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
 
 }  // namespace stackwalk
 
-bool TryReadContextFromLocation(void* dumpBase, std::uint64_t dumpSize, const MINIDUMP_LOCATION_DESCRIPTOR& loc, CONTEXT& out)
-{
-  if (!dumpBase) {
-    return false;
-  }
-  const std::uint64_t rva = static_cast<std::uint64_t>(loc.Rva);
-  const std::uint64_t sz = static_cast<std::uint64_t>(loc.DataSize);
-  if (rva == 0 || sz == 0 || rva > dumpSize || sz > (dumpSize - rva)) {
-    return false;
-  }
-
-  const auto* base = static_cast<const std::uint8_t*>(dumpBase);
-  const std::size_t copyN = static_cast<std::size_t>(std::min<std::uint64_t>(sz, sizeof(CONTEXT)));
-  std::memset(&out, 0, sizeof(out));
-  std::memcpy(&out, base + rva, copyN);
-  return true;
-}
-
 StackScanChoice ChooseStackScan(const AnalysisResult& out, bool hangLike)
 {
   if (out.suspects_from_stackwalk) {
@@ -422,12 +404,7 @@ bool TryComputeStackwalkSuspects(
   }
 
   MinidumpMemoryView mem;
-  if (sharedDumpMemory) {
-    mem.InitFromShared(*sharedDumpMemory);
-    if (mem.ActiveRanges().empty()) {
-      return false;
-    }
-  } else if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  if (!InitStackwalkMemory(sharedDumpMemory, mem, dumpBase, dumpSize, threads)) {
     return false;
   }
   // Dumps usually omit module images, so unwind data for frames in system
@@ -601,10 +578,7 @@ bool TryComputeStackwalkSuspects(
     std::optional<std::size_t> dispatcherIndex;
     if (tid == excTid && excCtx && sps.size() == pcs.size()) {
       const auto exceptionFrames = ExceptionFrames(modules, pcs, sps);
-      const earlier_exception::ReadMemory readStack = [&](std::uint64_t address, void* dst, std::size_t size) {
-        std::size_t got = 0;
-        return mem.ReadDump(address, dst, size, got) && got == size;
-      };
+      const auto readStack = DumpOnlyReader(mem);
       if (const auto record = earlier_exception::FindEarliest(exceptionFrames, readStack)) {
         auto earlier = DescribeEarlierException(modules, pcs, *record);
         dispatcherIndex = earlier.dispatcher_depth;
@@ -859,12 +833,7 @@ CrashLoggerThreadDumpProbe ProbeCrashLoggerThreadDump(
   if (!dumpBase || threads.empty()) {
     return probe;
   }
-  if (sharedDumpMemory) {
-    mem.InitFromShared(*sharedDumpMemory);
-    if (mem.ActiveRanges().empty()) {
-      return probe;
-    }
-  } else if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  if (!InitStackwalkMemory(sharedDumpMemory, mem, dumpBase, dumpSize, threads)) {
     return probe;
   }
   // Code the dump left out (it usually keeps ntdll's) is read from the
@@ -960,12 +929,7 @@ FloatCompareSpinProbe ProbeFloatCompareSpin(
   }
   probe.rip = ctx.Rip;
   MinidumpMemoryView mem;
-  if (sharedDumpMemory) {
-    mem.InitFromShared(*sharedDumpMemory);
-    if (mem.ActiveRanges().empty()) {
-      return probe;
-    }
-  } else if (!mem.Init(dumpBase, dumpSize, &threads)) {
+  if (!InitStackwalkMemory(sharedDumpMemory, mem, dumpBase, dumpSize, threads)) {
     return probe;
   }
   // The dump's own code bytes first (a local SkyrimSE.exe has its code

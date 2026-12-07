@@ -1,4 +1,6 @@
 #include "SignatureDatabase.h"
+#include "FileRead.h"
+#include "Utf.h"
 #include "SkyrimDiagStringUtil.h"
 
 #include <algorithm>
@@ -6,7 +8,6 @@
 #include <codecvt>
 #include <cstdio>
 #include <cwctype>
-#include <fstream>
 #include <limits>
 #include <locale>
 #include <regex>
@@ -33,16 +34,7 @@ i18n::ConfidenceLevel ParseConfidence(std::string_view s)
 {
   std::string lower(s);
   std::transform(lower.begin(), lower.end(), lower.begin(), [](char c) { return static_cast<char>(std::tolower(c)); });
-  if (lower == "high") {
-    return i18n::ConfidenceLevel::kHigh;
-  }
-  if (lower == "medium") {
-    return i18n::ConfidenceLevel::kMedium;
-  }
-  if (lower == "low") {
-    return i18n::ConfidenceLevel::kLow;
-  }
-  return i18n::ConfidenceLevel::kUnknown;
+  return i18n::ConfidenceLevelFromLower(lower);
 }
 
 std::uint32_t ParseHexU32(const std::string& s)
@@ -78,12 +70,7 @@ std::wstring Utf8ToWidePortable(const std::string& s)
     return conv.from_bytes(s);
   } catch (...) {
     // Fallback keeps ASCII diagnostics readable even when conversion fails.
-    std::wstring out;
-    out.reserve(s.size());
-    for (const unsigned char c : s) {
-      out.push_back(static_cast<wchar_t>(c));
-    }
-    return out;
+    return WidenBytes(s);
   }
 }
 
@@ -289,11 +276,11 @@ std::size_t SignatureDatabase::Size() const
 bool SignatureDatabase::LoadFromJson(const std::filesystem::path& jsonPath)
 {
   try {
-    std::ifstream f(jsonPath);
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(jsonPath, /*allowExceptions=*/true);
+    if (!document) {
       return false;
     }
-    const auto j = nlohmann::json::parse(f, nullptr, true);
+    const auto& j = *document;
     if (!j.is_object() || !j.contains("signatures") || !j["signatures"].is_array()) {
       return false;
     }

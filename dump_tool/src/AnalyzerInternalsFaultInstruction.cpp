@@ -78,13 +78,8 @@ FaultInstructionInfo ProbeFaultInstruction(
   // The dump's own memory only: a local SkyrimSE.exe has its code encrypted
   // on disk, and a guess from other bytes would be worse than nothing.
   MinidumpMemoryView ownedMem;
-  const MinidumpMemoryView* memPtr = sharedDumpMemory;
+  const MinidumpMemoryView* memPtr = DumpMemoryOrOwn(sharedDumpMemory, ownedMem, dumpBase, dumpSize, threads);
   if (!memPtr) {
-    if (!ownedMem.Init(dumpBase, dumpSize, &threads)) {
-      return {};
-    }
-    memPtr = &ownedMem;
-  } else if (memPtr->ActiveRanges().empty()) {
     return {};
   }
   const MinidumpMemoryView& mem = *memPtr;

@@ -1,4 +1,6 @@
 #include "EvidenceBuilderPrivate.h"
+#include "AnalyzerInternals.h"
+#include "EvidenceBuilderEvidencePipeline.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -15,18 +17,18 @@
 namespace skydiag::dump_tool::internal {
 namespace {
 
-std::wstring DescribeCandidate(const ActionableCandidate& candidate)
+constexpr auto kRetestRecentSksePluginsEn = L"[Check] Disable recently added/updated SKSE plugin DLLs one by one and retest.";
+constexpr auto kRetestRecentSksePluginsKo = L"[점검] 최근 추가/업데이트한 SKSE 플러그인(DLL)부터 하나씩 제외하며 재현 여부 확인";
+
+constexpr auto kKeepCleanExitEvidenceEn = L"[Clean exit] Keep the dump, clean-exit evidence sidecar, and helper log together when reporting filter behavior.";
+constexpr auto kKeepCleanExitEvidenceKo = L"[정상 종료] 필터 동작을 제보할 때 덤프, 정상 종료 증거 사이드카, 헬퍼 로그를 함께 보관하세요.";
+
+std::wstring DescribeDetectedInjectors(const std::vector<std::wstring>& injectors, bool en)
 {
-  if (!candidate.display_name.empty()) {
-    return candidate.display_name;
+  if (injectors.empty()) {
+    return {};
   }
-  if (!candidate.plugin_name.empty()) {
-    return candidate.plugin_name;
-  }
-  if (!candidate.mod_name.empty()) {
-    return candidate.mod_name;
-  }
-  return candidate.module_filename;
+  return (en ? L" (detected: " : L" (감지됨: ") + JoinList(injectors, injectors.size(), L", ") + L")";
 }
 
 std::wstring DescribeDllCandidate(const ActionableCandidate& candidate)
@@ -34,14 +36,7 @@ std::wstring DescribeDllCandidate(const ActionableCandidate& candidate)
   if (!candidate.module_filename.empty()) {
     return candidate.module_filename;
   }
-  return DescribeCandidate(candidate);
-}
-
-bool HasDenseFirstChanceLoadingWindow(const FirstChanceSummary& summary)
-{
-  return summary.recent_count >= 3u &&
-         summary.loading_window_count >= 2u &&
-         summary.loading_window_count * 2u >= summary.recent_count;
+  return PickCandidateName(candidate);
 }
 
 std::wstring DescribeCaptureProfileStrength(const AnalysisResult& r, bool en)
@@ -64,13 +59,6 @@ std::wstring DescribeCaptureProfileStrength(const AnalysisResult& r, bool en)
     parts.emplace_back(L"inaccessible-memory tolerance");
   }
   return JoinList(parts, parts.size(), L", ");
-}
-
-bool HasScorableFirstChanceContext(const FirstChanceSummary& summary)
-{
-  return summary.has_context &&
-         !summary.recent_non_system_modules.empty() &&
-         (summary.repeated_signature_count > 0u || HasDenseFirstChanceLoadingWindow(summary));
 }
 
 std::wstring DescribeFirstChanceContext(const FirstChanceSummary& summary, bool en)
@@ -98,27 +86,7 @@ std::wstring DescribeRecaptureReasons(const AnalysisResult& r, bool en)
   std::vector<std::wstring> labels;
   labels.reserve(r.incident_recapture_reasons.size());
   for (const auto& reason : r.incident_recapture_reasons) {
-    if (reason == "unknown_fault_module") {
-      labels.push_back(en ? L"unknown fault module" : L"fault module 미확정");
-    } else if (reason == "candidate_conflict") {
-      labels.push_back(en ? L"candidate conflict" : L"후보 충돌");
-    } else if (reason == "reference_clue_only") {
-      labels.push_back(en ? L"reference clue only" : L"참조 단서 단독");
-    } else if (reason == "stackwalk_degraded") {
-      labels.push_back(en ? L"stackwalk degraded" : L"stackwalk 저하");
-    } else if (reason == "symbol_runtime_degraded") {
-      labels.push_back(en ? L"symbol runtime degraded" : L"심볼 런타임 저하");
-    } else if (reason == "first_chance_candidate_weak") {
-      labels.push_back(en ? L"first-chance candidate weak" : L"first-chance 후보 약함");
-    } else if (reason == "freeze_ambiguous") {
-      labels.push_back(en ? L"freeze ambiguous" : L"프리징 해석 애매");
-    } else if (reason == "freeze_snapshot_fallback") {
-      labels.push_back(en ? L"freeze snapshot fallback" : L"프리징 snapshot fallback");
-    } else if (reason == "freeze_candidate_weak") {
-      labels.push_back(en ? L"freeze candidate weak" : L"프리징 후보 약함");
-    } else {
-      labels.push_back(ToWideAscii(reason));
-    }
+    labels.push_back(DescribeRecaptureReason(reason, en));
   }
   return labels.empty() ? (en ? L"weak analysis context" : L"약한 분석 문맥")
                         : JoinList(labels, labels.size(), L", ");
@@ -140,18 +108,17 @@ void AddActionableCandidateRecommendations(
     return;
   }
 
-  const auto candidateName = DescribeCandidate(*topCandidate);
+  const auto candidateName = PickCandidateName(*topCandidate);
   const auto dllCandidateName = DescribeDllCandidate(*topCandidate);
   const bool hasFrameFamily = CandidateHasFamily(*topCandidate, "crash_logger_frame");
   const bool hasFirstChanceFamily = CandidateHasFamily(*topCandidate, "first_chance_context");
-  const bool hasHistoryFamily = CandidateHasFamily(*topCandidate, "history_repeat");
   const bool hasResourceFamily = CandidateHasFamily(*topCandidate, "resource_provider");
   const bool hasHangThreadGroupFamily = CandidateHasFamily(*topCandidate, "hang_thread_group");
   // The same test as the summary sentence, so both name the Tullius callstack
   // only when a real stack walk carries the candidate.
   const bool hasStandaloneCallstackFamily = topCandidate->standalone_callstack;
-  const bool hasScorableFirstChance = hasFirstChanceFamily && HasScorableFirstChanceContext(r.first_chance_summary);
-  const bool hasScorableHistory = hasHistoryFamily && (r.history_correlation.count > 1 || !r.bucket_candidate_repeats.empty());
+  const bool hasScorableFirstChance = CandidateHasScorableFirstChanceSupport(r, *topCandidate);
+  const bool hasScorableHistory = CandidateHasScorableHistorySupport(r, *topCandidate);
   const auto frameSupport = hasFrameFamily ? DescribeCrashLoggerFrameSupport(r, *topCandidate, en) : std::wstring{};
   if (weakFaultLocationTopCandidate && hasFrameFamily) {
     const bool nearby = HasNearbyProbableDll(r);
@@ -304,7 +271,7 @@ void AddActionableCandidateRecommendations(
             L"을(를) 가리킵니다(근거: " + JoinCandidateFamilies(*topCandidate, en) + L"). 확인은 하되 이것만으로 원인이라고 단정하지 마세요."));
     }
   } else if (topCandidate->status_id == "conflicting" && secondCandidate) {
-    const auto secondName = DescribeCandidate(*secondCandidate);
+    const auto secondName = PickCandidateName(*secondCandidate);
     r.recommendations.push_back(en
       ? (L"[Conflict] Signals split between " + candidateName + L" (" + JoinCandidateFamilies(*topCandidate, en) + L") and " +
           secondName + L" (" + JoinCandidateFamilies(*secondCandidate, en) + L"). Check whether Crash Logger frame first DLL guidance and object ref/stack evidence disagree before retesting.")
@@ -319,9 +286,7 @@ void AddActionableCandidateRecommendations(
 void AddModalDialogWaitRecommendations(AnalysisResult& r, bool en)
 {
   const auto& modal = r.modal_dialog_wait;
-  const std::wstring caller = !modal.caller_inferred_mod_name.empty()
-    ? (modal.caller_inferred_mod_name + L" (" + modal.caller_module_filename + L")")
-    : modal.caller_module_filename;
+  const std::wstring caller = NameWithFile(modal.caller_inferred_mod_name, modal.caller_module_filename);
   const std::wstring named = modal.named_module_filename.empty() ? std::wstring{} : DialogNamedModuleDisplay(modal);
 
   // CommonLib puts the plugin's file name in the dialog title, so it names the
@@ -331,7 +296,7 @@ void AddModalDialogWaitRecommendations(AnalysisResult& r, bool en)
   if (plugin.empty()) {
     plugin = en ? L"The plugin" : L"해당 플러그인";
   }
-  const std::wstring gameVersion = r.game_version.empty() ? std::wstring{} : (L" (" + ToWideAscii(r.game_version) + L")");
+  const std::wstring gameVersion = r.game_version.empty() ? std::wstring{} : (L" (" + WidenBytes(r.game_version) + L")");
   // A missing Address Library file is fixed by installing it, so that line
   // leads (and is the next action), not "update or disable the mod".
   const bool addressLibraryMissing = modal.address_library_issue == "address_library_missing";
@@ -411,9 +376,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
         : L"[정상 종료] 검증된 헬퍼 레코드에 따르면 이 예외 뒤에도 게임이 계속 실행됐지만, Tullius CTD Logger는 이 예외를 "
           L"게임이 처리하지 못한 것으로 기록했습니다. 같은 세션에서 나중에 게임이 오류로 꺼졌다면 이 덤프를 그 크래시로 "
           L"보고, 그렇지 않았다면 이 덤프만으로 모드를 원인으로 지목하지 마세요.");
-      r.recommendations.push_back(en
-        ? L"[Clean exit] Keep the dump, clean-exit evidence sidecar, and helper log together when reporting filter behavior."
-        : L"[정상 종료] 필터 동작을 제보할 때 덤프, 정상 종료 증거 사이드카, 헬퍼 로그를 함께 보관하세요.");
+      r.recommendations.push_back(en ? kKeepCleanExitEvidenceEn : kKeepCleanExitEvidenceKo);
       return;
     }
     r.recommendations.push_back(en
@@ -423,9 +386,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       : (lateRecovery
            ? L"[정상 종료] 검증된 헬퍼 레코드에 따르면 이 예외 뒤에도 게임이 계속 실행됐습니다. 보존된 진단 덤프만으로 모드를 원인으로 지목하지 마세요."
            : L"[정상 종료] 검증된 헬퍼 레코드에 따르면 프로세스가 종료 코드 0으로 끝났습니다. 보존된 진단 덤프만으로 모드를 원인으로 지목하지 마세요."));
-    r.recommendations.push_back(en
-      ? L"[Clean exit] Keep the dump, clean-exit evidence sidecar, and helper log together when reporting filter behavior."
-      : L"[정상 종료] 필터 동작을 제보할 때 덤프, 정상 종료 증거 사이드카, 헬퍼 로그를 함께 보관하세요.");
+    r.recommendations.push_back(en ? kKeepCleanExitEvidenceEn : kKeepCleanExitEvidenceKo);
     return;
   }
   if (ctx.isForcedClose) {
@@ -436,8 +397,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     // (ADR-0024).
     const auto& freed = r.freed_hook;
     const std::wstring freedOwner = !freed.detected || freed.owner_module.empty() ? std::wstring{}
-      : freed.owner_mod_name.empty()                                         ? freed.owner_module
-                                                                              : (freed.owner_mod_name + L" (" + freed.owner_module + L")");
+      : NameWithFile(freed.owner_mod_name, freed.owner_module);
     r.recommendations.push_back(
       (en ? L"[Forced close] " : L"[강제 종료] ") + ForcedCloseLead(r.forced_close, en) +
       (FaultJumpedIntoFreedCode(r) && !freedOwner.empty()
@@ -516,20 +476,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   const auto& wct = ctx.wct;
   const std::wstring& suspectBasis = ctx.suspectBasis;
   const bool hasStackCandidate = !r.suspects.empty();
-  const SuspectItem* firstNonHookStackCandidate = nullptr;
-  auto isActionableStackCandidate = [&](const SuspectItem& s) {
-    return !minidump::IsKnownHookFramework(s.module_filename) &&
-           !minidump::IsSystemishModuleAt(s.module_filename, s.module_path) &&
-           !minidump::IsGameExeModule(s.module_filename);
-  };
-  if (hasStackCandidate) {
-    for (const auto& s : r.suspects) {
-      if (isActionableStackCandidate(s)) {
-        firstNonHookStackCandidate = &s;
-        break;
-      }
-    }
-  }
+  const SuspectItem* firstNonHookStackCandidate = FirstActionableSuspect(r);
   const bool hasNonHookStackCandidate = (firstNonHookStackCandidate != nullptr);
   const bool topStackCandidateIsHookFramework = hasStackCandidate && minidump::IsKnownHookFramework(r.suspects[0].module_filename);
   const bool topStackCandidateIsSystem =
@@ -554,9 +501,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     // ADR-0016: a timing race in that plugin's hook install; it may not recur
     // on the next run, so a clean retry proves nothing.
     const auto& race = r.hook_stub_race;
-    const std::wstring owner = race.target_mod_name.empty()
-      ? race.target_module
-      : (race.target_mod_name + L" (" + race.target_module + L")");
+    const std::wstring owner = NameWithFile(race.target_mod_name, race.target_module);
     r.recommendations.push_back(en
       ? (L"[Known cause] A hook into " + owner + L" was installed while other game threads ran, and one of them "
          L"ran it half-written. Update that mod, or disable it if the crash repeats, and report the timing race to "
@@ -785,9 +730,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     }
   }
 
-  const std::wstring faultModuleLower = minidump::WideLower(r.fault_module_filename);
-  const bool faultIsCrashLogger =
-    faultModuleLower == L"crashlogger.dll" || faultModuleLower == L"crashloggersse.dll";
+  const bool faultIsCrashLogger = IsCrashLoggerModuleName(r.fault_module_filename);
   if (r.exc_code != 0 && faultIsCrashLogger) {
     // CrashLogger catches access violations from its own memory probes while
     // writing a report, so a fault inside it usually belongs to a crash it was
@@ -880,8 +823,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     std::vector<std::wstring> nearbyProbableDlls;
     const std::wstring faultLower = minidump::WideLower(r.fault_module_filename);
     for (const auto& module : r.crash_logger_top_modules) {
-      // The SKSE runtime is the path plugin tasks take, not a suspect.
-      if (minidump::WideLower(module) == faultLower || minidump::IsSkseModule(module)) {
+      if (!IsNearbyProbableDll(module, faultLower)) {
         continue;
       }
       nearbyProbableDlls.push_back(module);
@@ -974,9 +916,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     r.recommendations.push_back(en
       ? L"[Check] The crash is in the game executable. That alone does not tell the cause: the engine may have tripped over plugin data (ESP/ESM, meshes) it was processing, or an Address Library/SKSE version mismatch or a DLL hook may be involved."
       : L"[점검] 크래시 위치가 게임 본체(EXE)입니다. 이것만으로는 원인을 가릴 수 없습니다. 엔진이 처리하던 플러그인 데이터(ESP/ESM·메시) 문제일 수도, Address Library/SKSE 버전 불일치나 DLL 훅 문제일 수도 있습니다.");
-    r.recommendations.push_back(en
-      ? L"[Check] Disable recently added/updated SKSE plugin DLLs one by one and retest."
-      : L"[점검] 최근 추가/업데이트한 SKSE 플러그인(DLL)부터 하나씩 제외하며 재현 여부 확인");
+    r.recommendations.push_back(en ? kRetestRecentSksePluginsEn : kRetestRecentSksePluginsKo);
   } else if (allowTopSuspectActionRecommendations && hasModule && isSystem) {
     if (!ctx.externalSoftware.empty()) {
       // Not a mod: what the player can do is update it or turn it off.
@@ -995,9 +935,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
         ? L"[Check] When a Windows system DLL is shown, the real culprit is often another mod/DLL."
         : L"[점검] Windows 시스템 DLL로 표시될 때는 실제 원인이 다른 모드/DLL인 경우가 많습니다.");
     }
-    r.recommendations.push_back(en
-      ? L"[Check] Disable recently added/updated SKSE plugin DLLs one by one and retest."
-      : L"[점검] 최근 추가/업데이트한 SKSE 플러그인(DLL)부터 하나씩 제외하며 재현 여부 확인");
+    r.recommendations.push_back(en ? kRetestRecentSksePluginsEn : kRetestRecentSksePluginsKo);
     r.recommendations.push_back(en
       ? L"[Check] Verify SKSE version, game runtime (AE/SE/VR), and Address Library all match."
       : L"[점검] SKSE 버전/게임 버전(AE/SE/VR)/Address Library 버전이 서로 맞는지 확인");
@@ -1124,11 +1062,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     } else if (isHangLike && IsLockOwnerInGraphicsStack(r.main_thread_lock_owner)) {
       // The thread holding the lock was itself in the graphics driver.
       const auto& owner = r.main_thread_lock_owner;
-      const auto& injectors = r.graphics_env.injection_modules;
-      const std::wstring detected = injectors.empty()
-        ? std::wstring{}
-        : (en ? (L" (detected: " + JoinList(injectors, injectors.size(), L", ") + L")")
-              : (L" (감지됨: " + JoinList(injectors, injectors.size(), L", ") + L")"));
+      const auto detected = DescribeDetectedInjectors(r.graphics_env.injection_modules, en);
       const auto& path = wait.path_modules;
       const std::wstring mods = path.empty() ? std::wstring{} : JoinList(path, path.size(), L", ");
       r.recommendations.push_back(en
@@ -1158,11 +1092,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     } else if (isHangLike && IsGpuWait(wait)) {
       // The injector DLLs found in the game folder, by file name: the same
       // d3d11.dll/dxgi.dll pair can be ENB, ReShade or DXVK.
-      const auto& injectors = r.graphics_env.injection_modules;
-      const std::wstring detected = injectors.empty()
-        ? std::wstring{}
-        : (en ? (L" (detected: " + JoinList(injectors, injectors.size(), L", ") + L")")
-              : (L" (감지됨: " + JoinList(injectors, injectors.size(), L", ") + L")"));
+      const auto detected = DescribeDetectedInjectors(r.graphics_env.injection_modules, en);
       const bool inDriver = wait.kind == "graphics_driver_wait";
       const std::wstring where = en
         ? (inDriver ? (L"was waiting in the graphics driver (" + wait.waiting_module + L")")
@@ -1177,9 +1107,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
             L". GPU 드라이버를 업데이트하거나 클린 설치한 뒤, 그래픽 인젝터·업스케일러" + detected +
             L" 없이, 그리고 텍스처/비디오 메모리 부담을 줄여서 시험해 보세요."));
     } else if (isHangLike && HasBlockedGameThread(wait)) {
-      const std::wstring who = wait.blocked_mod_name.empty()
-        ? wait.blocked_module
-        : (wait.blocked_mod_name + L" (" + wait.blocked_module + L")");
+      const std::wstring who = NameWithFile(wait.blocked_mod_name, wait.blocked_module);
       if (IsBlockedGameThreadActivelyRunning(wait)) {
         r.recommendations.push_back(en
           ? (L"[Main thread] The main thread was waiting inside the game engine for another game thread, and at capture time a game thread was actively running " +

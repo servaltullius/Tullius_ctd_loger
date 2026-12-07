@@ -90,34 +90,8 @@ int wmain(int argc, wchar_t** argv)
     return 2;
   }
 
-  AnalyzeOptions opt{};
-  opt.debug = a.debug;
-  opt.redact_paths = !a.debug;
+  auto opt = BuildAnalyzeOptions(a.lang_token, a.out_dir, a.debug, a.allow_online_symbols);
   opt.use_crash_logger = !a.no_crash_logger;
-  if (a.allow_online_symbols.has_value()) {
-    opt.allow_online_symbols = a.allow_online_symbols.value();
-  } else {
-    opt.allow_online_symbols = ReadEnvBool(L"SKYRIMDIAG_ALLOW_ONLINE_SYMBOLS", false);
-  }
-  if (!a.lang_token.empty()) {
-    opt.language = i18n::ParseLanguageTokenAscii(ToAscii(a.lang_token));
-  } else {
-    // The helper runs headless analysis without --lang. Follow the Windows
-    // display language like the viewer does, so hang reports (written here)
-    // and crash reports (written by the viewer) use the same language.
-    opt.language = i18n::LanguageFromWindowsUiLangId(GetUserDefaultUILanguage());
-  }
-  const std::wstring exeDir = GetCurrentExeDir();
-  if (!exeDir.empty()) {
-    opt.data_dir = (std::filesystem::path(exeDir) / L"data").wstring();
-  }
-  if (!a.out_dir.empty()) {
-    opt.output_dir = a.out_dir;
-  }
-  const std::wstring gameVersionW = ReadEnvString(L"SKYRIMDIAG_GAME_VERSION");
-  if (!gameVersionW.empty()) {
-    opt.game_version = ToAscii(gameVersionW);
-  }
 
   // Same exit codes as a reported failure: an exception from a malformed dump
   // or sidecar must not end the process through std::terminate.

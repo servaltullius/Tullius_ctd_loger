@@ -30,7 +30,6 @@ public:
   // Name of the SkyrimSE.exe function that starts at this offset (RVA), if
   // known. Exact match only.
   std::optional<std::string> Resolve(std::uint64_t functionStart) const;
-  const std::unordered_map<std::uint64_t, std::string>& Functions() const { return m_functions; }
   std::size_t Size() const { return m_functions.size(); }
 
   // ADR-0027: the Address Library carried in the dump, for IDs of game

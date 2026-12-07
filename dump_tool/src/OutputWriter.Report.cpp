@@ -1,4 +1,5 @@
 #include "OutputWriterPipeline.h"
+#include "TextFormat.h"
 
 #include "CandidateConsensus.h"
 #include "CrashLoggerParseCore.h"
@@ -32,7 +33,7 @@
 
 namespace skydiag::dump_tool {
 
-using skydiag::dump_tool::internal::output_writer::JoinList;
+using skydiag::dump_tool::internal::JoinList;
 using skydiag::dump_tool::internal::output_writer::MaybeRedactPath;
 using skydiag::dump_tool::internal::output_writer::RedactPathsInText;
 
@@ -59,6 +60,18 @@ std::string BuildReportText(
     return recommendation.substr(start);
   };
   const auto buildCrashLoggerReadingPath = [&]() -> std::wstring {
+    const auto firstActionableFrameText = [&] {
+      return en
+        ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
+        : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
+    };
+    const auto probableStreakText = [&] {
+      return en
+        ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
+           r.crash_logger_probable_streak_module)
+        : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
+           r.crash_logger_probable_streak_module);
+    };
     if (r.process_exit.detected) {
       return {};
     }
@@ -72,9 +85,7 @@ std::string BuildReportText(
       !r.crash_logger_first_actionable_probable_module.empty() &&
       r.crash_logger_first_actionable_probable_depth <= 5u;
     if (nearFirstActionable) {
-      return en
-        ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
-        : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
+      return firstActionableFrameText();
     }
     const bool nearProbableStreak =
       r.crash_logger_probable_streak_eligible &&
@@ -82,11 +93,7 @@ std::string BuildReportText(
       r.crash_logger_probable_streak_length > 0u &&
       r.crash_logger_probable_streak_start_depth <= 5u;
     if (nearProbableStreak) {
-      return en
-        ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
-           r.crash_logger_probable_streak_module)
-        : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
-           r.crash_logger_probable_streak_module);
+      return probableStreakText();
     }
     // Cells and worldspaces only say where the player was.
     for (const auto& topRef : r.crash_logger_object_refs) {
@@ -102,18 +109,12 @@ std::string BuildReportText(
     }
     if (r.crash_logger_first_actionable_probable_eligible &&
         !r.crash_logger_first_actionable_probable_module.empty()) {
-      return en
-        ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
-        : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
+      return firstActionableFrameText();
     }
     if (r.crash_logger_probable_streak_eligible &&
         !r.crash_logger_probable_streak_module.empty() &&
         r.crash_logger_probable_streak_length > 0u) {
-      return en
-        ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
-           r.crash_logger_probable_streak_module)
-        : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
-           r.crash_logger_probable_streak_module);
+      return probableStreakText();
     }
     return {};
   };
@@ -323,8 +324,7 @@ std::string BuildReportText(
     rpt << "Module+Offset: " << WideToUtf8(r.fault_module_plus_offset) << "\n";
     if (const auto& earlier = r.earlier_exception; earlier.detected && !r.is_filtered_clean_exit) {
       // ADR-0039: the exception the thread was handling when this one happened.
-      char address[32]{};
-      std::snprintf(address, sizeof(address), "0x%llx", static_cast<unsigned long long>(earlier.address));
+      const auto address = internal::HexLower(earlier.address);
       rpt << (en ? "ExceptionBeingHandled: 0x" : "처리 중이던 예외: 0x") << std::hex << earlier.code << std::dec
           << (en ? " at " : ", ")
           << (earlier.module_plus_offset.empty() ? std::string(address) : WideToUtf8(earlier.module_plus_offset));
@@ -333,8 +333,7 @@ std::string BuildReportText(
         const char* kind = earlier.info[0] == 0u ? (en ? "read" : "읽기")
                          : earlier.info[0] == 1u ? (en ? "write" : "쓰기")
                                                  : (en ? "execute" : "실행");
-        char accessed[32]{};
-        std::snprintf(accessed, sizeof(accessed), "0x%llx", static_cast<unsigned long long>(earlier.info[1]));
+        const auto accessed = internal::HexLower(earlier.info[1]);
         rpt << " (" << kind << " " << accessed << ")";
       }
       if (!earlier.handler_module_filename.empty()) {
@@ -550,8 +549,7 @@ std::string BuildReportText(
           << " tid=" << spin.tid << " main_thread=" << (spin.is_main_thread ? "1" : "0")
           << " rip=" << WideToUtf8(EngineSpinLocation(spin)) << " compare=" << spin.compare;
       if (spin.nan_detected) {
-        char bits[32]{};
-        std::snprintf(bits, sizeof(bits), "0x%llx", static_cast<unsigned long long>(spin.nan_bits));
+        const auto bits = internal::HexLower(spin.nan_bits);
         rpt << " nan_register=" << spin.nan_register << " nan_bits=" << bits;
       }
       char mxcsr[16]{};
@@ -595,8 +593,7 @@ std::string BuildReportText(
       rpt << "  game_lock_wait tid=" << wait.tid << " main_thread=" << (wait.is_main_thread ? "1" : "0")
           << " site=" << WideToUtf8(GameFrameText(GameFrameRef{ wait.wait_module, wait.wait_offset }));
       for (const auto& candidate : wait.candidates) {
-        char rva[32]{};
-        std::snprintf(rva, sizeof(rva), "0x%llx", static_cast<unsigned long long>(candidate.rva));
+        const auto rva = internal::HexLower(candidate.rva);
         rpt << " lock=" << WideToUtf8(candidate.location) << ":" << rva << ":" << candidate.kind
             << ":owner=" << candidate.owner_tid << ":count=" << candidate.count
             << (candidate.owner_waiting ? ":owner_waiting" : "");

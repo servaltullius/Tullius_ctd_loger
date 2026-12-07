@@ -1,4 +1,5 @@
 #include "OutputWriterPipeline.h"
+#include "TextFormat.h"
 #include "ProcessExit.h"
 
 #include "AnalyzerBuild.h"
@@ -52,8 +53,7 @@ nlohmann::json DumpObjectJson(const DumpObject& object)
   for (const auto& file : object.source_files) {
     files.push_back(WideToUtf8(file));
   }
-  char address[32]{};
-  std::snprintf(address, sizeof(address), "0x%llX", static_cast<unsigned long long>(object.address));
+  const auto address = internal::HexUpper(object.address);
   nlohmann::json entry = {
     { "location", WideToUtf8(object.location) },
     { "address", address },
@@ -666,8 +666,7 @@ nlohmann::json BuildSummaryJson(
   }
 
   if (!r.stackwalk_truncation.empty()) {
-    char addr[32]{};
-    std::snprintf(addr, sizeof(addr), "0x%llX", static_cast<unsigned long long>(r.stackwalk_truncation_address));
+    const auto addr = internal::HexUpper(r.stackwalk_truncation_address);
     summary["stackwalk_truncation"] = {
       { "reason", r.stackwalk_truncation },
       { "depth", r.stackwalk_truncation_depth },
@@ -678,8 +677,7 @@ nlohmann::json BuildSummaryJson(
     // Additive (ADR-0027): the cut address is in hook code the helper
     // recorded, with the next jump recorded there (may be empty).
     if (r.stackwalk_truncation_hook_page != 0u) {
-      char page[32]{};
-      std::snprintf(page, sizeof(page), "0x%llX", static_cast<unsigned long long>(r.stackwalk_truncation_hook_page));
+      const auto page = internal::HexUpper(r.stackwalk_truncation_hook_page);
       summary["stackwalk_truncation"]["hook_page"] = page;
       summary["stackwalk_truncation"]["hook_next_jump"] = WideToUtf8(r.stackwalk_truncation_hook_next_jump);
       summary["stackwalk_truncation"]["hook_next_jump_distance"] = r.stackwalk_truncation_hook_next_jump_distance;
@@ -692,11 +690,7 @@ nlohmann::json BuildSummaryJson(
   // did. Only the instruction's own bytes and register values; no memory.
   if (!r.fault_instruction.verdict.empty()) {
     const auto& fi = r.fault_instruction;
-    const auto hex = [](std::uint64_t value) {
-      char buf[32]{};
-      std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(value));
-      return std::string(buf);
-    };
+    const auto hex = internal::HexUpper;
     nlohmann::json j = {
       { "verdict", fi.verdict },
       { "access", fi.access },
@@ -739,10 +733,8 @@ nlohmann::json BuildSummaryJson(
   }
   if (r.hook_stub_race.detected) {
     const auto& race = r.hook_stub_race;
-    char stub[32]{};
-    char target[32]{};
-    std::snprintf(stub, sizeof(stub), "0x%llX", static_cast<unsigned long long>(race.stub_address));
-    std::snprintf(target, sizeof(target), "0x%llX", static_cast<unsigned long long>(race.target_offset));
+    const auto stub = internal::HexUpper(race.stub_address);
+    const auto target = internal::HexUpper(race.target_offset);
     summary["hook_stub_race"] = {
       { "stub_address", stub },
       { "target_module", WideToUtf8(race.target_module) },
@@ -754,11 +746,7 @@ nlohmann::json BuildSummaryJson(
   if (r.freed_hook.detected) {
     // ADR-0024: whose hook the freed code was, from the helper's record.
     const auto& freed = r.freed_hook;
-    const auto hex = [](std::uint64_t value) {
-      char text[24]{};
-      std::snprintf(text, sizeof(text), "0x%llX", static_cast<unsigned long long>(value));
-      return std::string(text);
-    };
+    const auto hex = internal::HexUpper;
     nlohmann::json pageModules = nlohmann::json::array();
     for (const auto& [module, stubs] : freed.page_modules) {
       pageModules.push_back({ { "module", WideToUtf8(module) }, { "stubs", stubs } });
@@ -787,8 +775,7 @@ nlohmann::json BuildSummaryJson(
   if (!r.resolved_functions.empty()) {
     nlohmann::json funcs = nlohmann::json::object();
     for (const auto& [offset, name] : r.resolved_functions) {
-      char key[32]{};
-      std::snprintf(key, sizeof(key), "0x%llX", static_cast<unsigned long long>(offset));
+      const auto key = internal::HexUpper(offset);
       funcs[key] = name;
     }
     summary["resolved_functions"] = std::move(funcs);
@@ -971,8 +958,7 @@ nlohmann::json BuildSummaryJson(
     for (const auto& module : spin.call_path_modules) {
       callPath.push_back(WideToUtf8(module));
     }
-    char bits[32]{};
-    std::snprintf(bits, sizeof(bits), "0x%llx", static_cast<unsigned long long>(spin.nan_bits));
+    const auto bits = internal::HexLower(spin.nan_bits);
     summary["freeze_analysis"]["engine_spin"] = {
       { "state", spin.nan_detected ? "engine_spin_nan" : "float_compare_loop" },
       { "nan_detected", spin.nan_detected },
@@ -991,11 +977,7 @@ nlohmann::json BuildSummaryJson(
   {
     // ADR-0021: game threads waiting in a delay under game code, with the
     // held engine locks they point at (only when the dump holds that memory).
-    const auto hex = [](std::uint64_t value) {
-      char text[32]{};
-      std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(value));
-      return std::string(text);
-    };
+    const auto hex = internal::HexLower;
     constexpr std::size_t kSummaryLockFrames = 16;
     auto waits = nlohmann::json::array();
     for (const auto& wait : r.game_lock_waits) {

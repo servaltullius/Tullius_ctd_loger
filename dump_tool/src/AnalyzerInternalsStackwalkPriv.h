@@ -107,6 +107,36 @@ struct MinidumpMemoryView
   bool ReadDump(std::uint64_t addr, void* dst, std::size_t n, std::size_t& outRead) const;
 };
 
+
+inline const MinidumpMemoryView* DumpMemoryOrOwn(
+  const MinidumpMemoryView* shared, MinidumpMemoryView& owned, void* dumpBase, std::uint64_t dumpSize,
+  const std::vector<minidump::ThreadRecord>& threads)
+{
+  if (shared) {
+    return shared->ActiveRanges().empty() ? nullptr : shared;
+  }
+  return owned.Init(dumpBase, dumpSize, &threads) ? &owned : nullptr;
+}
+
+inline bool InitStackwalkMemory(
+  const MinidumpMemoryView* shared, MinidumpMemoryView& memory, void* dumpBase, std::uint64_t dumpSize,
+  const std::vector<minidump::ThreadRecord>& threads)
+{
+  if (shared) {
+    memory.InitFromShared(*shared);
+    return !memory.ActiveRanges().empty();
+  }
+  return memory.Init(dumpBase, dumpSize, &threads);
+}
+
+inline auto DumpOnlyReader(const MinidumpMemoryView& memory)
+{
+  return [&memory](std::uint64_t address, void* destination, std::size_t size) {
+    std::size_t got = 0;
+    return memory.ReadDump(address, destination, size, got) && got == size;
+  };
+}
+
 // ADR-0011: PE data that the dump itself carries for a module (headers,
 // exception directory, export directory). The helper adds it for Windows
 // modules; crash dumps also carry it for modules with code segments.
@@ -170,7 +200,7 @@ struct SymSession
   bool usedOnlineSymbolSource = false;
   std::vector<std::wstring> runtimeDiagnostics;
   // Modules loaded without their local file (it was missing or a different
-  // build); AddDumpExportSymbols names them from the dump (ADR-0011).
+  // build); EnsureDumpExportSymbolsForAddresses names them from the dump (ADR-0011).
   std::vector<const minidump::ModuleInfo*> virtualModules;
   std::unordered_map<std::uint64_t, const minidump::ModuleInfo*> virtualModulesByBase;
   std::unique_lock<std::mutex> dbghelp_lock;
@@ -192,7 +222,6 @@ constexpr std::uint64_t PcForFunctionLookup(std::uint64_t pc, std::uint64_t modu
 std::optional<std::uint64_t> FindFunctionStart(const MinidumpMemoryView& mem, std::uint64_t moduleBase, std::uint64_t pc);
 
 // Adds the dump's export names for the session's virtual modules.
-void AddDumpExportSymbols(const SymSession& session, const DumpImageData& images);
 
 // Lazily adds the dump's export names only for virtual modules hit by pcs.
 void EnsureDumpExportSymbolsForAddresses(

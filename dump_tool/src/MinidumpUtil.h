@@ -127,6 +127,8 @@ std::optional<std::span<const MINIDUMP_THREAD>> ReadThreadList(void* dumpBase, s
 std::vector<ThreadRecord> LoadThreads(void* dumpBase, std::uint64_t dumpSize);
 // Thread id -> start address, from the ThreadInfoList stream (empty without it).
 std::vector<std::pair<std::uint32_t, std::uint64_t>> LoadThreadStartAddresses(void* dumpBase, std::uint64_t dumpSize);
+bool TryReadContextFromLocation(void* dumpBase, std::uint64_t dumpSize, const MINIDUMP_LOCATION_DESCRIPTOR& loc, CONTEXT& out);
+
 bool ReadThreadContextWin64(void* dumpBase, std::uint64_t dumpSize, const ThreadRecord& tr, CONTEXT& out);
 bool GetThreadStackBytes(
   void* dumpBase,

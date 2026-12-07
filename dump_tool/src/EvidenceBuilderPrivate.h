@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "Analyzer.h"
+#include "CandidateConsensus.h"
 #include "WctTypes.h"
+#include "Utf.h"
+#include "TextFormat.h"
 
 namespace skydiag::dump_tool::internal {
 
@@ -77,7 +80,6 @@ struct EvidenceBuildContext
   std::wstring externalSoftware;
   bool isGameExe = false;
   bool isHookFramework = false;
-  bool hasSignatureMatch = false;
 
   bool wctSuggestsHang = false;
 
@@ -102,8 +104,6 @@ struct EvidenceBuildContext
 // ConfidenceText is now defined in I18nCore.h as i18n::ConfidenceText.
 // It's found automatically via ADL when called with i18n::Language/ConfidenceLevel arguments.
 
-std::wstring JoinList(const std::vector<std::wstring>& items, std::size_t maxN, std::wstring_view sep);
-std::wstring ToWideAscii(std::string_view s);
 // printf's "%.*f" without a fixed buffer: a value read from the dump (a WCT
 // heartbeat age of 1e308) can be hundreds of digits long.
 std::wstring FormatDecimal(double value, int decimals);
@@ -133,11 +133,11 @@ std::wstring SecondFaultLocation(const AnalysisResult& r);
 std::wstring SecondFaultLeadDetails(const AnalysisResult& r, bool en);
 // Crash Logger's top modules other than the fault module and the SKSE runtime
 // (the path plugin tasks take): DLLs worth comparing with the fault module.
+bool IsNearbyProbableDll(std::wstring_view module, std::wstring_view faultLower);
 bool HasNearbyProbableDll(const AnalysisResult& r);
 // The game state the blackbox recorded at the capture (open menus, a long
 // pause before it), as sentences; empty when there is nothing to say.
 std::wstring DescribeGameStateAtCapture(const BlackboxFreezeSummary& blackbox, bool en);
-std::wstring Hex64(std::uint64_t v);
 
 std::optional<std::wstring> TryExplainExceptionInfo(const AnalysisResult& r, bool en);
 
@@ -197,6 +197,7 @@ const PluginRuleDiagnosis* FindMissingMasterDiagnosis(const AnalysisResult& r);
 
 // True if a suspect is neither a hook framework, system DLL, nor game exe.
 bool IsActionableSuspect(const SuspectItem& s);
+const SuspectItem* FirstActionableSuspect(const AnalysisResult& r);
 // A direct main-thread hook waiter leads the general freeze branch.
 // Otherwise use the top freeze suspect. If it is a passive hook from the pointer scan,
 // use the first actionable suspect instead, as in AddStackSignals. Null if none.
@@ -226,7 +227,6 @@ std::wstring DescribeDialogNamedFiles(const ModalDialogWaitInfo& modal, bool en)
 // stack suspect of that name, so an ENB/ReShade d3d11.dll in the game folder
 // stays a mod.
 bool DumpModuleIsSystemish(const AnalysisResult& r, std::wstring_view filename);
-bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view familyId);
 // Returns the candidate that actually conflicts with candidates[0] (preferring
 // another conflicting candidate, then the strongest candidate matching
 // candidates[0].conflicting_families, falling back to candidates[1]).
@@ -238,6 +238,9 @@ const ActionableCandidate* FindConflictPeer(const std::vector<ActionableCandidat
 // whichever branch names the suspect (a null call has no fault module).
 i18n::ConfidenceLevel CrashSuspectLevel(const AnalysisResult& r, const SuspectItem& suspect);
 // The candidate is that module (file names compared without case).
+bool SameFile(std::wstring_view a, std::wstring_view b);
+bool CandidateBackedByCrashLoggerFrame(const AnalysisResult& r, const ActionableCandidate& candidate);
+bool IsActionableDllCandidate(const AnalysisResult& r, const ActionableCandidate& candidate);
 bool CandidateMatchesModule(const ActionableCandidate& candidate, std::wstring_view module);
 // Which Crash Logger frame backs the candidate, for the summary sentence and
 // the recommendations ("Crash Logger 프레임(DLL 안에서 바로 난 예외)").

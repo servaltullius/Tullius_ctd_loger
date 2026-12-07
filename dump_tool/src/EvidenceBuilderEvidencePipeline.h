@@ -8,6 +8,11 @@ std::wstring DescribeCaptureProfileEvidence(const AnalysisResult& r, bool en);
 std::wstring DescribeRecaptureEvaluationEvidence(const AnalysisResult& r, bool en);
 std::wstring DescribeSymbolRuntimeEvidence(const AnalysisResult& r, bool en);
 std::wstring DescribeFreezeSupportQuality(std::string_view supportQuality, bool en);
+bool HasDenseFirstChanceLoadingWindow(const FirstChanceSummary& summary);
+bool CandidateHasScorableFirstChanceSupport(const AnalysisResult& r, const ActionableCandidate& candidate);
+bool CandidateHasScorableHistorySupport(const AnalysisResult& r, const ActionableCandidate& candidate);
+std::wstring DescribeRecaptureReason(std::string_view reasonId, bool en);
+
 bool HasScorableFirstChanceContext(const FirstChanceSummary& summary);
 std::wstring DescribeFirstChanceSupport(const FirstChanceSummary& summary, bool en);
 

@@ -1,4 +1,5 @@
 #include "FaultInstruction.h"
+#include "Utf.h"
 
 #include <algorithm>
 #include <array>
@@ -1096,26 +1097,16 @@ std::optional<X64Instruction> FindCallTo(
 
 namespace {
 
-std::wstring Widen(std::string_view text)
-{
-  std::wstring out;
-  out.reserve(text.size());
-  for (const char c : text) {
-    out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
-  }
-  return out;
-}
-
 std::wstring HexW(std::uint64_t value)
 {
-  return Widen(Hex(value));
+  return WidenBytes(Hex(value));
 }
 
 // "[rax+0x10]" from "qword ptr [rax+0x10]".
 std::wstring Bracket(const FaultInstructionInfo& info)
 {
   const auto at = info.operand.find('[');
-  return Widen(at == std::string::npos ? info.operand : info.operand.substr(at));
+  return WidenBytes(at == std::string::npos ? info.operand : info.operand.substr(at));
 }
 
 std::wstring Bytes(std::uint8_t size, bool en)
@@ -1131,10 +1122,10 @@ std::wstring AddressExpression(const FaultInstructionInfo& info)
 {
   std::wstring text;
   if (!info.base_register.empty()) {
-    text = Widen(info.base_register) + L" (" + HexW(info.base_value) + L")";
+    text = WidenBytes(info.base_register) + L" (" + HexW(info.base_value) + L")";
   }
   if (!info.index_register.empty()) {
-    text += (text.empty() ? L"" : L" + ") + Widen(info.index_register) + L" (" + HexW(info.index_value) + L")";
+    text += (text.empty() ? L"" : L" + ") + WidenBytes(info.index_register) + L" (" + HexW(info.index_value) + L")";
     if (info.scale != 1u) {
       text += L" × " + std::to_wstring(info.scale);
     }
@@ -1154,8 +1145,8 @@ std::wstring OverwrittenTextSentence(const FaultInstructionInfo& info, bool en)
   if (info.overwritten_text.empty()) {
     return {};
   }
-  const std::wstring reg = Widen(info.overwritten_text_register);
-  const std::wstring text = Widen(info.overwritten_text);
+  const std::wstring reg = WidenBytes(info.overwritten_text_register);
+  const std::wstring text = WidenBytes(info.overwritten_text);
   return en ? (L" Read as bytes, the value of " + reg + L" is the text \"" + text +
                 L"\": a string seems to have overwritten the pointer. Searching the mods' files for this text can find "
                 L"the file it came from (a script, a settings file).")
@@ -1175,8 +1166,8 @@ std::wstring DescribeFaultInstruction(const FaultInstructionInfo& info, std::wst
   const std::wstring address = HexW(info.address);
   const std::wstring callSite = info.call_site.empty()
     ? std::wstring{}
-    : (en ? (L" The call was made at " + info.call_site + L" (" + Widen(info.call_instruction) + L").")
-          : (L" 호출한 곳은 " + info.call_site + L"(" + Widen(info.call_instruction) + L")입니다."));
+    : (en ? (L" The call was made at " + info.call_site + L" (" + WidenBytes(info.call_instruction) + L").")
+          : (L" 호출한 곳은 " + info.call_site + L"(" + WidenBytes(info.call_instruction) + L")입니다."));
   if (info.verdict == "null_jump") {
     return (en ? (L"The code tried to run instructions at " + address +
                    L": it called a function through an empty (null) pointer, for example a function of an object that "
@@ -1253,12 +1244,12 @@ std::wstring DescribeFaultInstruction(const FaultInstructionInfo& info, std::wst
     return text;
   }
 
-  const std::wstring mnemonic = Widen(info.mnemonic);
+  const std::wstring mnemonic = WidenBytes(info.mnemonic);
   const std::wstring subject = en ? ((loc.empty() ? L"The instruction" : (L"The instruction at " + loc)) + L" (" + mnemonic + L")")
                                   : ((loc.empty() ? L"예외가 난 명령어" : (loc + L"의 명령어")) + L"(" + mnemonic + L")");
   const std::wstring bracket = Bracket(info);
   const std::wstring ea = HexW(info.effective_address);
-  const std::wstring base = Widen(info.base_register);
+  const std::wstring base = WidenBytes(info.base_register);
   const std::wstring size = Bytes(info.access_size, en);
   const bool call = info.mnemonic == "call";
 
@@ -1325,7 +1316,7 @@ std::wstring DescribeFaultInstruction(const FaultInstructionInfo& info, std::wst
     : (write ? (ea + L"에는 쓸 수 있는 메모리가 없었습니다(읽기 전용이거나 없는 메모리).")
              : (ea + L"에는 읽을 수 있는 메모리가 없었습니다."));
   if (info.verdict == "bad_index") {
-    const std::wstring index = Widen(info.index_register);
+    const std::wstring index = WidenBytes(info.index_register);
     return en ? (subject + tried + L"; the address is " + AddressExpression(info) + L", and " + noMemory +
                   L": the index (" + index + L") was probably out of range, or the pointer was wrong.")
               : (subject + tried + L" 주소는 " + AddressExpression(info) + L"이고 " + noMemory +
@@ -1371,7 +1362,7 @@ std::wstring DescribeFaultInstructionPlain(const FaultInstructionInfo& info, boo
               : L"목록이나 표의 범위를 벗어난 위치(잘못된 인덱스)나 망가진 포인터를 쓰다가 튕겼습니다.";
   }
   if (v == "noncanonical" && !info.overwritten_text.empty()) {
-    const std::wstring text = Widen(info.overwritten_text);
+    const std::wstring text = WidenBytes(info.overwritten_text);
     return en ? (L"It crashed on a pointer that text (\"" + text + L"\") had overwritten (corrupted memory).")
               : (L"포인터 자리를 글(\"" + text + L"\")이 덮어썼고, 그 값을 주소로 쓰다가 튕겼습니다(메모리 손상).");
   }

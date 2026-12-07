@@ -213,7 +213,9 @@ void TestDumpIdentityStaysBoundToMappedHandleAcrossPathReplacement()
   const std::vector<std::uint8_t> replacementBytes{ 'x', 'y', 'z' };
   WriteBytes(dump, originalBytes);
   WriteBytes(replacement, replacementBytes);
-  SetLastWriteTimeUtc100ns(dump, 132537600000000000ull);
+  constexpr std::uint64_t kOriginalSize = 3u;
+  constexpr std::uint64_t kOriginalLastWriteTime = 132537600000000000ull;
+  SetLastWriteTimeUtc100ns(dump, kOriginalLastWriteTime);
   SetLastWriteTimeUtc100ns(replacement, 133801632000000000ull);
 
   MappedFile mapped{};
@@ -221,14 +223,11 @@ void TestDumpIdentityStaysBoundToMappedHandleAcrossPathReplacement()
   assert(mapped.Open(dump.wstring(), &err));
   assert(err.empty());
 
-  std::uint64_t originalSize = 0;
-  std::uint64_t originalLastWrite = 0;
-  assert(skydiag::dump_tool::ReadDumpFileMetadata(
-    mapped.file.get(),
-    &originalSize,
-    &originalLastWrite,
-    &err));
+  DumpIdentity originalIdentity{};
+  assert(ComputeDumpIdentity(mapped.file.get(), mapped.view, mapped.size, &originalIdentity, &err));
   assert(err.empty());
+  assert(originalIdentity.size_bytes == kOriginalSize);
+  assert(originalIdentity.last_write_time_utc_100ns == kOriginalLastWriteTime);
 
   assert(MoveFileExW(
     dump.c_str(),
@@ -249,8 +248,8 @@ void TestDumpIdentityStaysBoundToMappedHandleAcrossPathReplacement()
   assert(err.empty());
   assert(mappedIdentity.sha256 == "ba7816bf8f01cfea414140de5dae2223"
                                   "b00361a396177a9cb410ff61f20015ad");
-  assert(mappedIdentity.size_bytes == originalSize);
-  assert(mappedIdentity.last_write_time_utc_100ns == originalLastWrite);
+  assert(mappedIdentity.size_bytes == kOriginalSize);
+  assert(mappedIdentity.last_write_time_utc_100ns == kOriginalLastWriteTime);
 
   const auto replacementIdentity = ComputeIdentity(dump, replacementBytes);
   assert(replacementIdentity.sha256 == "3608bca1e44ea6c4d268eb6db0226026"

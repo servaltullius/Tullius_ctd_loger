@@ -113,7 +113,7 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
 
   if (ctx.isSlowShutdown) {
     // Which quit it was is in the summary sentence's lead (SlowShutdownLead).
-    const std::wstring kind = ToWideAscii(r.quit_before_freeze.kind);
+    const std::wstring kind = WidenBytes(r.quit_before_freeze.kind);
     EvidenceItem e{};
     e.confidence_level = i18n::ConfidenceLevel::kHigh;
     e.confidence = ConfidenceText(lang, e.confidence_level);
@@ -164,8 +164,8 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     e.confidence_level = sig.confidence_level;
     e.confidence = sig.confidence.empty() ? ConfidenceText(lang, sig.confidence_level) : sig.confidence;
     e.title = ctx.en
-      ? ((sig.scope == "root_cause" ? L"Known root-cause pattern: " : L"Known crash mechanism: ") + ToWideAscii(sig.id))
-      : ((sig.scope == "root_cause" ? L"알려진 근본 원인 패턴: " : L"알려진 크래시 메커니즘: ") + ToWideAscii(sig.id));
+      ? ((sig.scope == "root_cause" ? L"Known root-cause pattern: " : L"Known crash mechanism: ") + WidenBytes(sig.id))
+      : ((sig.scope == "root_cause" ? L"알려진 근본 원인 패턴: " : L"알려진 크래시 메커니즘: ") + WidenBytes(sig.id));
     e.details = sig.cause;
     r.evidence.push_back(std::move(e));
   }
@@ -176,8 +176,8 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     e.confidence_level = gd.confidence_level;
     e.confidence = gd.confidence.empty() ? ConfidenceText(lang, gd.confidence_level) : gd.confidence;
     e.title = en
-      ? (L"Graphics injection crash: " + ToWideAscii(gd.rule_id))
-      : (L"그래픽 인젝션 크래시: " + ToWideAscii(gd.rule_id));
+      ? (L"Graphics injection crash: " + WidenBytes(gd.rule_id))
+      : (L"그래픽 인젝션 크래시: " + WidenBytes(gd.rule_id));
     e.details = gd.cause;
     r.evidence.push_back(std::move(e));
   }
@@ -188,8 +188,8 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
       e.confidence_level = pd.confidence_level;
       e.confidence = pd.confidence.empty() ? ConfidenceText(lang, pd.confidence_level) : pd.confidence;
       e.title = en
-        ? (L"Plugin diagnostics: " + ToWideAscii(pd.rule_id))
-        : (L"플러그인 진단: " + ToWideAscii(pd.rule_id));
+        ? (L"Plugin diagnostics: " + WidenBytes(pd.rule_id))
+        : (L"플러그인 진단: " + WidenBytes(pd.rule_id));
       // A slot limit is the load order, not this incident; a missing master or
       // a header the game cannot read may be the cause itself.
       const std::string_view ruleId = pd.rule_id;
@@ -331,17 +331,14 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
       ? ConfidenceText(lang, r.freeze_analysis.confidence_level)
       : r.freeze_analysis.confidence;
     e.title = en ? L"Freeze analysis" : L"프리징 분석";
-    std::wstring details = ToWideAscii(r.freeze_analysis.state_id);
+    std::wstring details = WidenBytes(r.freeze_analysis.state_id);
     details += L" | " + DescribeFreezeSupportQuality(r.freeze_analysis.support_quality, en);
     if (!r.freeze_analysis.primary_reasons.empty()) {
       details += L" | " + JoinList(r.freeze_analysis.primary_reasons, 3, L" | ");
     }
     if (r.freeze_analysis.blackbox_context.has_context) {
-      details += en
-        ? (L" | blackbox module churn=" + std::to_wstring(r.freeze_analysis.blackbox_context.module_churn_score) +
-            L", thread churn=" + std::to_wstring(r.freeze_analysis.blackbox_context.thread_churn_score))
-        : (L" | blackbox module churn=" + std::to_wstring(r.freeze_analysis.blackbox_context.module_churn_score) +
-            L", thread churn=" + std::to_wstring(r.freeze_analysis.blackbox_context.thread_churn_score));
+      details += L" | blackbox module churn=" + std::to_wstring(r.freeze_analysis.blackbox_context.module_churn_score) +
+        L", thread churn=" + std::to_wstring(r.freeze_analysis.blackbox_context.thread_churn_score);
       if (!r.freeze_analysis.blackbox_context.recent_non_system_modules.empty()) {
         details += en
           ? (L" | recent non-system modules: " + JoinList(r.freeze_analysis.blackbox_context.recent_non_system_modules, 3, L", "))

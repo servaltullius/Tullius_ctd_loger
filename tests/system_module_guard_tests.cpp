@@ -72,13 +72,13 @@ int main()
     "NormalizeCrashLoggerModuleFilename",
     "CrashLogger wrapper normalization must strip directory prefixes before canonical lookup and filtering.");
   AssertContains(
-    crashLogger,
-    "first_actionable_probable_module",
-    "CrashLogger normalization must preserve a first actionable probable module field.");
+    analyzer,
+    "out->crash_logger_first_actionable_probable_module =",
+    "CrashLogger integration must preserve a first actionable probable module field.");
   AssertContains(
-    crashLogger,
-    "probable_streak_length",
-    "CrashLogger normalization must preserve same-DLL streak length for analyzer use.");
+    analyzer,
+    "out->crash_logger_probable_streak_length =",
+    "CrashLogger integration must preserve same-DLL streak length for analyzer use.");
   AssertContains(
     crashLoggerParseCore,
     "win32u.dll",

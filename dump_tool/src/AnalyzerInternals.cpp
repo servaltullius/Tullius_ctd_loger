@@ -123,30 +123,6 @@ std::wstring DecodeStateFlags(std::uint64_t flags)
   return result.empty() ? (L"0x" + std::to_wstring(flags)) : result;
 }
 
-std::wstring DecodePackedShortText(std::uint64_t b, std::uint64_t c, std::uint64_t d)
-{
-  char buf[24]{};
-  std::memcpy(buf, &b, sizeof(b));
-  std::memcpy(buf + sizeof(b), &c, sizeof(c));
-  std::memcpy(buf + sizeof(b) + sizeof(c), &d, sizeof(d));
-  buf[23] = '\0';
-
-  std::size_t len = 0;
-  while (len < sizeof(buf) && buf[len] != '\0') {
-    ++len;
-  }
-  if (len == 0) {
-    return {};
-  }
-
-  std::wstring out;
-  out.reserve(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(buf[i])));
-  }
-  return out;
-}
-
 }  // anonymous namespace
 
 std::wstring FormatEventDetail(std::uint16_t type, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d)
@@ -168,20 +144,9 @@ std::wstring FormatEventDetail(std::uint16_t type, std::uint64_t a, std::uint64_
 
     case EventType::kMenuOpen:
     case EventType::kMenuClose: {
-      // Try embedded menu name string first (b+c+d = 24 bytes UTF-8)
-      char menuBuf[24]{};
-      std::memcpy(menuBuf, &b, 8);
-      std::memcpy(menuBuf + 8, &c, 8);
-      std::memcpy(menuBuf + 16, &d, 8);
-      menuBuf[23] = '\0';  // safety null
-      if (menuBuf[0] != '\0') {
-        const std::string_view sv(menuBuf);
-        std::wstring ws;
-        ws.reserve(sv.size());
-        for (char ch : sv) {
-          ws += static_cast<wchar_t>(static_cast<unsigned char>(ch));
-        }
-        return ws;
+      // Try the embedded menu name before the hash used by old dumps.
+      if (auto menuName = DecodePackedShortText(b, c, d); !menuName.empty()) {
+        return menuName;
       }
 
       // Fallback: hash lookup (for old dumps without embedded name)

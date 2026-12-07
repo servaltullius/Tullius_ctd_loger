@@ -39,6 +39,7 @@ int main()
   const std::string stackwalkScoring = ReadAllText(stackwalkScoringPath);
   const std::string stackwalk = ReadAllText(stackwalkPath);
   const std::string stackScan = ReadAllText(stackScanPath);
+  const auto hookFallback = ReadAllText(repoRoot / "dump_tool" / "src" / "HookFallback.h");
   const std::string minidumpUtil = ReadAllText(minidumpUtilPath);
   const std::string summary = ReadAllText(summaryPath);
   const std::string rec = ReadAllText(recPath);
@@ -47,7 +48,7 @@ int main()
 
   AssertContains(
     stackwalkScoring,
-    "const bool topIsPassiveHook = IsPassiveHookModule(",
+    "PromoteHookFallback(rows, modules, policy::kCallstackHookFallback)",
     "Stackwalk scoring must treat Crash Logger, the SKSE runtime and MO2 VFS as passive hooks through the shared list.");
   AssertContains(
     stackwalkScoring,
@@ -65,8 +66,12 @@ int main()
 
   AssertContains(
     stackScan,
-    "const bool topIsPassiveHook = IsPassiveHookModule(",
+    "PromoteHookFallback(rows, modules, policy::kStackScanHookFallback)",
     "Stack-scan scoring must treat Crash Logger, the SKSE runtime and MO2 VFS as passive hooks through the shared list.");
+  AssertContains(
+    hookFallback,
+    "const bool topIsPassiveHook = minidump::IsPassiveHookModule(",
+    "Hook fallback scoring must use the shared passive-hook list.");
   AssertContains(
     minidumpUtil,
     "lower == L\"crashlogger.dll\" || lower == L\"crashloggersse.dll\"",
@@ -171,7 +176,7 @@ int main()
     "Crash Logger direct-fault path must gate promotion through an explicit eligibility check.");
   AssertContains(
     analyzer,
-    "CanPromoteCrashLoggerFrameModule(out->crash_logger_direct_fault_module)",
+    "promotable(out->crash_logger_direct_fault_module, rawSignals.direct_fault_in_system_named_mod)",
     "Direct-fault promotion must be tied to the stored Crash Logger direct-fault module field.");
   AssertContains(
     analyzer,

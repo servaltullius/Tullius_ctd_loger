@@ -18,38 +18,6 @@
 namespace skydiag::dump_tool::internal {
 namespace {
 
-std::wstring DecodePackedShortText(const EventRow& event)
-{
-  char buf[24]{};
-  std::memcpy(buf, &event.b, sizeof(event.b));
-  std::memcpy(buf + sizeof(event.b), &event.c, sizeof(event.c));
-  std::memcpy(buf + sizeof(event.b) + sizeof(event.c), &event.d, sizeof(event.d));
-  buf[23] = '\0';
-
-  std::size_t len = 0;
-  while (len < sizeof(buf) && buf[len] != '\0') {
-    ++len;
-  }
-  if (len == 0) {
-    return {};
-  }
-
-  std::wstring out;
-  out.reserve(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(buf[i])));
-  }
-  return out;
-}
-
-bool IsActionableModuleName(const std::wstring& moduleName)
-{
-  return !moduleName.empty() &&
-         !minidump::IsSystemishModule(moduleName) &&
-         !minidump::IsExternalSoftwareModule(moduleName) &&
-         !minidump::IsGameExeModule(moduleName);
-}
-
 // Vanilla menus a player opens on purpose. HUD widgets and overlays (Cursor
 // Menu, TrueHUD, casting bars, ...) stay open all session and say nothing.
 constexpr std::wstring_view kGameMenus[] = {
@@ -79,7 +47,7 @@ void AddGameStateContext(const std::vector<EventRow>& events, double lastMs, Bla
     }
     switch (static_cast<skydiag::EventType>(event.type)) {
       case skydiag::EventType::kMenuOpen: {
-        const auto name = DecodePackedShortText(event);
+        const auto name = DecodePackedShortText(event.b, event.c, event.d);
         if (IsGameMenuName(name) &&
             std::none_of(open.begin(), open.end(), [&](const auto& entry) { return entry.first == name; })) {
           open.emplace_back(name, event.t_ms);
@@ -87,7 +55,7 @@ void AddGameStateContext(const std::vector<EventRow>& events, double lastMs, Bla
         break;
       }
       case skydiag::EventType::kMenuClose: {
-        const auto name = DecodePackedShortText(event);
+        const auto name = DecodePackedShortText(event.b, event.c, event.d);
         open.erase(
           std::remove_if(open.begin(), open.end(), [&](const auto& entry) { return entry.first == name; }),
           open.end());
@@ -305,7 +273,7 @@ BlackboxFreezeSummary BuildBlackboxFreezeSummary(
     switch (static_cast<skydiag::EventType>(event.type)) {
       case skydiag::EventType::kModuleLoad: {
         ++summary.recent_module_loads;
-        const auto moduleName = DecodePackedShortText(event);
+        const auto moduleName = DecodePackedShortText(event.b, event.c, event.d);
         if (IsActionableModuleName(moduleName)) {
           ++moduleHits[moduleName];
         }
@@ -313,7 +281,7 @@ BlackboxFreezeSummary BuildBlackboxFreezeSummary(
       }
       case skydiag::EventType::kModuleUnload: {
         ++summary.recent_module_unloads;
-        const auto moduleName = DecodePackedShortText(event);
+        const auto moduleName = DecodePackedShortText(event.b, event.c, event.d);
         if (IsActionableModuleName(moduleName)) {
           ++moduleHits[moduleName];
         }
