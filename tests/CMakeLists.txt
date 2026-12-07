@@ -826,6 +826,12 @@ add_executable(skydiag_analysis_engine_runtime_tests
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashHistory.cpp"
 )
 
+if(WIN32)
+  target_sources(skydiag_analysis_engine_runtime_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/Utf.cpp")
+else()
+  target_sources(skydiag_analysis_engine_runtime_tests PRIVATE test_utf_stub.cpp)
+endif()
+
 target_include_directories(skydiag_analysis_engine_runtime_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/../shared"

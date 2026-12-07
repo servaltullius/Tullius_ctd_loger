@@ -123,7 +123,7 @@ internal sealed partial class MainWindowViewModel
 
         if (!string.IsNullOrWhiteSpace(summary.InferredModName))
         {
-            lines.Add((_isKorean ? "추정 모드: " : "Inferred mod: ") + summary.InferredModName);
+            lines.Add(BuildInferredModLine(summary));
         }
 
         if (summary.ActionableCandidates.Count > 0)
@@ -164,9 +164,8 @@ internal sealed partial class MainWindowViewModel
 
         var lines = new List<string>();
 
-        // The analyzer's flags only: words in the summary sentence (a mod or DLL
-        // named "...Freeze...") or a recommendation tag once made a CTD read as a
-        // freeze. Every summary the viewer shows has them (NeedsReanalysisFor).
+        // The analyzer's flags take priority for exit events and snapshots.
+        // For other events the quick answer gives the incident type when available.
         var isFilteredCleanExit = summary.IsFilteredCleanExit;
         var isForcedClose = !isFilteredCleanExit && summary.IsForcedClose;
         var isProcessExitCrash = !isFilteredCleanExit && !isForcedClose && summary.IsProcessExitCrash;
@@ -174,6 +173,12 @@ internal sealed partial class MainWindowViewModel
         var isSlowShutdown = usesCaptureKind && summary.IsSlowShutdown;
         var isSnapshotLike = usesCaptureKind && !isSlowShutdown && summary.IsSnapshotLike;
         var isHangLike = usesCaptureKind && !isSlowShutdown && !isSnapshotLike && summary.IsHangLike;
+        var isFreezeIncident = summary.QuickAnswer switch
+        {
+            { Kind: "crash" } => false,
+            { IsFreezeKind: true } => true,
+            _ => isHangLike,
+        };
         lines.Add(isFilteredCleanExit
             ? (_isKorean ? "🟢 Skyrim 정상 종료 진단 리포트 — SkyrimDiag" : "🟢 Skyrim Clean-Exit Diagnostic Report — SkyrimDiag")
             : isForcedClose
@@ -184,7 +189,7 @@ internal sealed partial class MainWindowViewModel
             ? (_isKorean ? "⚪ Skyrim 느린 종료 리포트 — SkyrimDiag" : "⚪ Skyrim Slow-Shutdown Report — SkyrimDiag")
             : isSnapshotLike
             ? (_isKorean ? "🟡 Skyrim 상태 스냅샷 리포트 — SkyrimDiag" : "🟡 Skyrim Snapshot Report — SkyrimDiag")
-            : isHangLike
+            : isFreezeIncident
                 ? (_isKorean ? "🟠 Skyrim 프리징/무한로딩 리포트 — SkyrimDiag" : "🟠 Skyrim Freeze/ILS Report — SkyrimDiag")
                 : (_isKorean ? "🔴 Skyrim CTD 리포트 — SkyrimDiag" : "🔴 Skyrim CTD Report — SkyrimDiag"));
 
@@ -216,7 +221,12 @@ internal sealed partial class MainWindowViewModel
                 ? $"{topEspRef.EspName} [{topEspRef.FormId}]"
                 : topEspRef.EspName;
             lines.Add($"📌 {(_isKorean ? "참조 모드 (ESP)" : "Referenced mod (ESP)")}: {espLabel}");
-            if (!summary.IsFreezeWithoutQuickAnswerSuspect &&
+            if (summary.QuickAnswer is { HasFreezeModuleCause: true } freezeAnswer)
+            {
+                var conf = GetFreezeSuspectConfidence(freezeAnswer, "?");
+                lines.Add($"🔧 {T("DLL suspect", "DLL 후보")}: {freezeAnswer.SuspectFile} ({conf})");
+            }
+            else if (!summary.IsFreezeWithoutQuickAnswerSuspect &&
                 !summary.IsFreezeWithNonModuleCause && summary.Suspects.Count > 0)
             {
                 var topSuspect = summary.Suspects[0];
@@ -250,7 +260,7 @@ internal sealed partial class MainWindowViewModel
                 ? "SLOW_SHUTDOWN"
                 : isSnapshotLike
                 ? "SNAPSHOT"
-                : isHangLike
+                : isFreezeIncident
                     ? "HANG"
                     : summary.CrashBucketKey;
             lines.Add($"🔍 {typeLabel}: {typeValue}");

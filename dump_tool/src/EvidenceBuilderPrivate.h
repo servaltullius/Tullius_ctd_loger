@@ -201,11 +201,19 @@ bool IsActionableSuspect(const SuspectItem& s);
 // Otherwise use the top freeze suspect. If it is a passive hook from the pointer scan,
 // use the first actionable suspect instead, as in AddStackSignals. Null if none.
 const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r, const EvidenceBuildContext& ctx);
+const SuspectItem* FindStackSuspectForModule(const AnalysisResult& r, std::wstring_view filename);
+i18n::ConfidenceLevel QuickAnswerConfidenceLevel(std::string_view likelihood);
 
 inline bool IsFreezeWithNonModuleCause(const QuickAnswer& answer)
 {
   return (answer.kind == "freeze" || answer.kind == "loading") &&
     (answer.suspect_file.empty() || answer.case_id == "gpu_driver");
+}
+
+inline bool IsFreezeWithModuleCause(const QuickAnswer& answer)
+{
+  return (answer.kind == "freeze" || answer.kind == "loading") &&
+    !IsFreezeWithNonModuleCause(answer);
 }
 // The mod DLL a modal dialog names: "SmoothCam (SmoothCam.dll)" or the file.
 std::wstring DialogNamedModuleDisplay(const ModalDialogWaitInfo& modal);

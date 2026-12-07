@@ -170,6 +170,40 @@ void TestHandleCrashEventTick_WritesCrashArtifactsUnderALongOutputDir()
   skydiag::RemoveAllForIo(skydiag::ExtendedLengthPath(root), ec);
 }
 
+void TestRemoveFrozenCrashRearmMarkersWithLongFilePath()
+{
+  using skydiag::helper::internal::FrozenCrashRearmMarkerPrefix;
+  using skydiag::helper::internal::RemoveFrozenCrashRearmMarkers;
+
+  const auto root = std::filesystem::temp_directory_path() /
+    (L"rr" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+  if (root.native().size() + 2u > skydiag::kMaxPlainPathChars) {
+    std::printf("skipped TestRemoveFrozenCrashRearmMarkersWithLongFilePath: temporary root is too long for ordinary enumeration (%zu characters)\n",
+      root.native().size());
+    return;
+  }
+  Require(std::filesystem::create_directory(root), "create an isolated rearm marker directory");
+  auto outBase = root;
+  if (root.native().size() < 239u) {
+    outBase /= std::wstring(239u - root.native().size(), L'a');
+  }
+  std::filesystem::create_directories(outBase);
+  skydiag::helper::AttachedProcess proc{};
+  proc.pid = 12345u;
+  const auto marker = outBase / (FrozenCrashRearmMarkerPrefix(proc) + L"1.marker");
+  Require(outBase.native().size() < skydiag::kMaxPlainPathChars && marker.native().size() > MAX_PATH,
+    "the directory is short enough for ordinary enumeration but the marker is not");
+  WriteAllTextUtf8(skydiag::PathForIo(marker), "rearm");
+
+  std::error_code ec;
+  const auto entries = skydiag::ListDirectoryForIo(outBase, ec);
+  Require(!ec && entries.size() == 1u && entries.front().path == marker,
+    "ordinary enumeration returns the unprefixed marker path");
+  RemoveFrozenCrashRearmMarkers(proc, outBase);
+  Require(!skydiag::ExistsForIo(marker, ec) && !ec, "the long marker must be deleted");
+  skydiag::RemoveAllForIo(root, ec);
+}
+
 // The capture files are written with DumpJsonForFile: json::dump()'s default
 // throws on invalid UTF-8, which would cost the capture its file (and, with
 // nothing above the helper loop catching, the helper).
@@ -914,6 +948,7 @@ int main()
     TestWorkingDirectoryForLongFolders();
     TestHandleCrashEventTick_WritesCrashArtifacts();
     TestHandleCrashEventTick_WritesCrashArtifactsUnderALongOutputDir();
+    TestRemoveFrozenCrashRearmMarkersWithLongFilePath();
     TestHandleCrashEventTick_SkipsTheDumpForCrashLoggerThreadDump();
     TestHandleCrashEventTick_WritesTheDumpAtOnceForAMainThreadFault();
     TestHandleCrashEventTick_ReleasesARecoveredCrashAfterItsDump();

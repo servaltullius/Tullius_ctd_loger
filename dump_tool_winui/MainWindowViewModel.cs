@@ -172,15 +172,11 @@ internal sealed partial class MainWindowViewModel
         {
             ModNameText = DescribeActionableCandidateLabel(summary.ActionableCandidates[0]) + ": " + BuildPrimaryCandidateValue(summary);
         }
-        else if (summary.CulpritRef is not null && !string.IsNullOrWhiteSpace(summary.InferredModName))
-        {
-            ModNameText = T("Referenced mod: ", "참조 모드: ") + summary.InferredModName;
-        }
         else
         {
             ModNameText = string.IsNullOrWhiteSpace(summary.InferredModName)
                 ? T("Inferred mod: unavailable", "추정 모드: 없음")
-                : T("Inferred mod: ", "추정 모드: ") + summary.InferredModName;
+                : BuildInferredModLine(summary);
         }
 
         QuickPrimaryLabel = summary.IsFilteredCleanExit || summary.IsForcedClose || summary.IsProcessExitCrash || summary.IsSlowShutdown
@@ -207,6 +203,10 @@ internal sealed partial class MainWindowViewModel
         {
             QuickConfidenceValue = BuildAgreementSummary(summary);
         }
+        else if (summary.QuickAnswer is { HasFreezeModuleCause: true } freezeAnswer)
+        {
+            QuickConfidenceValue = GetFreezeSuspectConfidence(freezeAnswer, T("Unrated", "미평가"));
+        }
         else if (summary.CulpritRef is { } culpritRef)
         {
             QuickConfidenceValue = MapRelevanceToConfidence(culpritRef.RelevanceScore);
@@ -221,6 +221,20 @@ internal sealed partial class MainWindowViewModel
                 : primarySuspect.Confidence;
         }
     }
+
+    private string BuildInferredModLine(AnalysisSummary summary) =>
+        (summary.ActionableCandidates.Count == 0 && summary.CulpritRef is not null
+            ? T("Referenced mod: ", "참조 모드: ")
+            : T("Inferred mod: ", "추정 모드: ")) + summary.InferredModName;
+
+    private string GetFreezeSuspectConfidence(QuickAnswerItem answer, string unknown) =>
+        answer.Likelihood switch
+        {
+            "high" => T("High", "높음"),
+            "medium" => T("Medium", "중간"),
+            "low" => T("Low", "낮음"),
+            _ => unknown,
+        };
 
     private void PopulateSuspects(AnalysisSummary summary)
     {

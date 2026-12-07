@@ -481,6 +481,8 @@ public sealed record QuickAnswerItem(
     string HowItCrashed)
 {
     public bool IsFreezeKind => Kind is "freeze" or "loading";
+    public bool HasFreezeModuleCause =>
+        IsFreezeKind && Case != "gpu_driver" && !string.IsNullOrWhiteSpace(SuspectFile);
 
     // "<headline> — <likelihood>", as the report's first line shows it.
     public string HeadlineLine => string.IsNullOrWhiteSpace(LikelihoodText)
