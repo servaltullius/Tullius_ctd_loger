@@ -7,6 +7,7 @@
 #include "DumpObjects.h"
 #include "MinidumpUtil.h"
 #include "SkyrimDiagShared.h"
+#include "SkyrimDiagStringUtil.h"
 
 namespace skydiag::dump_tool::internal {
 
@@ -330,9 +331,13 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
   if (!r.suspects.empty() || ctx.mainThreadWaiter) {
     const SuspectItem* selectedTop = nullptr;
+    const bool freezeWithModule = IsFreezeWithModuleCause(r.quick_answer);
     const bool freezeScan = !ctx.hasModule && ctx.isHangLike && !r.hook_stub_race.detected &&
       !r.suspects_from_stackwalk && !r.modal_dialog_wait.detected && !weakFaultLocationOnly;
-    if (freezeScan || ctx.mainThreadWaiter) {
+    if (freezeWithModule) {
+      selectedTop = r.quick_answer.case_id == "main_thread_waiter" && ctx.mainThreadWaiter
+        ? &*ctx.mainThreadWaiter : FindStackSuspectForModule(r, r.quick_answer.suspect_file);
+    } else if (freezeScan || ctx.mainThreadWaiter) {
       selectedTop = FindFreezeDisplaySuspect(r, ctx);
     } else {
       selectedTop = &r.suspects.front();
@@ -348,21 +353,25 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
     const bool nonModuleCause = IsFreezeWithNonModuleCause(r.quick_answer);
     EvidenceItem e{};
-    if (selectedTop && !nonModuleCause) {
+    if (selectedTop && freezeWithModule) {
+      e.confidence_level = QuickAnswerConfidenceLevel(r.quick_answer.likelihood);
+      e.confidence = ConfidenceText(lang, e.confidence_level);
+    } else if (selectedTop && !nonModuleCause) {
       e.confidence_level = selectedTop->confidence_level;
-      e.confidence = selectedTop->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : selectedTop->confidence;
+      e.confidence = selectedTop->confidence.empty()
+        ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : selectedTop->confidence;
     } else {
       e.confidence_level = i18n::ConfidenceLevel::kLow;
       e.confidence = ConfidenceText(lang, e.confidence_level);
     }
-    if (!selectedTop || (nonModuleCause && !r.modal_dialog_wait.detected)) {
-      e.title = r.suspects_from_stackwalk
-        ? (en ? L"Modules on the call stack (not cause candidates)" : L"콜스택에서 본 모듈(원인 후보 아님)")
-        : (en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)");
-    } else if (r.modal_dialog_wait.detected) {
+    if (r.modal_dialog_wait.detected && (selectedTop || freezeWithModule)) {
       e.title = en
         ? L"Stack modules on the waiting main thread (not the hang cause)"
         : L"대기 중인 메인 스레드의 스택 모듈 (프리징 원인 아님)";
+    } else if (!selectedTop || nonModuleCause) {
+      e.title = r.suspects_from_stackwalk
+        ? (en ? L"Modules on the call stack (not cause candidates)" : L"콜스택에서 본 모듈(원인 후보 아님)")
+        : (en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)");
     } else if (weakFaultLocationOnly) {
       e.title = en
         ? L"Top stack DLL clue (fault-location)"
@@ -387,9 +396,11 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     if (selectedTop) {
       appendDisplay(*selectedTop);
     }
+    const auto freezeTopKey = freezeWithModule && selectedTop ? InvariantLower(selectedTop->module_filename) : std::wstring{};
     for (const auto& s : r.suspects) {
-      if (&s == selectedTop || (ctx.mainThreadWaiter &&
-          minidump::WideLower(s.module_filename) == minidump::WideLower(ctx.mainThreadWaiter->module_filename))) {
+      if (&s == selectedTop || (!freezeTopKey.empty() && InvariantLower(s.module_filename) == freezeTopKey) ||
+          (!freezeWithModule && ctx.mainThreadWaiter &&
+           minidump::WideLower(s.module_filename) == minidump::WideLower(ctx.mainThreadWaiter->module_filename))) {
         continue;
       }
       appendDisplay(s);

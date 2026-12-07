@@ -25,6 +25,7 @@
 #include "NextAction.h"
 #include "OutputWriterPipeline.h"
 #include "SkyrimDiagShared.h"
+#include "SkyrimDiagStringUtil.h"
 #include "Utf.h"
 
 namespace {
@@ -947,7 +948,7 @@ nlohmann::json AppendAndReadHistoryEntry(
   return entry;
 }
 
-void RequireSuspectEvidence(
+const skydiag::dump_tool::EvidenceItem& RequireSuspectEvidence(
   const AnalysisResult& r, std::wstring_view title, std::wstring_view details,
   i18n::Language lang, i18n::ConfidenceLevel confidence)
 {
@@ -958,6 +959,7 @@ void RequireSuspectEvidence(
   Require(item->details == details, "the suspect evidence keeps the list of modules");
   Require(item->confidence_level == confidence && item->confidence == i18n::ConfidenceText(lang, confidence),
     "the suspect evidence has the expected confidence");
+  return *item;
 }
 
 void TestFreezeWithoutModuleCauseEvidenceAndHistory()
@@ -1104,10 +1106,12 @@ void TestFreezeHistoryUsesTheQuickAnswerSuspect()
   walked.main_thread_wait.blocked_state = "engine_call_from_plugin";
   BuildEvidenceAndSummary(walked, i18n::Language::kEnglish);
   Require(walked.quick_answer.kind == "freeze" && walked.quick_answer.case_id == "blocked_thread" &&
-            walked.quick_answer.suspect_file == L"EXAMPLEMOD.dll",
+            walked.quick_answer.suspect_file == L"EXAMPLEMOD.dll" && walked.quick_answer.likelihood == "medium",
     "the quick answer names the blocked thread's module over the first stack suspect");
-  RequireSuspectEvidence(walked, L"Top suspect (callstack-based)", L"FirstOnStack.dll, ExampleMod.dll",
+  RequireSuspectEvidence(walked, L"Top suspect (callstack-based)", L"ExampleMod.dll, FirstOnStack.dll",
     i18n::Language::kEnglish, i18n::ConfidenceLevel::kMedium);
+  Require(walked.suspects.front().module_filename == stackTop.module_filename,
+    "the stack array keeps its original order");
   Require(walked.actionable_candidates.size() == 1u, "the blocked module has an actionable candidate");
   const auto walkedEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:13:00Z", walked);
   Require(walkedEntry.at("top_suspect") == WideToUtf8(exampleMod.module_filename),
@@ -1133,9 +1137,150 @@ void TestFreezeHistoryUsesTheQuickAnswerSuspect()
   noCandidate.actionable_candidates.clear();
   const auto noCandidateEntry = AppendAndReadHistoryEntry(path, "2026-12-05T00:15:00Z", noCandidate);
   Require(noCandidateEntry.at("top_suspect") == WideToUtf8(exampleMod.module_filename) &&
-            noCandidateEntry.at("confidence") == WideToUtf8(exampleMod.confidence),
-    "history falls back to the same module's stack grade regardless of case");
+            noCandidateEntry.at("confidence") == WideToUtf8(i18n::ConfidenceText(walked.language, i18n::ConfidenceLevel::kMedium)),
+    "history keeps the module spelling and records the quick answer's grade");
   fs::remove_all(dir, ec);
+}
+
+std::filesystem::path MakeIsolatedHistoryDir()
+{
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::temp_directory_path() /
+    ("skydiag_freeze_history_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(stamp));
+  Require(std::filesystem::create_directory(dir), "create an isolated history directory");
+  return dir;
+}
+
+void TestFreezeHistoryMatchesUnicodeModuleSpellings()
+{
+  namespace fs = std::filesystem;
+  const auto dir = MakeIsolatedHistoryDir();
+  const auto path = dir / "crash_history.json";
+  const auto stackSuspect = HistorySuspect(L"\u00C4rger.dll", 5, i18n::ConfidenceLevel::kLow);
+  const std::wstring answerFile = L"\u00E4rger.dll";
+
+  skydiag::dump_tool::CrashHistory history;
+  skydiag::dump_tool::CrashHistoryEntry earlier{};
+  earlier.timestamp_utc = "2026-12-05T00:11:00Z";
+  earlier.dump_file = "older.dmp";
+  earlier.top_suspect = WideToUtf8(answerFile);
+  earlier.all_suspects = { earlier.top_suspect };
+  history.AddEntry(std::move(earlier));
+  Require(history.SaveToFile(path), "older Unicode module entry was saved");
+
+  auto r = MakeHang();
+  r.suspects = { stackSuspect };
+  r.quick_answer.kind = "freeze";
+  r.quick_answer.case_id = "blocked_thread";
+  r.quick_answer.suspect_file = answerFile;
+  r.quick_answer.likelihood = "high";
+  const auto entry = AppendAndReadHistoryEntry(path, "2026-12-05T00:12:00Z", r);
+  Require(entry.at("top_suspect") == WideToUtf8(stackSuspect.module_filename) &&
+            entry.at("all_suspects").size() == 1u,
+    "the Unicode quick-answer name picks the stack spelling");
+  Require(entry.at("confidence") == "High", "history records the quick answer's grade");
+  Require(history.LoadFromFile(path), "history with both spellings reloads");
+  const auto modules = history.GetModuleStats();
+  Require(modules.size() == 1u && modules.front().module_name == WideToUtf8(stackSuspect.module_filename) &&
+            modules.front().as_top_suspect == 2u && modules.front().total_appearances == 2u,
+    "statistics group both spellings and display the newer spelling");
+  fs::remove_all(dir);
+}
+
+void TestFreezeHistoryRecordsLikelihoodWithoutActionableCandidate()
+{
+  const auto dir = MakeIsolatedHistoryDir();
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    auto r = MakeLockOwnerWait(/*confirmed=*/true, L"OWNER.dll");
+    r.suspects = { HistorySuspect(L"Owner.dll", 3, i18n::ConfidenceLevel::kLow) };
+    r.suspects.front().confidence = i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.actionable_candidates.empty() && r.quick_answer.case_id == "lock_owner" &&
+              r.quick_answer.suspect_file == L"OWNER.dll" && r.quick_answer.likelihood == "medium" &&
+              r.suspects.size() == 1u &&
+              r.suspects.front().confidence_level == i18n::ConfidenceLevel::kLow,
+      "a confirmed lock owner has a Medium quick answer, a Low stack grade and no actionable candidate");
+    const auto path = dir / (lang == i18n::Language::kEnglish ? "history-en.json" : "history-ko.json");
+    const auto entry = AppendAndReadHistoryEntry(path, "2026-12-05T00:12:00Z", r);
+    Require(entry.at("top_suspect") == "Owner.dll" &&
+              entry.at("confidence") == WideToUtf8(i18n::ConfidenceText(lang, i18n::ConfidenceLevel::kMedium)),
+      "history uses the stack spelling and the localized quick answer grade");
+  }
+  std::filesystem::remove_all(dir);
+}
+
+void TestLockOwnerOutsideStackLeavesStackModulesAsContext()
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    auto r = MakeLockOwnerWait(/*confirmed=*/true, L"Owner.dll");
+    r.suspects = { HistorySuspect(L"FirstOnStack.dll", 20, i18n::ConfidenceLevel::kHigh) };
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.quick_answer.case_id == "lock_owner" && r.quick_answer.suspect_file == L"Owner.dll" &&
+              r.quick_answer.likelihood == "medium",
+      "the quick answer names the lock owner outside the stack list");
+    RequireSuspectEvidence(r, en ? L"Modules on the call stack (not cause candidates)"
+                                 : L"콜스택에서 본 모듈(원인 후보 아님)",
+      L"FirstOnStack.dll", lang, i18n::ConfidenceLevel::kLow);
+    const auto report = skydiag::dump_tool::BuildReportText(r, {}, false);
+    Require(report.find(en ? "\nModules on the stack (callstack, not cause candidates):\n"
+                           : "\n스택에서 본 모듈(callstack, 원인 후보 아님):\n") != std::string::npos,
+      "the report marks the stack list as context for an off-stack lock owner");
+    Require(report.find(en ? "- [Low] Modules on the call stack (not cause candidates)"
+                           : "- [낮음] 콜스택에서 본 모듈(원인 후보 아님)") != std::string::npos,
+      "the off-stack case keeps the Low evidence heading in the report");
+  }
+}
+
+std::size_t CountModuleNameOccurrences(std::wstring_view text, std::wstring_view module)
+{
+  const auto foldedText = skydiag::InvariantLower(text);
+  const auto foldedModule = skydiag::InvariantLower(module);
+  std::size_t count = 0;
+  for (auto pos = foldedText.find(foldedModule); pos != std::wstring::npos;
+       pos = foldedText.find(foldedModule, pos + foldedModule.size())) {
+    ++count;
+  }
+  return count;
+}
+
+void TestFreezeCandidateDisplaysQuickAnswerLikelihood()
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    auto r = MakeLockOwnerWait(/*confirmed=*/true, L"OWNER.dll");
+    r.suspects = {
+      HistorySuspect(L"FirstOnStack.dll", 20, i18n::ConfidenceLevel::kHigh),
+      HistorySuspect(L"Owner.dll", 3, i18n::ConfidenceLevel::kLow),
+      HistorySuspect(L"owner.dll", 2, i18n::ConfidenceLevel::kLow),
+    };
+    for (auto& suspect : r.suspects) {
+      suspect.confidence = i18n::ConfidenceText(lang, suspect.confidence_level);
+    }
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.quick_answer.case_id == "lock_owner" && r.quick_answer.suspect_file == L"OWNER.dll" &&
+              r.quick_answer.likelihood == "medium",
+      "the quick answer grades the lock owner Medium despite the Low stack score");
+    const auto& evidence = RequireSuspectEvidence(r, en ? L"Top suspect (callstack-based)" : L"콜스택 기반 유력 후보",
+      L"Owner.dll, FirstOnStack.dll", lang, i18n::ConfidenceLevel::kMedium);
+    Require(CountModuleNameOccurrences(evidence.details, r.quick_answer.suspect_file) == 1u,
+      "the evidence lists the named file once regardless of case");
+
+    const auto report = skydiag::dump_tool::BuildReportText(r, {}, false);
+    Require(report.find(en ? "- [Medium] Top suspect (callstack-based)\n  Owner.dll, FirstOnStack.dll\n"
+                           : "- [중간] 콜스택 기반 유력 후보\n  Owner.dll, FirstOnStack.dll\n") != std::string::npos,
+      "the report evidence heading uses the quick answer's grade");
+    const auto suspects = report.find(en ? "\nSuspects (callstack):\n- [Medium] Owner.dll"
+                                         : "\n후보(callstack):\n- [중간] Owner.dll");
+    Require(suspects != std::string::npos, "the report's stack candidate list starts with the named file at Medium");
+    const auto stackList = std::string_view(report).substr(suspects);
+    const auto section = skydiag::dump_tool::Utf8ToWide(stackList.substr(0, stackList.find("\n\n", 1)));
+    Require(CountModuleNameOccurrences(section, r.quick_answer.suspect_file) == 1u,
+      "the report's stack candidate list displays the named file once regardless of case");
+    Require(r.suspects.size() == 3u && r.suspects.front().module_filename == L"FirstOnStack.dll" &&
+              r.suspects[1].confidence_level == i18n::ConfidenceLevel::kLow,
+      "display keeps the stack array's original order and grade for other consumers");
+  }
 }
 
 void TestThreadDumpHistoryRecordsTheNamedModule()
@@ -1219,6 +1364,10 @@ int main()
     TestFreezeWithoutModuleCauseEvidenceAndHistory();
     TestLoadingHistoryCountsPassiveHookOnlyAsAnAppearance();
     TestFreezeHistoryUsesTheQuickAnswerSuspect();
+    TestFreezeHistoryMatchesUnicodeModuleSpellings();
+    TestFreezeHistoryRecordsLikelihoodWithoutActionableCandidate();
+    TestLockOwnerOutsideStackLeavesStackModulesAsContext();
+    TestFreezeCandidateDisplaysQuickAnswerLikelihood();
     TestThreadDumpHistoryRecordsTheNamedModule();
     std::puts("freeze context report tests passed");
     return 0;
