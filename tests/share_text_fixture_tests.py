@@ -511,6 +511,111 @@ def test_freeze_named_module_controls_confidence_and_shared_dll() -> None:
     assert _run_harness_on_modified(fixture, off_stack_lock_owner, "confidence") == "Medium"
 
 
+def test_freeze_suspect_list_promotes_the_named_stack_module() -> None:
+    fixture = "freeze_scan_passive_hook_summary.json"
+
+    def named_second_on_stack(summary: dict) -> None:
+        summary["quick_answer"].update(case="blocked_thread", suspect_file="EXAMPLEMOD.dll", likelihood="medium")
+        summary["suspects"] = [
+            {"module_filename": "FirstOnStack.dll", "confidence": "High", "reason": "First stack frame"},
+            {"module_filename": "ExampleMod.dll", "confidence": "Low", "reason": "Second stack frame"},
+        ]
+
+    for suffix, grade, quick_reason in (
+        ("", "Medium", "The quick answer names this module; it is also on the stack."),
+        ("-ko", "중간", "빠른 답이 지목한 모듈입니다. 스택에도 보입니다."),
+    ):
+        actual = _run_harness_on_modified(fixture, named_second_on_stack, "suspect-list" + suffix)
+        assert actual.splitlines() == [f"{grade}: ExampleMod.dll", "High: FirstOnStack.dll"], actual
+        assert _run_harness_on_modified(fixture, named_second_on_stack, "confidence" + suffix) == grade
+        reasons = _run_harness_on_modified(fixture, named_second_on_stack, "suspect-reasons" + suffix)
+        assert reasons.splitlines() == [quick_reason, "First stack frame"], reasons
+
+
+def test_freeze_suspect_list_shows_the_off_stack_lock_owner() -> None:
+    fixture = "freeze_scan_passive_hook_summary.json"
+
+    def named_owner(summary: dict) -> None:
+        summary["quick_answer"].update(
+            case="lock_owner", suspect_mod="Lock Owner", suspect_file="Owner.dll", likelihood="medium",
+        )
+        summary["suspects"] = [{"module_filename": "FirstOnStack.dll", "confidence": "High", "reason": "Stack candidate"}]
+
+    for suffix, grade, stack_label, owner_reason, stack_reason in (
+        ("", "Medium", "Not a candidate", "another thread", "Not a cause candidate: Stack candidate"),
+        ("-ko", "중간", "후보 아님", "다른 스레드", "원인 후보 아님: Stack candidate"),
+    ):
+        actual = _run_harness_on_modified(fixture, named_owner, "suspect-list" + suffix)
+        assert actual.splitlines() == [f"{grade}: Lock Owner (Owner.dll)", f"{stack_label}: FirstOnStack.dll"], actual
+        assert _run_harness_on_modified(fixture, named_owner, "confidence" + suffix) == grade
+        reasons = _run_harness_on_modified(fixture, named_owner, "suspect-reasons" + suffix).splitlines()
+        assert len(reasons) == 2 and owner_reason in reasons[0] and reasons[1] == stack_reason, reasons
+
+
+def test_freeze_suspect_list_orders_esp_refs_and_merges_same_named_dlls_within_the_cap() -> None:
+    fixture = "freeze_scan_esp_reference_summary.json"
+
+    def with_esp_refs_and_duplicate_dlls(summary: dict) -> None:
+        summary["quick_answer"].update(case="blocked_thread", suspect_file="Example.dll", likelihood="high")
+        esp_refs = summary["crash_logger"]["object_refs"]
+        esp_refs.extend({**esp_refs[0], "esp_name": name} for name in ("B.esp", "C.esp", "D.esp"))
+        summary["suspects"] = [
+            {"module_filename": "Stack.dll", "confidence": "Medium"},
+            {"module_filename": "Example.dll", "module_path": r"C:\Mods\One\Example.dll", "confidence": "Low"},
+            {"module_filename": "example.dll", "module_path": r"c:\mods\one\example.dll", "confidence": "Low"},
+            {"module_path": r"C:\Mods\Two\Example.dll", "confidence": "Low"},
+            {"module_filename": "Other.dll", "confidence": "Low"},
+            {"module_filename": "Last.dll", "confidence": "Low"},
+            {"module_filename": "Overflow.dll", "confidence": "Low"},
+        ]
+
+    actual = _run_harness_on_modified(fixture, with_esp_refs_and_duplicate_dlls, "suspect-list")
+    assert actual.splitlines() == [
+        "High: Example.dll",
+        "ESP ref (high): A.esp",
+        "ESP ref (high): B.esp",
+        "ESP ref (high): C.esp",
+        "Medium: Stack.dll",
+        "Low: Other.dll",
+        "Low: Last.dll",
+    ], actual
+    assert _run_harness_on_modified(fixture, with_esp_refs_and_duplicate_dlls, "confidence") == "High"
+
+
+def test_freeze_suspect_list_merges_same_named_rows_without_paths() -> None:
+    def with_pathless_stack_match(summary: dict) -> None:
+        summary["quick_answer"].update(case="main_thread_waiter", suspect_file="Example.dll", likelihood="medium")
+        summary["suspects"] = [
+            {"module_filename": "Example.dll", "confidence": "Low"},
+            {"module_filename": "EXAMPLE.dll", "confidence": "Low"},
+        ]
+
+    actual = _run_harness_on_modified("freeze_scan_passive_hook_summary.json", with_pathless_stack_match, "suspect-list")
+    assert actual.splitlines() == ["Medium: Example.dll"], actual
+
+
+def test_modal_dialog_suspect_list_uses_quick_answer_reason_for_caller_on_stack() -> None:
+    fixture = "freeze_scan_passive_hook_summary.json"
+
+    def with_dialog_caller_on_stack(summary: dict) -> None:
+        summary["quick_answer"].update(kind="freeze", case="modal_dialog", suspect_file="SmoothCam.dll", likelihood="high")
+        summary["actionable_candidates"] = []
+        summary.setdefault("freeze_analysis", {})["modal_dialog_wait"] = {"detected": True}
+        summary["suspects"] = [
+            {"module_filename": "SmoothCam.dll", "confidence": "Low",
+             "reason": "Stack module on the waiting main thread (not the hang cause)."},
+        ]
+
+    for suffix, grade, quick_reason in (
+        ("", "High", "The quick answer names this module; it is also on the stack."),
+        ("-ko", "높음", "빠른 답이 지목한 모듈입니다. 스택에도 보입니다."),
+    ):
+        actual = _run_harness_on_modified(fixture, with_dialog_caller_on_stack, "suspect-list" + suffix)
+        assert actual == f"{grade}: SmoothCam.dll", actual
+        reasons = _run_harness_on_modified(fixture, with_dialog_caller_on_stack, "suspect-reasons" + suffix)
+        assert reasons == quick_reason, reasons
+
+
 def test_callstack_label_follows_the_analyzer() -> None:
     # The analyzer's standalone_callstack decides (its stack weight); the
     # viewer's own rule compared the total score, history included.
@@ -637,6 +742,11 @@ if __name__ == "__main__":
     test_ctd_named_freeze_stays_a_ctd()
     test_community_incident_type_follows_quick_answer()
     test_freeze_named_module_controls_confidence_and_shared_dll()
+    test_freeze_suspect_list_promotes_the_named_stack_module()
+    test_freeze_suspect_list_shows_the_off_stack_lock_owner()
+    test_freeze_suspect_list_orders_esp_refs_and_merges_same_named_dlls_within_the_cap()
+    test_freeze_suspect_list_merges_same_named_rows_without_paths()
+    test_modal_dialog_suspect_list_uses_quick_answer_reason_for_caller_on_stack()
     test_callstack_label_follows_the_analyzer()
     test_viewer_options_match_the_analyzer()
     test_viewer_survives_fields_of_another_type()
