@@ -18,6 +18,7 @@ using DWORD = std::uint32_t;
 
 #include "SkyrimDiagCloseRequest.h"
 #include "SkyrimDiagCrashCodes.h"
+#include "SkyrimDiagCrashArtifactNames.h"
 
 namespace skydiag {
 struct SharedHeader;
@@ -125,7 +126,7 @@ constexpr bool IsInCrashLoggerThreadDumpWindow(
 {
   return lastCrashLoggerHotkeyTick64 != 0u && nowTick64 >= lastCrashLoggerHotkeyTick64 &&
          nowTick64 - lastCrashLoggerHotkeyTick64 <= kCrashLoggerThreadDumpWindowMs &&
-         (exceptionCode == 0xE06D7363u || exceptionCode == 0x80000003u);
+         (exceptionCode == skydiag::kStatusCppException || exceptionCode == skydiag::kStatusBreakpoint);
 }
 
 // Crash Logger's thread dump probes the other threads from its own threads,
@@ -377,6 +378,40 @@ struct CrashCaptureState {
   RecoveredFaultHistory signalLeftSetFaults{};
 };
 
+inline void ClearReleasedDump(CrashCaptureState& state) noexcept
+{
+  state.releasedDumpPath.clear();
+  state.releasedDumpExceptionCode = 0;
+  state.releasedDumpExceptionAddr = 0;
+  state.releasedDumpPreserve = false;
+  state.releasedDumpRecovery = LateRecoveryState{};
+  state.releasedDumpContext.reset();
+}
+
+#ifdef _WIN32
+inline void NoteReleasedCrash(
+  CrashCaptureState& state,
+  std::uint32_t sequence,
+  bool byAbandonedRearm,
+  bool onBriefHeartbeat,
+  bool inThreadDumpWindow) noexcept
+{
+  state.releasedCrashSeq = sequence;
+  state.releasedByAbandonedRearm = byAbandonedRearm;
+  state.releasedCrashTick64 = GetTickCount64();
+  state.releasedOnBriefHeartbeat = onBriefHeartbeat;
+  state.releasedInThreadDumpWindow = inThreadDumpWindow;
+}
+#endif
+
+inline void ResetCleanExitEvidence(CrashCaptureState& state) noexcept
+{
+  state.cleanExitEvidenceWritten = false;
+  state.cleanExitEvidenceFinalized = false;
+  state.cleanExitEvidencePath.clear();
+  state.cleanExitDumpIdentity = CleanExitDumpIdentity{};
+}
+
 // ADR-0032: whether the captured crash is one the plugin reported as not
 // handled and that no filter has made run on since. The plugin sets the signal
 // only for the exception in the crash record and takes it back when a filter
@@ -498,20 +533,13 @@ inline bool ShouldAttemptDumpWrite(int attemptIndex, bool processStillActive) no
   return processStillActive;
 }
 
-// Re-exported from the shared definition so helper quarantine uses the same
-// known-benign constants as the plugin's exception filtering. The plugin does
-// not currently preserve or rank an earlier fault over a later one.
-inline constexpr std::uint32_t kStatusInvalidHandle = skydiag::kStatusInvalidHandle;
-inline constexpr std::uint32_t kStatusCppException = skydiag::kStatusCppException;
-inline constexpr std::uint32_t kStatusClrException = skydiag::kStatusClrException;
-inline constexpr std::uint32_t kStatusBreakpoint = skydiag::kStatusBreakpoint;
-inline constexpr std::uint32_t kStatusControlCExit = skydiag::kStatusControlCExit;
+using skydiag::kStatusInvalidHandle;
+using skydiag::kStatusCppException;
+using skydiag::kStatusClrException;
+using skydiag::kStatusBreakpoint;
+using skydiag::kStatusControlCExit;
+// The portable filter tests do not include the Windows shared-memory header.
 inline constexpr std::uint32_t kStateInMenu = 1u << 2;
-
-inline bool IsStrongCrashExceptionCode(std::uint32_t code) noexcept
-{
-  return skydiag::IsStrongCrashExceptionCode(code);
-}
 
 inline CrashEventInfo BuildCrashEventInfo(
   std::uint32_t exceptionCode,
@@ -524,7 +552,7 @@ inline CrashEventInfo BuildCrashEventInfo(
   info.exceptionAddr = exceptionAddr;
   info.faultingTid = faultingTid;
   info.stateFlags = stateFlags;
-  info.isStrong = IsStrongCrashExceptionCode(exceptionCode);
+  info.isStrong = skydiag::IsStrongCrashExceptionCode(exceptionCode);
   info.inMenu = (stateFlags & kStateInMenu) != 0u;
   return info;
 }
@@ -875,7 +903,6 @@ constexpr bool IsSlowShutdownAtExit(
 // leaves behind is not listed as a crash (retention bounds those), and back
 // when the crash is reported after all. A path with neither prefix comes back
 // unchanged.
-inline constexpr std::wstring_view kCrashDumpPrefix = L"SkyrimDiag_Crash_";
 inline constexpr std::wstring_view kReleasedDumpPrefix = L"SkyrimDiag_Released_";
 
 inline std::wstring SwapDumpFilenamePrefix(
@@ -933,10 +960,9 @@ inline bool ShouldPreserveFilteredDump(
 // both are signaled.
 DWORD WaitForCrashOrProcess(HANDLE crashEvent, HANDLE process, DWORD waitMs) noexcept;
 // ADR-0032: the same, also woken by the plugin's "unhandled" event
-// (kWaitUnhandledSignal). Without that event it is WaitForCrashOrProcess.
+// (WAIT_OBJECT_0 + 2u). Without that event it is WaitForCrashOrProcess.
 // The crash event wins, then the process exit: check
 // IsUnhandledExceptionSignaled after either.
-inline constexpr DWORD kWaitUnhandledSignal = WAIT_OBJECT_0 + 2u;
 DWORD WaitForCrashUnhandledOrProcess(
   HANDLE crashEvent,
   HANDLE unhandledEvent,

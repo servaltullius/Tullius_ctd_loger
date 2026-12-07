@@ -10,6 +10,10 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include "SkyrimDiagUtf.h"
+#include "SkyrimDiagWine.h"
+#include "SkyrimDiagStringUtil.h"
+
 namespace skydiag::helper {
 struct HelperConfig;
 }
@@ -41,13 +45,13 @@ bool ReadTextFileUtf8(const std::filesystem::path& path, std::string* out);
 std::string TrimAscii(std::string_view s);
 std::string LowerAscii(std::string_view s);
 
-bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b);
+using skydiag::EqualsIgnoreCase;
 bool IsUnknownModuleField(std::string_view modulePlusOffset);
 
-std::string WideToUtf8(std::wstring_view s);
+using skydiag::utf::WideToUtf8;
 
 // True when the helper runs under Wine/Proton (ntdll exports wine_get_version).
-bool IsRunningUnderWine();
+using skydiag::IsRunningUnderWine;
 
 struct CrashSummaryInfo
 {

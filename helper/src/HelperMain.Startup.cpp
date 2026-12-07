@@ -95,9 +95,8 @@ CrashArtifactRemovalResult RemoveCrashArtifactsForDump(
   artifacts.push_back(dumpFs.parent_path() / (stem + L"_GpuDriverEvents.json"));
   artifacts.push_back(outBase / (stem + L".etl"));
 
-  const std::wstring kCrashStemPrefix = L"SkyrimDiag_Crash_";
-  if (stem.rfind(kCrashStemPrefix, 0) == 0) {
-    std::wstring ts = stem.substr(kCrashStemPrefix.size());
+  if (stem.rfind(kCrashDumpPrefix, 0) == 0) {
+    std::wstring ts = stem.substr(kCrashDumpPrefix.size());
     const std::wstring kFullSuffix = L"_Full";
     if (ts.size() > kFullSuffix.size() && ts.compare(ts.size() - kFullSuffix.size(), kFullSuffix.size(), kFullSuffix) == 0) {
       ts.resize(ts.size() - kFullSuffix.size());
@@ -117,9 +116,8 @@ CrashArtifactRemovalResult RemoveCrashArtifactsForDump(
     std::error_code ec;
     const bool isDump = path == dumpFs;
     if (isDump) {
-      result.dumpExistedBefore = ExistsForIo(path, ec);
+      (void)ExistsForIo(path, ec);
       if (ec) {
-        result.dumpError = ec;
         AppendLogLine(
           outBase,
           L"Failed to inspect crash dump before removal: " + path.wstring()
@@ -129,9 +127,6 @@ CrashArtifactRemovalResult RemoveCrashArtifactsForDump(
     }
     const bool removed = std::filesystem::remove(path, ec);
     if (ec) {
-      if (isDump) {
-        result.dumpError = ec;
-      }
       AppendLogLine(
         outBase,
         L"Failed to remove crash artifact: " + path.wstring()
@@ -146,7 +141,6 @@ CrashArtifactRemovalResult RemoveCrashArtifactsForDump(
   std::error_code existsEc;
   result.dumpExistsAfter = ExistsForIo(dumpFs, existsEc);
   if (existsEc) {
-    result.dumpError = existsEc;
     // Fail closed: an unobservable final state must not be reported as deleted.
     result.dumpExistsAfter = true;
     AppendLogLine(
@@ -180,11 +174,9 @@ void InitializeLoopState(const AttachedProcess& proc, const std::filesystem::pat
   CrashEventInfo committed{};
   if (TryCaptureCommittedCrashInfo(proc.shm ? &proc.shm->header : nullptr, &committed) &&
       (committed.stateFlags & skydiag::kState_Frozen) == 0u) {
-    state->crashCaptured.releasedCrashSeq = committed.crashSeq;
-    state->crashCaptured.releasedByAbandonedRearm = false;
-    state->crashCaptured.releasedCrashTick64 = GetTickCount64();
-    state->crashCaptured.releasedOnBriefHeartbeat = false;
-    state->crashCaptured.releasedInThreadDumpWindow = false;
+    NoteReleasedCrash(
+      state->crashCaptured, committed.crashSeq, /*byAbandonedRearm=*/false,
+      /*onBriefHeartbeat=*/false, /*inThreadDumpWindow=*/false);
   }
   state->rearmedFrozenCrashSeq = RearmFrozenCrashFromEarlierHelper(proc, outBase, &state->crashCaptured);
 }
@@ -254,12 +246,10 @@ std::uint32_t RearmFrozenCrashFromEarlierHelper(
   if (alreadyRearmed || !WriteTextFileUtf8(marker, "rearmed\n")) {
     const bool thawed = proc.shmWritable && ThawCrashCapture(proc, committed.crashSeq);
     if (crashState) {
-      crashState->releasedCrashSeq = committed.crashSeq;
-      crashState->releasedByAbandonedRearm = true;
-      crashState->releasedCrashTick64 = GetTickCount64();
-      crashState->releasedOnBriefHeartbeat = false;
       // Abandoning rearm uses the exit code without thread dump evidence.
-      crashState->releasedInThreadDumpWindow = false;
+      NoteReleasedCrash(
+        *crashState, committed.crashSeq, /*byAbandonedRearm=*/true,
+        /*onBriefHeartbeat=*/false, /*inThreadDumpWindow=*/false);
     }
     AppendLogLine(
       outBase,

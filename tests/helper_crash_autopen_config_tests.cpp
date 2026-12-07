@@ -53,8 +53,10 @@ int main()
   AssertContains(configCpp, "ReadIniUint32Clamped(", "Helper config loader must clamp numeric INI values before casting to uint32_t");
   AssertContains(configCpp, "HangThresholdInGameSec", "Helper config clamp helper must cover in-game hang threshold");
   AssertContains(configCpp, "AutoOpenCrashWaitForExitMs", "Helper config clamp helper must cover crash wait timeout");
+  AssertContains(configCpp, "internal::HelperExeDir().wstring()", "Helper config must use the shared executable lookup.");
+  const auto helperExePath = ReadAllText(repoRoot / "helper" / "src" / "HelperExePath.h");
   AssertContains(
-    configCpp,
+    helperExePath,
     "GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()))",
     "Helper config loader must resolve exe directory with a dynamic path buffer.");
   AssertContains(
@@ -73,6 +75,7 @@ int main()
     "Helper config loader must not truncate DumpToolExe via MAX_PATH fixed buffers.");
   assert(
     configCpp.find("cfg.outputDir = ExeDir();") == std::string::npos &&
+    configCpp.find("cfg.outputDir = internal::HelperExeDir()") == std::string::npos &&
     "Blank OutputDir must not fall back to the bare helper exe directory anymore.");
   return 0;
 }

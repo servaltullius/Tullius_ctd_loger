@@ -3,16 +3,15 @@
 #include <Windows.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <atomic>
 #include <string_view>
 
-#include "SkyrimDiag/Hash.h"
 #include "SkyrimDiag/SharedMemory.h"
 #include "SkyrimDiagResourcePath.h"
 #include "SkyrimDiagShared.h"
+#include "SkyrimDiag/PerformanceCounter.h"
 
 namespace skydiag::plugin {
 namespace {
@@ -26,48 +25,6 @@ std::atomic_uint32_t g_throttleMaxSampleDivisor{ 8 };
 alignas(64) std::atomic_uint64_t g_windowStartQpc{ 0 };
 std::atomic_uint32_t g_windowSeen{ 0 };
 std::atomic_uint32_t g_sampleCounter{ 0 };
-
-inline std::uint64_t QpcNow() noexcept
-{
-  LARGE_INTEGER li{};
-  QueryPerformanceCounter(&li);
-  return static_cast<std::uint64_t>(li.QuadPart);
-}
-
-constexpr bool IsAsciiAlpha(char c) noexcept
-{
-  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
-constexpr char ToLowerAscii(char c) noexcept
-{
-  if (c >= 'A' && c <= 'Z') {
-    return static_cast<char>(c + ('a' - 'A'));
-  }
-  return c;
-}
-
-bool EndsWithCaseInsensitiveAscii(std::string_view s, std::string_view suffix) noexcept
-{
-  if (suffix.size() > s.size()) {
-    return false;
-  }
-  const auto tail = s.substr(s.size() - suffix.size());
-  for (std::size_t i = 0; i < suffix.size(); i++) {
-    if (ToLowerAscii(tail[i]) != ToLowerAscii(suffix[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool IsInterestingResourcePath(std::string_view path) noexcept
-{
-  // Keep overhead very low: only track the most CTD-relevant asset types by default.
-  return EndsWithCaseInsensitiveAscii(path, ".nif") ||
-         EndsWithCaseInsensitiveAscii(path, ".hkx") ||
-         EndsWithCaseInsensitiveAscii(path, ".tri");
-}
 
 std::uint64_t QpcFreqNow() noexcept
 {

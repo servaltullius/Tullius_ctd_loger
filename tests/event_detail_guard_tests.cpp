@@ -62,7 +62,13 @@ static void TestPreFreezeContextEvidence()
 static void TestPluginStoresMenuNameInPayload()
 {
   const auto src = ReadProjectText("plugin/src/EventSinks.cpp");
-  assert(src.find("memcpy") != std::string::npos);
+  const auto packer = ReadProjectText("plugin/src/Blackbox.cpp");
+  assert(src.find("PackShortText(menuName, p);") != std::string::npos);
+  const auto start = packer.find("void PackShortText(");
+  const auto end = packer.find("\n}", start);
+  assert(start != std::string::npos && end != std::string::npos);
+  const auto body = packer.substr(start, end - start);
+  assert(body.find("std::memcpy(dst, text.data(), copyLen);") != std::string::npos);
 }
 
 static void TestAnalyzerExtractsMenuNameFromPayload()

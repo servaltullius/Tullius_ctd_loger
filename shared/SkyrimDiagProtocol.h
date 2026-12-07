@@ -36,6 +36,9 @@ inline constexpr std::uint32_t kMinidumpUserStream_GpuDriverEvents = 0x10000u + 
 // game frames get "ID 29924+0x6bc" labels (ADR-0027, "AL").
 inline constexpr std::uint32_t kMinidumpUserStream_AddressLibrary = 0x10000u + 0x414Cu;
 
+// Raw second-fault context (ADR-0036, "F2").
+inline constexpr std::uint32_t kMinidumpUserStream_SecondFault = 0x10000u + 0x4632u;
+
 // Build a kernel object name from PID and suffix.
 inline std::wstring MakeKernelName(std::uint32_t pid, const wchar_t* suffix)
 {

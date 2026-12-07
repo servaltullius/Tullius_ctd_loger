@@ -15,9 +15,12 @@ set(headers
   include/SkyrimDiag/Blackbox.h
   include/SkyrimDiag/CloseRequestHooks.h
   include/SkyrimDiag/CrashHandler.h
+  include/SkyrimDiag/CrashHookConfig.h
   include/SkyrimDiag/EventSinks.h
-  include/SkyrimDiag/Hash.h
   include/SkyrimDiag/Heartbeat.h
+  include/SkyrimDiag/HelperWatchdog.h
+  include/SkyrimDiag/OwnedJThread.h
+  include/SkyrimDiag/PerformanceCounter.h
   include/SkyrimDiag/ResourceLog.h
   include/SkyrimDiag/SharedMemory.h)
 

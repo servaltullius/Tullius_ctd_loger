@@ -25,7 +25,7 @@ void TestPluginScannerHeaderExists()
   assert(header.find("ParseTes4Header") != std::string::npos);
   assert(header.find("ParsePluginsTxt") != std::string::npos);
   assert(header.find("slot_type_known") != std::string::npos);
-  assert(header.find("CollectModulePathsBestEffort") != std::string::npos);
+  assert(header.find("CollectProcessModulesSnapshotBestEffort") != std::string::npos);
 }
 
 void TestPluginScannerImplExists()

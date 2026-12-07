@@ -222,4 +222,34 @@ nlohmann::json FreezeManifestContext(
   return ctx;
 }
 
+void PrintFreezeCapturePaths(
+  const wchar_t* dumpLabel,
+  const std::wstring& dumpPath,
+  const std::filesystem::path& wctPath)
+{
+  std::wcout << dumpLabel << dumpPath << L"\n";
+  std::wcout << L"[SkyrimDiagHelper] WCT written: " << wctPath.wstring() << L"\n";
+}
+
+void LogFreezeCapturePaths(
+  const std::filesystem::path& outBase,
+  const wchar_t* dumpLabel,
+  const std::wstring& dumpPath,
+  const std::filesystem::path& wctPath,
+  const DumpObjectMemoryStats& objectMemory)
+{
+  AppendLogLine(outBase, dumpLabel + dumpPath);
+  LogDumpObjectMemory(outBase, objectMemory);
+  AppendLogLine(outBase, L"WCT written: " + wctPath.wstring());
+}
+
+void WriteFreezeManifest(
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& manifestPath,
+  const nlohmann::json& manifest)
+{
+  WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
+  AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
+}
+
 }  // namespace skydiag::helper::internal

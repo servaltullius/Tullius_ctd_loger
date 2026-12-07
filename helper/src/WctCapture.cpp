@@ -9,6 +9,7 @@
 
 #include "SkyrimDiagShared.h"
 #include "SkyrimDiagWctWait.h"
+#include "SkyrimDiagUtf.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -42,26 +43,6 @@ namespace {
 
 constexpr DWORD kConsensusCaptureDelayMs = 15;
 
-std::string WideToUtf8(const wchar_t* s)
-{
-  if (!s) {
-    return {};
-  }
-  const int wlen = static_cast<int>(wcslen(s));
-  if (wlen == 0) {
-    return {};
-  }
-
-  const int bytes = WideCharToMultiByte(CP_UTF8, 0, s, wlen, nullptr, 0, nullptr, nullptr);
-  if (bytes <= 0) {
-    return {};
-  }
-
-  std::string out(bytes, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, s, wlen, out.data(), bytes, nullptr, nullptr);
-  return out;
-}
-
 template <std::size_t N>
 std::string WideToUtf8Bounded(const wchar_t (&buf)[N])
 {
@@ -69,16 +50,7 @@ std::string WideToUtf8Bounded(const wchar_t (&buf)[N])
   while (wlen < N && buf[wlen] != L'\0') {
     wlen++;
   }
-  if (wlen == 0) {
-    return {};
-  }
-  const int bytes = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(wlen), nullptr, 0, nullptr, nullptr);
-  if (bytes <= 0) {
-    return {};
-  }
-  std::string out(static_cast<std::size_t>(bytes), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(wlen), out.data(), bytes, nullptr, nullptr);
-  return out;
+  return skydiag::utf::WideToUtf8(std::wstring_view(buf, wlen));
 }
 
 struct WctPassResult

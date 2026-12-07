@@ -93,13 +93,10 @@ HangTickResult ExecuteConfirmedHangCapture(
   const std::string etwStatus = cfg.enableEtwCaptureOnHang ? (etwStarted ? "recording" : "start_failed") : "disabled";
 
   if (dumpWritten) {
-    std::wcout << L"[SkyrimDiagHelper] Hang dump written: " << dumpPath << L"\n";
-    std::wcout << L"[SkyrimDiagHelper] WCT written: " << wctPath.wstring() << L"\n";
+    PrintFreezeCapturePaths(L"[SkyrimDiagHelper] Hang dump written: ", dumpPath, wctPath);
     std::wcout << L"[SkyrimDiagHelper] Hang decision: secondsSinceHeartbeat=" << decision.secondsSinceHeartbeat
                << L" threshold=" << decision.thresholdSec << L" loading=" << (decision.isLoading ? L"1" : L"0") << L"\n";
-    AppendLogLine(outBase, L"Hang dump written: " + dumpPath);
-    LogDumpObjectMemory(outBase, capture.objectMemory);
-    AppendLogLine(outBase, L"WCT written: " + wctPath.wstring());
+    LogFreezeCapturePaths(outBase, L"Hang dump written: ", dumpPath, wctPath, capture.objectMemory);
     AppendLogLine(outBase, L"Hang decision: secondsSinceHeartbeat=" + std::to_wstring(decision.secondsSinceHeartbeat) +
       L" threshold=" + std::to_wstring(decision.thresholdSec) + L" loading=" + std::to_wstring(decision.isLoading ? 1 : 0));
     if (cfg.enableIncidentManifest) {
@@ -121,8 +118,7 @@ HangTickResult ExecuteConfirmedHangCapture(
         &capture.recapture,
         cfg,
         cfg.incidentManifestIncludeConfigSnapshot);
-      WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
-      AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
+      WriteFreezeManifest(outBase, manifestPath, manifest);
       manifestWritten = true;
     }
 

@@ -3,7 +3,6 @@
 #include <Windows.h>
 
 #include <algorithm>
-#include <climits>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
@@ -12,43 +11,15 @@
 #include <vector>
 
 #include "SkyrimDiagHelper/IniText.h"
+#include "SkyrimDiagUtf.h"
+#include "HelperExePath.h"
 
 namespace skydiag::helper {
 namespace {
 
 constexpr wchar_t kDefaultOutputSubdir[] = L"Tullius Ctd Logs";
 
-std::wstring ExeDir()
-{
-  std::vector<wchar_t> buf(32768, L'\0');
-  const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-  if (n == 0 || n >= buf.size()) {
-    return {};
-  }
-  std::filesystem::path p(buf.data(), buf.data() + n);
-  return p.parent_path().wstring();
-}
-
-std::wstring ReadIniString(const IniDocument& ini, const wchar_t* section, const wchar_t* key, const wchar_t* def)
-{
-  return ReadIniProfileString(ini, section, key, def ? def : L"");
-}
-
-std::wstring AnsiToWide(std::string_view view)
-{
-  const std::string bytes(view);
-  if (bytes.empty() || bytes.size() > static_cast<std::size_t>(INT_MAX)) {
-    return {};
-  }
-  const int len = static_cast<int>(bytes.size());
-  const int wideLen = MultiByteToWideChar(CP_ACP, 0, bytes.data(), len, nullptr, 0);
-  if (wideLen <= 0) {
-    return {};
-  }
-  std::wstring wide(static_cast<std::size_t>(wideLen), L'\0');
-  MultiByteToWideChar(CP_ACP, 0, bytes.data(), len, wide.data(), wideLen);
-  return wide;
-}
+using skydiag::ini::ReadIniString;
 
 // The ini as written: UTF-8 (with or without BOM), UTF-16 with a BOM, or the
 // ANSI code page. A missing or unreadable file reads as empty, so every
@@ -60,20 +31,13 @@ IniDocument LoadIniDocument(const std::wstring& path)
     return {};
   }
   // Far above any real SkyrimDiagHelper.ini; a stray huge file is not read whole.
-  constexpr std::size_t kMaxIniBytes = std::size_t{4} * 1024 * 1024;
-  in.seekg(0, std::ios::end);
-  const auto end = in.tellg();
-  in.seekg(0, std::ios::beg);
-  const std::size_t size = end >= 0 ? (std::min)(static_cast<std::size_t>(end), kMaxIniBytes) : kMaxIniBytes;
-  std::string bytes(size, '\0');
-  in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-  bytes.resize(static_cast<std::size_t>(in.gcount()));
-  return IniDocument::Parse(DecodeIniBytes(bytes, &AnsiToWide));
+  const auto bytes = skydiag::ini::ReadIniBytes(in);
+  return IniDocument::Parse(DecodeIniBytes(bytes, &skydiag::utf::AnsiToWide));
 }
 
 std::wstring IniPath()
 {
-  auto dir = ExeDir();
+  auto dir = internal::HelperExeDir().wstring();
   if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') {
     dir.push_back(L'\\');
   }
@@ -81,25 +45,11 @@ std::wstring IniPath()
   return dir;
 }
 
-std::uint32_t ReadIniUint32Clamped(
-  const IniDocument& ini,
-  const wchar_t* section,
-  const wchar_t* key,
-  int def,
-  std::uint32_t minValue,
-  std::uint32_t maxValue)
-{
-  const int raw = ReadIniProfileInt(ini, section, key, def);
-  const auto clamped = std::clamp<long long>(
-    static_cast<long long>(raw),
-    static_cast<long long>(minValue),
-    static_cast<long long>(maxValue));
-  return static_cast<std::uint32_t>(clamped);
-}
+using skydiag::ini::ReadIniUint32Clamped;
 
 std::wstring ResolveEffectiveOutputDir(const std::wstring& rawOutputDir)
 {
-  return ResolveOutputDirAgainstExeDir(rawOutputDir, ExeDir(), kDefaultOutputSubdir).wstring();
+  return ResolveOutputDirAgainstExeDir(rawOutputDir, internal::HelperExeDir().wstring(), kDefaultOutputSubdir).wstring();
 }
 
 // Where captures go when OutputDir cannot be written: the default folder next
@@ -122,7 +72,7 @@ std::vector<std::wstring> OutputDirFallbacks(const std::wstring& outputDir)
     }
     out.push_back(normalized);
   };
-  if (const auto exeDir = ExeDir(); !exeDir.empty()) {
+  if (const auto exeDir = internal::HelperExeDir().wstring(); !exeDir.empty()) {
     add(ResolveOutputDirAgainstExeDir(L"", exeDir, kDefaultOutputSubdir));
   }
   std::vector<wchar_t> buf(32768, L'\0');

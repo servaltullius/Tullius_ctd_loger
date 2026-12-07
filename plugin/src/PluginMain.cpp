@@ -8,10 +8,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <climits>
 #include <condition_variable>
 #include <cstdio>
-#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -37,6 +35,8 @@
 #include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagProtocol.h"
 #include "SkyrimDiagSessionLogs.h"
+#include "SkyrimDiag/OwnedJThread.h"
+#include "SkyrimDiagUtf.h"
 
 namespace {
 
@@ -64,22 +64,6 @@ PluginConfig g_cfg{};
 std::filesystem::path GetThisModulePath();
 std::string PathForLog(const std::filesystem::path& path);
 
-std::wstring AnsiToWide(std::string_view view)
-{
-  const std::string bytes(view);
-  if (bytes.empty() || bytes.size() > static_cast<std::size_t>(INT_MAX)) {
-    return {};
-  }
-  const int len = static_cast<int>(bytes.size());
-  const int wideLen = MultiByteToWideChar(CP_ACP, 0, bytes.data(), len, nullptr, 0);
-  if (wideLen <= 0) {
-    return {};
-  }
-  std::wstring wide(static_cast<std::size_t>(wideLen), L'\0');
-  MultiByteToWideChar(CP_ACP, 0, bytes.data(), len, wide.data(), wideLen);
-  return wide;
-}
-
 std::filesystem::path ResolvePluginIniPath()
 {
   const auto dllPath = GetThisModulePath();
@@ -98,44 +82,16 @@ skydiag::ini::IniDocument LoadIniDocument(const std::filesystem::path& path, boo
   if (!in) {
     return {};
   }
-  constexpr std::size_t kMaxIniBytes = std::size_t{ 4 } * 1024 * 1024;
-  in.seekg(0, std::ios::end);
-  const auto end = in.tellg();
-  in.seekg(0, std::ios::beg);
-  const std::size_t size = end >= 0 ? (std::min)(static_cast<std::size_t>(end), kMaxIniBytes) : kMaxIniBytes;
-  std::string bytes(size, '\0');
-  in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-  bytes.resize(static_cast<std::size_t>(in.gcount()));
+  const auto bytes = skydiag::ini::ReadIniBytes(in);
   if (outLoaded) {
     *outLoaded = true;
   }
-  return skydiag::ini::IniDocument::Parse(skydiag::ini::DecodeIniBytes(bytes, &AnsiToWide));
+  return skydiag::ini::IniDocument::Parse(skydiag::ini::DecodeIniBytes(bytes, &skydiag::utf::AnsiToWide));
 }
 
-std::wstring ReadIniString(
-  const skydiag::ini::IniDocument& ini,
-  const wchar_t* section,
-  const wchar_t* key,
-  const wchar_t* def)
-{
-  return skydiag::ini::ReadIniProfileString(ini, section, key, def ? def : L"");
-}
+using skydiag::ini::ReadIniString;
 
-std::uint32_t ReadIniUint32Clamped(
-  const skydiag::ini::IniDocument& ini,
-  const wchar_t* section,
-  const wchar_t* key,
-  int def,
-  std::uint32_t minValue,
-  std::uint32_t maxValue)
-{
-  const int raw = skydiag::ini::ReadIniProfileInt(ini, section, key, def);
-  const auto clamped = std::clamp<long long>(
-    static_cast<long long>(raw),
-    static_cast<long long>(minValue),
-    static_cast<long long>(maxValue));
-  return static_cast<std::uint32_t>(clamped);
-}
+using skydiag::ini::ReadIniUint32Clamped;
 
 PluginConfig LoadConfig()
 {
@@ -256,7 +212,7 @@ std::optional<std::string> AnsiFileName(const std::filesystem::path& path)
 }
 
 // Earlier sessions' SkyrimDiag.log kept as SkyrimDiag.previous.log,
-// SkyrimDiag.previous.2.log, ..., as many as the helper keeps by default: a
+// SkyrimDiag.previous.2.log, and so on. A
 // test such as a quit after a freeze is often followed by another launch
 // before anyone reads the log, which then started over (2026-10-31).
 constexpr std::uint32_t kPluginSessionLogsToKeep = 5;
@@ -292,6 +248,16 @@ bool SetupLog() noexcept
   }
 }
 
+skydiag::plugin::HeartbeatConfig HeartbeatConfigFrom(const PluginConfig& cfg) noexcept
+{
+  return {
+    cfg.heartbeatIntervalMs,
+    cfg.enablePerfHitchLog,
+    cfg.perfHitchThresholdMs,
+    cfg.perfHitchCooldownMs,
+  };
+}
+
 void OnDataLoaded(const PluginConfig& cfg)
 {
   // Register menu sinks before checking LoadingMenu so a LoadingMenu open
@@ -308,12 +274,7 @@ void OnDataLoaded(const PluginConfig& cfg)
     }
   }
 
-  skydiag::plugin::StartHeartbeatScheduler(skydiag::plugin::HeartbeatConfig{
-    cfg.heartbeatIntervalMs,
-    cfg.enablePerfHitchLog,
-    cfg.perfHitchThresholdMs,
-    cfg.perfHitchCooldownMs,
-  });
+  skydiag::plugin::StartHeartbeatScheduler(HeartbeatConfigFrom(cfg));
 
   // ADR-0022: the game window exists by now. This runs on the loader thread,
   // so the window hooks wait for the heartbeat task on the window's thread.
@@ -384,9 +345,6 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
     } else if (moveResult == skydiag::plugin::StackOverflowGuardMoveResult::kFailed) {
       spdlog::warn("SkyrimDiag: failed to move stack overflow front guard to front");
     }
-  }
-  if (message->type == SKSE::MessagingInterface::kInputLoaded) {
-    skydiag::plugin::HeartbeatOnInputLoaded();
   }
   if (message->type == SKSE::MessagingInterface::kDataLoaded) {
     OnDataLoaded(g_cfg);
@@ -834,27 +792,8 @@ void StartTestHotkeysIfEnabled(const PluginConfig& cfg)
 
 void StopOwnedWorker(std::jthread*& worker) noexcept
 {
-  auto* owned = worker;
-  worker = nullptr;
-  if (!owned) {
-    return;
-  }
-  try {
-    owned->request_stop();
-    if (owned->joinable()) {
-      if (owned->get_id() == std::this_thread::get_id()) {
-        owned->detach();
-      } else {
-        owned->join();
-      }
-    }
-  } catch (...) {
-    OutputDebugStringW(
-      L"SkyrimDiag: background worker shutdown failed; pinned module will retain it.\n");
-  }
-  if (!owned->joinable()) {
-    delete owned;
-  }
+  skydiag::plugin::StopOwnedJThread(
+    worker, L"SkyrimDiag: background worker shutdown failed; pinned module will retain it.\n");
 }
 
 void StopPluginBackgroundWorkers() noexcept
@@ -908,12 +847,7 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
 
     // Start as early as possible: the helper relies on main-thread heartbeat
     // updates.
-    skydiag::plugin::StartHeartbeatScheduler(skydiag::plugin::HeartbeatConfig{
-        g_cfg.heartbeatIntervalMs,
-        g_cfg.enablePerfHitchLog,
-        g_cfg.perfHitchThresholdMs,
-        g_cfg.perfHitchCooldownMs,
-    });
+    skydiag::plugin::StartHeartbeatScheduler(HeartbeatConfigFrom(g_cfg));
 
     StartHelperIfConfigured(g_cfg);
     StartHelperWatchdogIfConfigured(g_cfg);

@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "SkyrimDiagCloseRequest.h"
+#include "SkyrimDiagCrashCodes.h"
+
 namespace skydiag::plugin {
 
 struct CrashHandlerModuleRange
@@ -37,8 +40,8 @@ constexpr bool IsInCrashLoggerModule(
 // The handler therefore keeps the latest such exception, tagged with its
 // thread, and records it instead when CrashLogger faults on that thread before
 // anything else has been recorded.
-inline constexpr std::uint32_t kCrashHandlerBreakpointCode = 0x80000003u;
-inline constexpr std::uint32_t kCrashHandlerCppExceptionCode = 0xE06D7363u;
+inline constexpr std::uint32_t kCrashHandlerBreakpointCode = skydiag::kStatusBreakpoint;
+inline constexpr std::uint32_t kCrashHandlerCppExceptionCode = skydiag::kStatusCppException;
 
 // throwImageBase is ExceptionInformation[3] of a C++ exception: the image that
 // threw it. CrashLogger's own throws while writing its report are not the crash.
@@ -91,7 +94,7 @@ constexpr bool IsKeptExceptionSlotRecent(
   std::uint64_t nowQpc,
   std::uint64_t maxAgeQpc) noexcept
 {
-  return keptQpc != 0u && nowQpc >= keptQpc && (nowQpc - keptQpc) <= maxAgeQpc;
+  return skydiag::IsRecentTimestamp(keptQpc, nowQpc, maxAgeQpc);
 }
 
 // The slot a thread keeps its exception in: its own, else an empty or stale
@@ -308,9 +311,6 @@ constexpr std::uintptr_t SelectFilterUnderOurs(
 // the same thread, code and address: that is an earlier occurrence, which the
 // game handled and the helper is still checking. 0 marks a free slot.
 inline constexpr std::size_t kUnrecordedFaultThreadSlotCount = 8;
-
-// ADR-0036 uses a separate, bounded table for candidates that lost Frozen.
-inline constexpr std::size_t kSecondFaultCandidateSlotCount = 8;
 
 // The slot that notes `threadId`: the one it already has, else a free one,
 // else `fallbackSlot` (another thread's note is lost, and that thread is then

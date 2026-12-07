@@ -114,7 +114,7 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
       const auto crashTs = skydiag::helper::CrashRecaptureTimestamp(task.dumpPath);
       const std::wstring tsFull = crashTs.empty() ? Timestamp() : std::wstring(crashTs.begin(), crashTs.end());
       const auto recaptureDumpFs =
-        outBase / (L"SkyrimDiag_Crash_" + tsFull +
+        outBase / (kCrashDumpPrefix.data() + tsFull +
                    RecaptureSuffixForTarget(context.recaptureDecision.targetProfile) +
                    L".dmp");
       const auto recaptureDumpPath = recaptureDumpFs.wstring();

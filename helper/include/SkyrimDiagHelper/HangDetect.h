@@ -4,6 +4,10 @@
 #include <cstdint>
 #include <optional>
 
+namespace skydiag {
+struct SharedHeader;
+}
+
 namespace skydiag::helper {
 
 struct HelperConfig;
@@ -39,6 +43,19 @@ HangThresholds ComputeHangThresholds(
   std::uint32_t stateFlags,
   bool haveLoadingSamples,
   std::uint32_t adaptiveLoadingThresholdSec);
+
+struct HangHeartbeatEvaluation {
+  HangDecision decision;
+  std::uint64_t heartbeatQpc;
+};
+
+HangHeartbeatEvaluation EvaluateHangHeartbeat(
+  const HelperConfig& cfg,
+  const skydiag::SharedHeader& header,
+  std::uint64_t nowQpc,
+  std::uint32_t stateFlags,
+  bool haveLoadingSamples,
+  std::uint32_t adaptiveLoadingThresholdSec) noexcept;
 
 // Whether a game process with this many threads is closing. ExitProcess ends
 // every other thread before the DLLs detach, so exactly one thread left means
