@@ -11,8 +11,10 @@
 //
 // Portable: the ANSI code page fallback is supplied by the caller.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <istream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -383,6 +385,45 @@ inline int ReadIniProfileInt(const IniDocument& doc, std::wstring_view section, 
     total = 0u - total;
   }
   return static_cast<int>(total);
+}
+
+inline std::wstring ReadIniString(
+  const IniDocument& ini,
+  const wchar_t* section,
+  const wchar_t* key,
+  const wchar_t* def)
+{
+  return ReadIniProfileString(ini, section, key, def ? def : L"");
+}
+
+inline std::uint32_t ReadIniUint32Clamped(
+  const IniDocument& ini,
+  const wchar_t* section,
+  const wchar_t* key,
+  int def,
+  std::uint32_t minValue,
+  std::uint32_t maxValue)
+{
+  const int raw = ReadIniProfileInt(ini, section, key, def);
+  const auto clamped = std::clamp<long long>(
+    static_cast<long long>(raw),
+    static_cast<long long>(minValue),
+    static_cast<long long>(maxValue));
+  return static_cast<std::uint32_t>(clamped);
+}
+
+// A stray large file is read only up to the configured INI size cap.
+inline std::string ReadIniBytes(std::istream& in)
+{
+  constexpr std::size_t kMaxIniBytes = std::size_t{ 4 } * 1024 * 1024;
+  in.seekg(0, std::ios::end);
+  const auto end = in.tellg();
+  in.seekg(0, std::ios::beg);
+  const std::size_t size = end >= 0 ? (std::min)(static_cast<std::size_t>(end), kMaxIniBytes) : kMaxIniBytes;
+  std::string bytes(size, '\0');
+  in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  bytes.resize(static_cast<std::size_t>(in.gcount()));
+  return bytes;
 }
 
 }  // namespace skydiag::ini

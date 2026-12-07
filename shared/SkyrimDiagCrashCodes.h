@@ -55,4 +55,7 @@ constexpr bool IsStrongCrashExceptionCode(std::uint32_t code) noexcept
   return true;
 }
 
+inline constexpr std::uint32_t kStatusHeapCorruption = 0xC0000374u;
+inline constexpr std::uint32_t kStatusStackBufferOverrun = 0xC0000409u;
+
 }  // namespace skydiag

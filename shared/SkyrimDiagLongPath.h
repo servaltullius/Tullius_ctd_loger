@@ -111,6 +111,16 @@ inline std::filesystem::path PlainPath(const std::filesystem::path& path)
 namespace long_path_detail {
 
 #ifdef _WIN32
+constexpr DWORD ErrorOrGenericFailure(DWORD error) noexcept
+{
+  return error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE;
+}
+
+constexpr std::uint64_t JoinU64(DWORD high, DWORD low) noexcept
+{
+  return (static_cast<std::uint64_t>(high) << 32u) | low;
+}
+
 inline bool IsExtended(const std::filesystem::path& path)
 {
   return path.native().starts_with(LR"(\\?\)");
@@ -292,7 +302,7 @@ inline bool ExistsForIo(const std::filesystem::path& path, std::error_code& ec)
     }
     const DWORD error = GetLastError();
     if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
-      ec.assign(static_cast<int>(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE), std::system_category());
+      ec.assign(static_cast<int>(long_path_detail::ErrorOrGenericFailure(error)), std::system_category());
     }
     return false;
   }
@@ -309,10 +319,10 @@ inline std::uintmax_t FileSizeForIo(const std::filesystem::path& path, std::erro
     BY_HANDLE_FILE_INFORMATION info{};
     if (!long_path_detail::QueryByHandle(ioPath, &info)) {
       const DWORD error = GetLastError();
-      ec.assign(static_cast<int>(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE), std::system_category());
+      ec.assign(static_cast<int>(long_path_detail::ErrorOrGenericFailure(error)), std::system_category());
       return static_cast<std::uintmax_t>(-1);
     }
-    return (static_cast<std::uintmax_t>(info.nFileSizeHigh) << 32u) | info.nFileSizeLow;
+    return long_path_detail::JoinU64(info.nFileSizeHigh, info.nFileSizeLow);
   }
 #endif
   return std::filesystem::file_size(ioPath, ec);
@@ -327,11 +337,10 @@ inline std::filesystem::file_time_type LastWriteTimeForIo(const std::filesystem:
     BY_HANDLE_FILE_INFORMATION info{};
     if (!long_path_detail::QueryByHandle(ioPath, &info)) {
       const DWORD error = GetLastError();
-      ec.assign(static_cast<int>(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE), std::system_category());
+      ec.assign(static_cast<int>(long_path_detail::ErrorOrGenericFailure(error)), std::system_category());
       return (std::filesystem::file_time_type::min)();  // parenthesized: Windows.h's min macro
     }
-    const auto ticks = (static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32u) |
-      info.ftLastWriteTime.dwLowDateTime;
+    const auto ticks = long_path_detail::JoinU64(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime);
     return long_path_detail::FileTimeFromTicks(static_cast<LONGLONG>(ticks));
   }
 #endif
@@ -363,12 +372,11 @@ inline bool TryQueryFileSizeAndWriteTimeUtc100nsForIo(
       return false;
     }
     if (sizeBytes) {
-      *sizeBytes = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32u) | info.nFileSizeLow;
+      *sizeBytes = long_path_detail::JoinU64(info.nFileSizeHigh, info.nFileSizeLow);
     }
     if (lastWriteTimeUtc100ns) {
       *lastWriteTimeUtc100ns =
-        (static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32u) |
-        info.ftLastWriteTime.dwLowDateTime;
+        long_path_detail::JoinU64(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime);
     }
     return true;
   }
@@ -378,12 +386,11 @@ inline bool TryQueryFileSizeAndWriteTimeUtc100nsForIo(
     return false;
   }
   if (sizeBytes) {
-    *sizeBytes = (static_cast<std::uint64_t>(attributes.nFileSizeHigh) << 32u) | attributes.nFileSizeLow;
+    *sizeBytes = long_path_detail::JoinU64(attributes.nFileSizeHigh, attributes.nFileSizeLow);
   }
   if (lastWriteTimeUtc100ns) {
     *lastWriteTimeUtc100ns =
-      (static_cast<std::uint64_t>(attributes.ftLastWriteTime.dwHighDateTime) << 32u) |
-      attributes.ftLastWriteTime.dwLowDateTime;
+      long_path_detail::JoinU64(attributes.ftLastWriteTime.dwHighDateTime, attributes.ftLastWriteTime.dwLowDateTime);
   }
   return true;
 }

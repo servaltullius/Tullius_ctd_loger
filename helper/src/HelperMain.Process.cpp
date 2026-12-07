@@ -76,15 +76,9 @@ HeartbeatAtExit ReadHeartbeatAtExit(
   LARGE_INTEGER now{};
   QueryPerformanceCounter(&now);
   const std::uint32_t stateFlags = proc.shm->header.state_flags;
-  const auto thresholds = skydiag::helper::ComputeHangThresholds(
-    cfg, stateFlags, adaptiveLoadingThresholdSec.has_value(), adaptiveLoadingThresholdSec.value_or(0u));
-  const auto decision = skydiag::helper::EvaluateHang(
-    static_cast<std::uint64_t>(now.QuadPart),
-    proc.shm->header.last_heartbeat_qpc,
-    proc.shm->header.qpc_freq,
-    stateFlags,
-    thresholds.inGameSec,
-    thresholds.loadingSec);
+  const auto decision = skydiag::helper::EvaluateHangHeartbeat(
+    cfg, proc.shm->header, static_cast<std::uint64_t>(now.QuadPart), stateFlags,
+    adaptiveLoadingThresholdSec.has_value(), adaptiveLoadingThresholdSec.value_or(0u)).decision;
   result.known = true;
   result.stalled = decision.isHang;
   result.secondsSince = decision.secondsSinceHeartbeat;
@@ -139,12 +133,7 @@ bool PromoteReleasedCrashDump(
   }
   std::wstring dumpPath = crash.releasedDumpPath;
   const auto releasedContext = std::move(crash.releasedDumpContext);
-  crash.releasedDumpPath.clear();
-  crash.releasedDumpExceptionCode = 0;
-  crash.releasedDumpExceptionAddr = 0;
-  crash.releasedDumpPreserve = false;
-  crash.releasedDumpRecovery = LateRecoveryState{};
-  crash.releasedDumpContext.reset();
+  ClearReleasedDump(crash);
   std::error_code ec;
   const bool exists = ExistsForIo(dumpPath, ec);
   if (ec) {
@@ -415,10 +404,7 @@ bool DrainCrashEventBeforeExit(
 
     state->crashCaptured.latched = true;
     state->crashCaptured.capturedInfo = info;
-    state->crashCaptured.cleanExitEvidenceWritten = false;
-    state->crashCaptured.cleanExitEvidenceFinalized = false;
-    state->crashCaptured.cleanExitEvidencePath.clear();
-    state->crashCaptured.cleanExitDumpIdentity = CleanExitDumpIdentity{};
+    ResetCleanExitEvidence(state->crashCaptured);
     state->crashCaptured.cleanExitFilterContext = L"process_exit_metadata_drain";
     state->crashCaptured.cleanExitUnhandledSignalLeftSet = false;
     AppendLogLine(
@@ -749,11 +735,9 @@ bool HandleLateRecoveryTick(
   // only the crash actions and the freeze are released.
   CleanupFilteredCrashArtifacts(cfg, proc, outBase, state, L"late_recovery", L"game kept running", /*keepDump=*/true);
   // A later exit must not re-report this released exception.
-  crash.releasedCrashSeq = crashSeq;
-  crash.releasedByAbandonedRearm = false;
-  crash.releasedCrashTick64 = GetTickCount64();
-  crash.releasedOnBriefHeartbeat = false;
-  crash.releasedInThreadDumpWindow = false;
+  NoteReleasedCrash(
+    crash, crashSeq, /*byAbandonedRearm=*/false,
+    /*onBriefHeartbeat=*/false, /*inThreadDumpWindow=*/false);
   const bool thawed = ThawCrashCapture(proc, crashSeq);
   AppendLogLine(
     outBase,

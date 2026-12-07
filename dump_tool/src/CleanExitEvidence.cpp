@@ -4,6 +4,7 @@
 #include "OutputWriterInternals.h"
 #include "SkyrimDiagLongPath.h"
 #include "Utf.h"
+#include "SkyrimDiagStringUtil.h"
 
 #include <Windows.h>
 
@@ -22,17 +23,9 @@ namespace {
 
 constexpr std::uintmax_t kMaxEvidenceBytes = 128ull * 1024ull;
 
-std::wstring WideLower(std::wstring value)
-{
-  std::transform(value.begin(), value.end(), value.begin(), [](wchar_t ch) {
-    return static_cast<wchar_t>(std::towlower(ch));
-  });
-  return value;
-}
-
 bool HasEvidenceFilename(const std::filesystem::path& path)
 {
-  const std::wstring name = WideLower(path.filename().wstring());
+  const std::wstring name = skydiag::WideLower(path.filename().native());
   constexpr std::wstring_view kPrefix = L"skyrimdiag_cleanexitevidence_";
   return name.size() > kPrefix.size() + 5u &&
          name.starts_with(kPrefix) &&
@@ -85,7 +78,7 @@ bool IsExactMatch(
     return false;
   }
   const std::wstring recordedFilename = Utf8ToWide(filenameIt->get<std::string>());
-  if (WideLower(recordedFilename) != WideLower(dumpPath.filename().wstring())) {
+  if (skydiag::WideLower(recordedFilename) != skydiag::WideLower(dumpPath.filename().native())) {
     return false;
   }
 

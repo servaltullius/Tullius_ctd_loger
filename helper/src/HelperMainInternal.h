@@ -95,9 +95,7 @@ struct HelperLoopState
 struct CrashArtifactRemovalResult
 {
   std::uint32_t removedCount = 0;
-  bool dumpExistedBefore = false;
   bool dumpExistsAfter = false;
-  std::error_code dumpError;
 };
 
 HANDLE AcquireHelperSingletonMutex(std::uint32_t pid, std::wstring* err);

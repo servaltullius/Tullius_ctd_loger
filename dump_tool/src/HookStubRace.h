@@ -5,6 +5,9 @@
 #include <cstring>
 #include <optional>
 
+#include "SkyrimDiagCrashCodes.h"
+#include "SkyrimDiagHookStubs.h"
+
 namespace skydiag::dump_tool {
 
 // ADR-0016: a hook installed while another thread runs the hooked code.
@@ -19,7 +22,7 @@ namespace skydiag::dump_tool {
 // goes to the plugin whose hook it is (2026-10-13: zzzz_TypeMode.dll, whose
 // log shows it installing a hook in the same millisecond, on the main thread).
 
-inline constexpr std::uint32_t kExceptionBreakpoint = 0x80000003u;
+inline constexpr std::uint32_t kExceptionBreakpoint = skydiag::kStatusBreakpoint;
 
 // Bytes HookStubJumpTarget needs (the longest stub it decodes).
 inline constexpr std::size_t kHookStubBytes = 14;
@@ -32,25 +35,11 @@ inline constexpr std::size_t kHookStubBytes = 14;
 //   49 BB <imm64> 41 FF E3           mov r11, imm64; jmp r11
 inline std::optional<std::uint64_t> HookStubJumpTarget(const std::uint8_t* bytes, std::size_t size)
 {
-  if (!bytes) {
-    return std::nullopt;
+  const auto stub = skydiag::DecodeHookStubAt(bytes, size);
+  if (stub && stub->target != 0u) {
+    return stub->target;
   }
-  std::uint64_t target = 0;
-  if (size >= 14 && bytes[0] == 0xFF && bytes[1] == 0x25 && bytes[2] == 0 && bytes[3] == 0 && bytes[4] == 0 &&
-      bytes[5] == 0) {
-    std::memcpy(&target, bytes + 6, sizeof(target));
-  } else if (size >= 12 && bytes[0] == 0x48 && bytes[1] == 0xB8 && bytes[10] == 0xFF && bytes[11] == 0xE0) {
-    std::memcpy(&target, bytes + 2, sizeof(target));
-  } else if (size >= 13 && bytes[0] == 0x49 && bytes[1] == 0xBB && bytes[10] == 0x41 && bytes[11] == 0xFF &&
-             bytes[12] == 0xE3) {
-    std::memcpy(&target, bytes + 2, sizeof(target));
-  } else {
-    return std::nullopt;
-  }
-  if (target == 0) {
-    return std::nullopt;
-  }
-  return target;
+  return std::nullopt;
 }
 
 // True when the 5 bytes just before returnAddress are `call rel32` to target:

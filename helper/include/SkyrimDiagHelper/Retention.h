@@ -17,6 +17,7 @@
 
 #include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagSecondFault.h"
+#include "SkyrimDiagCrashArtifactNames.h"
 
 namespace skydiag::helper {
 
@@ -205,7 +206,7 @@ inline std::vector<std::filesystem::path> CollectRegularFiles(const std::filesys
 
 inline std::string_view IncidentKindForDumpPrefix(std::string_view dumpPrefix)
 {
-  if (dumpPrefix == "SkyrimDiag_Crash_") {
+  if (dumpPrefix == kCrashDumpPrefixAscii) {
     return "Crash";
   }
   if (dumpPrefix == "SkyrimDiag_Hang_") {
@@ -244,15 +245,6 @@ inline std::vector<DatedFile> CollectFilesByPrefixAndExt(
     return PathPartUtf8(a.path.filename()) < PathPartUtf8(b.path.filename());
   });
   return out;
-}
-
-inline std::vector<DatedFile> CollectFilesByPrefixAndExt(
-  const std::filesystem::path& dir,
-  std::string_view prefix,
-  std::string_view ext)
-{
-  const auto files = CollectRegularFiles(dir);
-  return CollectFilesByPrefixAndExt(files, prefix, ext);
 }
 
 inline std::unordered_map<std::string, std::uint32_t> BuildTimestampRefCounts(const std::vector<DatedFile>& dumps)
@@ -444,25 +436,6 @@ inline void PruneCrashDumpsFromCollected(
   prune(crashes, maxCount);
 }
 
-inline void PruneDumpFiles(
-  const std::filesystem::path& dir,
-  std::string_view dumpPrefix,
-  std::uint32_t maxCount,
-  bool deleteWctForTimestamp,
-  bool deleteManualWctForTimestamp,
-  bool deleteEtlForStem)
-{
-  const auto dumps = CollectFilesByPrefixAndExt(dir, dumpPrefix, ".dmp");
-  PruneDumpFilesFromCollected(
-    dir,
-    dumps,
-    dumpPrefix,
-    maxCount,
-    deleteWctForTimestamp,
-    deleteManualWctForTimestamp,
-    deleteEtlForStem);
-}
-
 inline void PruneEtwTracesFromCollected(std::vector<DatedFile> etls, std::uint32_t maxCount)
 {
   if (maxCount == 0 || etls.size() <= static_cast<std::size_t>(maxCount)) {
@@ -481,14 +454,6 @@ inline void PruneEtwTracesFromCollected(std::vector<DatedFile> etls, std::uint32
   }
 }
 
-inline void PruneEtwTraces(const std::filesystem::path& dir, std::uint32_t maxCount)
-{
-  auto etls = CollectFilesByPrefixAndExt(dir, "SkyrimDiag_Hang_", ".etl");
-  auto crash = CollectFilesByPrefixAndExt(dir, "SkyrimDiag_Crash_", ".etl");
-  etls.insert(etls.end(), crash.begin(), crash.end());
-  PruneEtwTracesFromCollected(std::move(etls), maxCount);
-}
-
 // Each dump kind and the files that go with one of its dumps.
 struct DumpKindFiles {
   std::string_view prefix;
@@ -497,7 +462,7 @@ struct DumpKindFiles {
   bool deleteEtlForStem;
 };
 
-inline constexpr DumpKindFiles kCrashDumpFiles{ "SkyrimDiag_Crash_", false, false, true };
+inline constexpr DumpKindFiles kCrashDumpFiles{ kCrashDumpPrefixAscii, false, false, true };
 inline constexpr DumpKindFiles kHangDumpFiles{ "SkyrimDiag_Hang_", true, false, true };
 inline constexpr DumpKindFiles kManualDumpFiles{ "SkyrimDiag_Manual_", false, true, false };
 inline constexpr DumpKindFiles kSecondFaultDumpFiles{ second_fault::kFilePrefix, false, false, false };
@@ -818,7 +783,7 @@ inline void PruneHelperLeftovers(
   }
   for (const auto& file : files) {
     const auto name = PathPartUtf8(file.filename());
-    const bool partialDump = StartsWith(name, "SkyrimDiag_Crash_") && EndsWith(name, ".dmp.full.tmp") &&
+    const bool partialDump = StartsWith(name, kCrashDumpPrefixAscii) && EndsWith(name, ".dmp.full.tmp") &&
       olderThan(file, partialMinAge);
     const bool partialSecondFault = StartsWith(name, second_fault::kFilePrefix) && EndsWith(name, ".dmp.partial") &&
       olderThan(file, kAbandonedPartialDumpAge);
@@ -868,7 +833,7 @@ inline void ApplyRetentionToOutputDir(const std::filesystem::path& outBase, cons
   // must not take one of the MaxEtwTraces places.
   const auto remaining = CollectRegularFiles(outBase);
   auto etls = CollectFilesByPrefixAndExt(remaining, "SkyrimDiag_Hang_", ".etl");
-  auto crashEtls = CollectFilesByPrefixAndExt(remaining, "SkyrimDiag_Crash_", ".etl");
+  auto crashEtls = CollectFilesByPrefixAndExt(remaining, kCrashDumpPrefixAscii, ".etl");
   etls.insert(etls.end(), crashEtls.begin(), crashEtls.end());
   PruneEtwTracesFromCollected(std::move(etls), limits.maxEtwTraces);
 

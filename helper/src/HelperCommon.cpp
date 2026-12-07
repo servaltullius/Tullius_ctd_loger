@@ -107,12 +107,6 @@ std::wstring Timestamp(const SYSTEMTIME& st)
   return buf;
 }
 
-bool IsRunningUnderWine()
-{
-  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-  return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
-}
-
 bool PrepareWritableOutputDir(const std::filesystem::path& dir, std::wstring* err)
 {
   if (err) {
@@ -354,53 +348,10 @@ std::string LowerAscii(std::string_view s)
   return out;
 }
 
-bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b)
-{
-  if (a.size() != b.size()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < a.size(); i++) {
-    if (std::towlower(a[i]) != std::towlower(b[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool IsUnknownModuleField(std::string_view modulePlusOffset)
 {
   const std::string lower = LowerAscii(TrimAscii(modulePlusOffset));
   return lower.empty() || lower == "unknown" || lower == "<unknown>" || lower == "n/a" || lower == "none";
-}
-
-std::string WideToUtf8(std::wstring_view s)
-{
-  if (s.empty()) {
-    return {};
-  }
-  const int needed = WideCharToMultiByte(
-    CP_UTF8,
-    0,
-    s.data(),
-    static_cast<int>(s.size()),
-    nullptr,
-    0,
-    nullptr,
-    nullptr);
-  if (needed <= 0) {
-    return {};
-  }
-  std::string out(static_cast<std::size_t>(needed), '\0');
-  WideCharToMultiByte(
-    CP_UTF8,
-    0,
-    s.data(),
-    static_cast<int>(s.size()),
-    out.data(),
-    needed,
-    nullptr,
-    nullptr);
-  return out;
 }
 
 std::filesystem::path SummaryPathForDump(const std::wstring& dumpPath, const std::filesystem::path& outBase)

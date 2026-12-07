@@ -20,7 +20,6 @@ struct PendingCrashEtwCapture
   std::filesystem::path manifestPath;
   ULONGLONG startedAtTick64 = 0;
   std::uint32_t captureSeconds = 0;
-  std::wstring profileUsed;
   bool cleanupPending = false;
   std::uint32_t stopAttempts = 0;
   ULONGLONG nextCleanupAttemptTick64 = 0;

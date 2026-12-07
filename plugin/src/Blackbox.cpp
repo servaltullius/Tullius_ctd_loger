@@ -6,18 +6,12 @@
 #include <cstring>
 #include <string_view>
 
-#include "SkyrimDiag/Hash.h"
+#include "SkyrimDiagHash.h"
 #include "SkyrimDiag/SharedMemory.h"
+#include "SkyrimDiag/PerformanceCounter.h"
 
 namespace skydiag::plugin {
 namespace {
-
-inline std::uint64_t QpcNow() noexcept
-{
-  LARGE_INTEGER li{};
-  QueryPerformanceCounter(&li);
-  return static_cast<std::uint64_t>(li.QuadPart);
-}
 
 void PushEventImpl(
   skydiag::EventType type,
@@ -53,23 +47,7 @@ void PushEventImpl(
   e.seq = seq;  // even => committed
 }
 
-constexpr char ToLowerAscii(char ch) noexcept
-{
-  if (ch >= 'A' && ch <= 'Z') {
-    return static_cast<char>(ch + ('a' - 'A'));
-  }
-  return ch;
-}
-
-std::uint64_t HashLabel(std::string_view label) noexcept
-{
-  char lowerBuf[64]{};
-  const std::size_t copyLen = std::min<std::size_t>(label.size(), sizeof(lowerBuf) - 1);
-  for (std::size_t i = 0; i < copyLen; ++i) {
-    lowerBuf[i] = ToLowerAscii(label[i]);
-  }
-  return skydiag::hash::Fnv1a64(std::string_view(lowerBuf, copyLen));
-}
+}  // namespace
 
 void PackShortText(std::string_view text, skydiag::EventPayload& payload) noexcept
 {
@@ -85,8 +63,6 @@ void PackShortText(std::string_view text, skydiag::EventPayload& payload) noexce
   std::memcpy(dst, text.data(), copyLen);
   dst[copyLen] = '\0';
 }
-
-}  // namespace
 
 void PushEvent(skydiag::EventType type, const skydiag::EventPayload& payload, std::uint16_t usedBytes) noexcept
 {
@@ -105,7 +81,7 @@ void PushModuleLifecycleEvent(skydiag::EventType type, std::string_view moduleBa
     return;
   }
   skydiag::EventPayload payload{};
-  payload.a = HashLabel(moduleBasenameUtf8);
+  payload.a = skydiag::hash::Fnv1a64LowerAscii(moduleBasenameUtf8.substr(0, 63));
   PackShortText(moduleBasenameUtf8, payload);
   PushEvent(type, payload, sizeof(payload));
 }

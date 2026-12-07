@@ -29,8 +29,15 @@ int main()
 
   const std::string processAttach = ReadAllText(processAttachPath);
   const std::string crashCapture = ReadAllText(crashCapturePath);
+  const auto crashCaptureHeader = ReadAllText(repoRoot / "helper" / "src" / "CrashCapture.h");
+  const auto noteReleasedCrash = ExtractFunctionBody(crashCaptureHeader, "inline void NoteReleasedCrash(");
+  AssertContains(noteReleasedCrash, "state.releasedCrashSeq = sequence;", "The release must store the crash generation.");
+  AssertContains(noteReleasedCrash, "state.releasedInThreadDumpWindow = inThreadDumpWindow;",
+    "The release must preserve whether it was within Crash Logger's thread dump window.");
   const std::string helperMain = ReadSplitAwareText(helperMainPath);
   const std::string dumpToolLaunch = ReadAllText(dumpToolLaunchPath);
+  const std::string helperExePath = ReadAllText(repoRoot / "helper" / "src" / "HelperExePath.h");
+  AssertContains(dumpToolLaunch, "HelperExeDir()", "DumpTool discovery must use the long-path-aware executable lookup.");
 
   AssertContains(
     processAttach,
@@ -477,7 +484,7 @@ int main()
   AssertOrdered(
     crashTickBody,
     "FilterFirstChanceException(",
-    "crashState->releasedInThreadDumpWindow = true;",
+    "/*inThreadDumpWindow=*/true);",
     "The early thread dump window release must be marked for the exit path.");
   const std::string repeatedFaultCheckBody = ExtractFunctionBody(
     crashCapture,
@@ -489,10 +496,11 @@ int main()
     "A repeated handled fault must check recovery before writing a dump.");
   AssertContains(
     repeatedFaultCheckBody,
-    "crashState->releasedInThreadDumpWindow = false;",
+    "/*inThreadDumpWindow=*/false);",
     "A repeated handled fault release must not require Crash Logger's crash log at exit.");
   assert(
     repeatedFaultCheckBody.find("releasedInThreadDumpWindow = true") == std::string::npos &&
+    repeatedFaultCheckBody.find("/*inThreadDumpWindow=*/true") == std::string::npos &&
     "CheckRecoveryBeforeDump must never set releasedInThreadDumpWindow.");
   AssertContains(
     repeatedFaultCheckBody,
@@ -505,7 +513,7 @@ int main()
   AssertOrdered(
     initLoopBody,
     "TryCaptureCommittedCrashInfo(",
-    "state->crashCaptured.releasedCrashSeq = committed.crashSeq;",
+    "state->crashCaptured, committed.crashSeq, /*byAbandonedRearm=*/false,",
     "Loop state must seed the released generation from shared memory.");
   AssertContains(
     initLoopBody,
@@ -721,12 +729,13 @@ int main()
     "DumpTool viewer launch diagnostics must include resolved executable path.");
 
   AssertContains(
-    dumpToolLaunch,
+    helperExePath,
     "GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()))",
     "DumpTool launcher must resolve its executable directory with a dynamic path buffer.");
 
   assert(
     dumpToolLaunch.find("GetModuleFileNameW(nullptr, buf, MAX_PATH)") == std::string::npos &&
+    helperExePath.find("MAX_PATH") == std::string::npos &&
     "DumpTool launcher must not use MAX_PATH-sized fixed buffers.");
 
   return 0;

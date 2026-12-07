@@ -201,6 +201,7 @@ skydiag_add_version_resource(
 
 target_link_libraries(SkyrimDiagDumpToolWinUILauncher
   PRIVATE
+    skydiag_shared
     Shell32
 )
 

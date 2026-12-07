@@ -468,10 +468,16 @@ int main()
     "void StopHeartbeatScheduler() noexcept");
   AssertContains(
     stopHeartbeatBody,
+    "StopOwnedJThread(",
+    "Heartbeat shutdown must use the shared worker stop and join sequence.");
+  const auto ownedThread = ReadAllText(repoRoot / "plugin" / "include" / "SkyrimDiag" / "OwnedJThread.h");
+  const auto stopThreadBody = ExtractFunctionBody(ownedThread, "inline void StopOwnedJThread(");
+  AssertContains(
+    stopThreadBody,
     "request_stop()",
     "Heartbeat shutdown must request cooperative worker termination.");
   AssertContains(
-    stopHeartbeatBody,
+    stopThreadBody,
     "join()",
     "Heartbeat shutdown must join before deleting its heap-owned jthread.");
 
@@ -592,6 +598,25 @@ int main()
   // ADR-0037: StackOverflowFrontGuard fast-path, hold contract, and stack-safe restrictions.
   const std::string stackOverflowGuardBody =
     ExtractFunctionBody(crashHandler, "LONG CALLBACK StackOverflowFrontGuard(");
+  // The guard reads the crash record through this helper on the same overflowed
+  // stack, so the helper is held to the guard's restrictions below.
+  const std::string crashRecordSnapshotBody =
+    ExtractFunctionBody(crashHandler, "CrashRecordSnapshot ReadCrashRecordSnapshot(");
+  AssertContains(
+    stackOverflowGuardBody,
+    "ReadCrashRecordSnapshot(shm)",
+    "The guard must read the crash record through ReadCrashRecordSnapshot.");
+  AssertOrdered(
+    crashRecordSnapshotBody,
+    "shm->header.crash.exception_addr",
+    "MemoryBarrier();",
+    "The crash record fields must be read before the barrier.");
+  AssertOrdered(
+    crashRecordSnapshotBody,
+    "MemoryBarrier();",
+    "shm->header.crash_seq",
+    "crash_seq must be read again after the barrier.");
+  const std::string stackOverflowScanBody = stackOverflowGuardBody + crashRecordSnapshotBody;
   AssertOrdered(
     stackOverflowGuardBody,
     "StackOverflowGuardActiveScope",
@@ -641,22 +666,22 @@ int main()
     "ComputeStackOverflowGuardHoldMs(",
     "The guard must clamp its hold duration to 5 seconds.");
   assert(
-    stackOverflowGuardBody.find("std::string") == std::string::npos &&
-    stackOverflowGuardBody.find("std::wstring") == std::string::npos &&
-    stackOverflowGuardBody.find("std::vector") == std::string::npos &&
-    stackOverflowGuardBody.find(" new ") == std::string::npos &&
-    stackOverflowGuardBody.find("malloc(") == std::string::npos &&
-    stackOverflowGuardBody.find("calloc(") == std::string::npos &&
-    stackOverflowGuardBody.find("realloc(") == std::string::npos &&
-    stackOverflowGuardBody.find("SetUnhandledExceptionFilter") == std::string::npos &&
-    stackOverflowGuardBody.find("RecordCloseRequestAtCrash") == std::string::npos &&
-    stackOverflowGuardBody.find("GetModuleHandleW") == std::string::npos &&
-    stackOverflowGuardBody.find("GetModuleHandleExW") == std::string::npos &&
-    stackOverflowGuardBody.find("GetModuleFileNameW") == std::string::npos &&
-    stackOverflowGuardBody.find("spdlog::") == std::string::npos &&
-    stackOverflowGuardBody.find("OutputDebugString") == std::string::npos &&
-    stackOverflowGuardBody.find("GetUnhandledEvent") == std::string::npos &&
-    stackOverflowGuardBody.find("SetEvent(") == std::string::npos &&
+    stackOverflowScanBody.find("std::string") == std::string::npos &&
+    stackOverflowScanBody.find("std::wstring") == std::string::npos &&
+    stackOverflowScanBody.find("std::vector") == std::string::npos &&
+    stackOverflowScanBody.find(" new ") == std::string::npos &&
+    stackOverflowScanBody.find("malloc(") == std::string::npos &&
+    stackOverflowScanBody.find("calloc(") == std::string::npos &&
+    stackOverflowScanBody.find("realloc(") == std::string::npos &&
+    stackOverflowScanBody.find("SetUnhandledExceptionFilter") == std::string::npos &&
+    stackOverflowScanBody.find("RecordCloseRequestAtCrash") == std::string::npos &&
+    stackOverflowScanBody.find("GetModuleHandleW") == std::string::npos &&
+    stackOverflowScanBody.find("GetModuleHandleExW") == std::string::npos &&
+    stackOverflowScanBody.find("GetModuleFileNameW") == std::string::npos &&
+    stackOverflowScanBody.find("spdlog::") == std::string::npos &&
+    stackOverflowScanBody.find("OutputDebugString") == std::string::npos &&
+    stackOverflowScanBody.find("GetUnhandledEvent") == std::string::npos &&
+    stackOverflowScanBody.find("SetEvent(") == std::string::npos &&
     "StackOverflowFrontGuard must not use heap allocations, SetUnhandledExceptionFilter, RecordCloseRequestAtCrash, "
     "GetModuleHandleW, logging, or unhandledEvent signaling on an overflowed stack.");
 

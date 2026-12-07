@@ -8,6 +8,8 @@
 #include <Windows.h>
 #endif
 
+#include "SkyrimDiagProtocol.h"
+
 namespace skydiag::second_fault {
 
 inline constexpr wchar_t kMappingSuffix[] = L"_FAULT2";
@@ -15,7 +17,7 @@ inline constexpr wchar_t kPostedSuffix[] = L"_FAULT2_POSTED";
 inline constexpr wchar_t kSettledSuffix[] = L"_FAULT2_SETTLED";
 inline constexpr std::uint32_t kMagic = 0x32464453;  // SDF2
 inline constexpr std::uint32_t kVersion = 1;
-inline constexpr std::uint32_t kStreamType = 0x10000u + 0x4632u;
+inline constexpr std::uint32_t kStreamType = protocol::kMinidumpUserStream_SecondFault;
 inline constexpr std::uint32_t kDefaultMaxDumps = 3;
 inline constexpr std::uint32_t kMaxDumps = 20;
 inline constexpr char kFilePrefix[] = "SkyrimDiag_SecondFault_";

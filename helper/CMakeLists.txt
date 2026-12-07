@@ -15,6 +15,7 @@ add_executable(${PROJECT_NAME}
   src/DisplayChangeWatcher.cpp
   src/GpuDriverEvents.cpp
   src/GpuMemory.cpp
+  src/ModuleSnapshot.h
   src/ModuleUnwindMemory.cpp
   src/DumpProfile.cpp
   src/DumpToolLaunch.cpp
@@ -25,6 +26,7 @@ add_executable(${PROJECT_NAME}
   src/HangCapture.Guards.cpp
   src/HangCapture.Execute.cpp
   src/HangObjectMemory.cpp
+  src/HelperExePath.h
   src/HelperCommon.cpp
   src/HelperLog.cpp
   src/HelperMain.Startup.cpp

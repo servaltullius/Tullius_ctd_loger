@@ -1,4 +1,4 @@
-#include "PluginScanner.h"
+#include "SkyrimDiagHelper/PluginScanner.h"
 
 #include <Windows.h>
 
@@ -20,6 +20,8 @@
 
 #include "SkyrimDiagQSettings.h"
 #include "SkyrimDiagStringUtil.h"
+#include "ModuleSnapshot.h"
+#include "HelperCommon.h"
 
 namespace skydiag::helper {
 namespace {
@@ -34,16 +36,6 @@ void StripUtf8BomInPlace(std::string& s)
       static_cast<unsigned char>(s[2]) == 0xBF) {
     s.erase(0, 3);
   }
-}
-
-std::string AsciiLower(std::string_view s)
-{
-  std::string out;
-  out.reserve(s.size());
-  std::transform(s.begin(), s.end(), std::back_inserter(out), [](char c) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  });
-  return out;
 }
 
 void TrimAsciiInPlace(std::string& s)
@@ -98,7 +90,7 @@ bool EndsWithAsciiInsensitive(std::string_view value, std::string_view suffix)
   if (value.size() < suffix.size()) {
     return false;
   }
-  return AsciiLower(value.substr(value.size() - suffix.size())) == AsciiLower(suffix);
+  return internal::LowerAscii(value.substr(value.size() - suffix.size())) == internal::LowerAscii(suffix);
 }
 
 // ModOrganizer.ini's selected_profile, as QSettings wrote it (DecodeQSettingsIniValue).
@@ -272,20 +264,6 @@ std::vector<std::uint8_t> ReadTes4Record(const std::filesystem::path& path)
   return buf;
 }
 
-// CreateToolhelp32Snapshot fails with ERROR_BAD_LENGTH while the target is
-// loading or unloading modules (review L6), e.g. when the helper attaches
-// while SKSE plugins load; retry briefly instead of reporting no modules.
-HANDLE SnapModulesWithRetry(std::uint32_t pid)
-{
-  for (int attempt = 0;; ++attempt) {
-    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
-    if (snap != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH || attempt >= 4) {
-      return snap;
-    }
-    Sleep(20);
-  }
-}
-
 bool ReadWholeFile(const std::filesystem::path& path, std::string* out)
 {
   std::ifstream in(path, std::ios::binary);
@@ -365,7 +343,7 @@ Mo2IniSettings ParseMo2Ini(const std::string& content)
       continue;
     }
     if (line.front() == '[' && line.back() == ']') {
-      section = AsciiLower(line.substr(1, line.size() - 2));
+      section = internal::LowerAscii(line.substr(1, line.size() - 2));
       continue;
     }
     const auto eq = line.find('=');
@@ -374,7 +352,7 @@ Mo2IniSettings ParseMo2Ini(const std::string& content)
     }
     std::string key = line.substr(0, eq);
     TrimAsciiInPlace(key);
-    key = AsciiLower(key);
+    key = internal::LowerAscii(key);
     const std::string value = ParseSelectedProfileValue(line.substr(eq + 1));
     if (section == "general" && key == "selected_profile") {
       settings.selected_profile = value;
@@ -403,7 +381,7 @@ std::filesystem::path ResolveMo2Directory(
   }
   std::string value = configured;
   constexpr std::string_view kBaseDir = "%base_dir%";
-  if (const auto pos = AsciiLower(value).find(kBaseDir); pos != std::string::npos) {
+  if (const auto pos = internal::LowerAscii(value).find(kBaseDir); pos != std::string::npos) {
     value = value.substr(0, pos) + PathToUtf8(baseDir) + value.substr(pos + kBaseDir.size());
   }
   std::filesystem::path path = Utf8ToPath(value);
@@ -433,7 +411,7 @@ std::vector<std::string> ParseMo2EnabledModsWinnerFirst(const std::string& modli
     }
     std::string name = line.substr(1);
     TrimAsciiInPlace(name);
-    if (!name.empty() && seen.insert(AsciiLower(name)).second) {
+    if (!name.empty() && seen.insert(internal::LowerAscii(name)).second) {
       mods.push_back(std::move(name));
     }
   }
@@ -645,7 +623,7 @@ ProcessModuleSnapshot CollectProcessModulesSnapshotBestEffort(std::uint32_t pid)
     return out;
   }
 
-  HANDLE snap = SnapModulesWithRetry(pid);
+  HANDLE snap = internal::SnapModulesWithRetry(pid);
   if (snap == INVALID_HANDLE_VALUE) {
     return out;
   }
@@ -679,87 +657,6 @@ ProcessModuleSnapshot CollectProcessModulesSnapshotBestEffort(std::uint32_t pid)
 
   CloseHandle(snap);
   return out;
-}
-
-std::vector<std::wstring> CollectModuleFilenamesBestEffort(std::uint32_t pid)
-{
-  std::vector<std::wstring> modules;
-  if (pid == 0) {
-    return modules;
-  }
-
-  HANDLE snap = SnapModulesWithRetry(pid);
-  if (snap == INVALID_HANDLE_VALUE) {
-    return modules;
-  }
-
-  MODULEENTRY32W me{};
-  me.dwSize = sizeof(me);
-  std::unordered_set<std::wstring> seen;
-  for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
-    std::wstring name = me.szModule;
-    if (name.empty()) {
-      continue;
-    }
-    const std::wstring lower = WideLower(name);
-    if (seen.insert(lower).second) {
-      modules.push_back(std::move(name));
-    }
-  }
-
-  CloseHandle(snap);
-  return modules;
-}
-
-std::vector<std::wstring> CollectModulePathsBestEffort(std::uint32_t pid)
-{
-  std::vector<std::wstring> paths;
-  if (pid == 0) {
-    return paths;
-  }
-
-  HANDLE snap = SnapModulesWithRetry(pid);
-  if (snap == INVALID_HANDLE_VALUE) {
-    return paths;
-  }
-
-  MODULEENTRY32W me{};
-  me.dwSize = sizeof(me);
-  std::unordered_set<std::wstring> seen;
-  for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
-    std::wstring path = me.szExePath;
-    if (path.empty()) {
-      continue;
-    }
-    const std::wstring lower = WideLower(path);
-    if (seen.insert(lower).second) {
-      paths.push_back(std::move(path));
-    }
-  }
-
-  CloseHandle(snap);
-  return paths;
-}
-
-
-std::uint64_t QueryMainModuleBaseBestEffort(std::uint32_t pid)
-{
-  if (pid == 0) {
-    return 0;
-  }
-  HANDLE snap = SnapModulesWithRetry(pid);
-  if (snap == INVALID_HANDLE_VALUE) {
-    return 0;
-  }
-  // The first module of a snapshot is the process executable.
-  MODULEENTRY32W me{};
-  me.dwSize = sizeof(me);
-  std::uint64_t base = 0;
-  if (Module32FirstW(snap, &me)) {
-    base = reinterpret_cast<std::uint64_t>(me.modBaseAddr);
-  }
-  CloseHandle(snap);
-  return base;
 }
 
 std::optional<std::filesystem::file_time_type> QueryProcessStartTimeBestEffort(HANDLE process)
@@ -999,12 +896,12 @@ PluginScanResult ScanPlugins(
   std::vector<std::string> activePlugins;
   std::unordered_set<std::string> seen;
   auto addImplicitIfPresent = [&](const std::string& name) {
-    if (seen.count(AsciiLower(name)) != 0u) {
+    if (seen.count(internal::LowerAscii(name)) != 0u) {
       return;
     }
     std::error_code ec;
     if (std::filesystem::exists(dataDir / Utf8ToPath(name), ec)) {
-      seen.insert(AsciiLower(name));
+      seen.insert(internal::LowerAscii(name));
       activePlugins.push_back(name);
     }
   };
@@ -1019,7 +916,7 @@ PluginScanResult ScanPlugins(
     }
   }
   for (const auto& name : listedPlugins) {
-    if (seen.insert(AsciiLower(name)).second) {
+    if (seen.insert(internal::LowerAscii(name)).second) {
       activePlugins.push_back(name);
     }
   }
