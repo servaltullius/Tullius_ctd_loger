@@ -6,14 +6,14 @@
 
 #include "SourceGuardTestUtils.h"
 
-using skydiag::tests::source_guard::ReadAllText;
+using skydiag::tests::source_guard::ReadSplitAwareText;
 using skydiag::tests::source_guard::ProjectRoot;
 
 namespace {
 
 std::string ReadFile(const char* relPath)
 {
-  return ReadAllText(ProjectRoot() / relPath);
+  return ReadSplitAwareText(ProjectRoot() / relPath);
 }
 
 void TestPluginScannerHeaderExists()

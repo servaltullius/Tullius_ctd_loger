@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "SkyrimDiagHelper/ManualCaptureHotkey.h"
-#include "SkyrimDiagHelper/Retention.h"
+#include "SkyrimDiagHelper/RetentionLimits.h"
 
 namespace skydiag::helper {
 
