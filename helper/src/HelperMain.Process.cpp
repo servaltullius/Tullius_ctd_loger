@@ -180,7 +180,12 @@ bool PromoteReleasedCrashDump(
   // A crash dump carries no plugin stream; the analyzer reads the scan from
   // this file beside it (plugin list, missing masters, SKSE log, MO2 mods).
   // The game is gone now, so the scan uses what was read at the release.
+  CrashDumpCompleteness dumpCompleteness{};
   if (releasedContext) {
+    // The exit may be reporting a newer exception. Inspect the retained dump
+    // for the thread of the event that actually produced it.
+    dumpCompleteness = releasedContext->dumpCompleteness;
+    CheckWrittenCrashDump(outBase, dumpPath, releasedContext->faultingTid, dumpCompleteness);
     const std::string pluginScanJson = CollectPluginScanJson(releasedContext->pluginScan, outBase);
     if (!pluginScanJson.empty()) {
       const std::filesystem::path dumpFs(dumpPath);
@@ -218,7 +223,8 @@ bool PromoteReleasedCrashDump(
       &releasedContext->writtenProfile,
       /*recaptureDecision=*/nullptr,
       cfg,
-      cfg.incidentManifestIncludeConfigSnapshot);
+      cfg.incidentManifestIncludeConfigSnapshot,
+      &dumpCompleteness);
     const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Crash_" + releasedContext->timestamp + L".json");
     WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
     AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());

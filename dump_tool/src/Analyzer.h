@@ -650,6 +650,8 @@ struct AnalysisResult
   std::uint32_t exc_code = 0;
   std::uint32_t exc_tid = 0;
   std::uint64_t exc_addr = 0;
+  bool dump_missing_exception_thread = false;
+  std::uint32_t dump_thread_count = 0;
   std::uint64_t fault_module_offset = 0;  // offset in fault module (if resolved)
   std::vector<std::uint64_t> exc_info;  // MINIDUMP_EXCEPTION.ExceptionInformation (best-effort)
   std::wstring crash_bucket_key;  // stable key for repeated CTD grouping (best-effort)
@@ -834,6 +836,7 @@ struct AnalysisResult
   bool incident_capture_profile_present = false;
   std::string incident_capture_kind;               // crash / hang / manual / crash_recapture
   bool incident_unhandled_exception_signal = false;
+  std::optional<bool> incident_process_exited_during_dump;
   std::optional<IncidentSecondFault> incident_second_fault;
   // ADR-0036 addendum: B has its own dump and ended the game, so this dump's
   // exception is an earlier one; the quick answer, the conclusion and the

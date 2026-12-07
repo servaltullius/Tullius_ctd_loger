@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "CrashDumpDiagnostics.h"
 #include "HelperCommon.h"
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/DumpProfile.h"
@@ -152,7 +153,8 @@ nlohmann::json MakeIncidentManifestV1(
   const skydiag::helper::DumpProfile* dumpProfile,
   const skydiag::helper::RecaptureDecision* recaptureDecision,
   const skydiag::helper::HelperConfig& cfg,
-  bool includeConfigSnapshot)
+  bool includeConfigSnapshot,
+  const CrashDumpCompleteness* dumpCompleteness)
 {
   nlohmann::json j = nlohmann::json::object();
   j["schema"] = {
@@ -170,6 +172,21 @@ nlohmann::json MakeIncidentManifestV1(
   j["artifacts"]["etw"] = etwPath ? WideToUtf8(etwPath->filename().wstring()) : "";
   j["artifacts"]["etw_status"] = std::string(etwStatus);
   j["artifacts"]["helper_log"] = "SkyrimDiagHelper.log";
+  if (dumpCompleteness) {
+    auto& diagnostics = j["dump_diagnostics"];
+    diagnostics = nlohmann::json::object();
+    if (dumpCompleteness->process.exited.has_value()) {
+      diagnostics["process_exited_during_dump"] = *dumpCompleteness->process.exited;
+    }
+    if (dumpCompleteness->process.exitCode) {
+      diagnostics["exit_code_after_dump"] = *dumpCompleteness->process.exitCode;
+    }
+    if (dumpCompleteness->threads) {
+      diagnostics["dump_thread_count"] = dumpCompleteness->threads->count;
+      diagnostics["checked_thread_id"] = dumpCompleteness->threads->checkedThreadId;
+      diagnostics["dump_has_crash_thread"] = dumpCompleteness->threads->hasCrashThread;
+    }
+  }
   j["privacy"] = {
     { "paths", "filenames_only" },
     { "contains_user_paths", false },

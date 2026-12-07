@@ -684,27 +684,32 @@ std::vector<std::pair<std::uint32_t, std::uint64_t>> LoadThreadStartAddresses(vo
   return out;
 }
 
-std::vector<ThreadRecord> LoadThreads(void* dumpBase, std::uint64_t dumpSize)
+std::optional<std::span<const MINIDUMP_THREAD>> ReadThreadList(void* dumpBase, std::uint64_t dumpSize)
 {
-  std::vector<ThreadRecord> out;
-
   void* ptr = nullptr;
   ULONG size = 0;
-  if (!ReadStreamSized(dumpBase, dumpSize, ThreadListStream, &ptr, &size) || !ptr || size < sizeof(MINIDUMP_THREAD_LIST)) {
-    return out;
+  constexpr auto entriesOffset = offsetof(MINIDUMP_THREAD_LIST, Threads);
+  if (!ReadStreamSized(dumpBase, dumpSize, ThreadListStream, &ptr, &size) || !ptr || size < entriesOffset) {
+    return std::nullopt;
   }
 
   const auto* list = static_cast<const MINIDUMP_THREAD_LIST*>(ptr);
-  const std::uint64_t need =
-    static_cast<std::uint64_t>(offsetof(MINIDUMP_THREAD_LIST, Threads)) +
-    static_cast<std::uint64_t>(list->NumberOfThreads) * static_cast<std::uint64_t>(sizeof(MINIDUMP_THREAD));
-  if (need > static_cast<std::uint64_t>(size)) {
+  if (list->NumberOfThreads > (size - entriesOffset) / sizeof(MINIDUMP_THREAD)) {
+    return std::nullopt;
+  }
+  return std::span<const MINIDUMP_THREAD>(list->Threads, list->NumberOfThreads);
+}
+
+std::vector<ThreadRecord> LoadThreads(void* dumpBase, std::uint64_t dumpSize)
+{
+  std::vector<ThreadRecord> out;
+  const auto threads = ReadThreadList(dumpBase, dumpSize);
+  if (!threads) {
     return out;
   }
 
-  out.reserve(list->NumberOfThreads);
-  for (ULONG i = 0; i < list->NumberOfThreads; i++) {
-    const auto& th = list->Threads[i];
+  out.reserve(threads->size());
+  for (const auto& th : *threads) {
     ThreadRecord tr{};
     tr.tid = th.ThreadId;
     tr.stack = th.Stack;

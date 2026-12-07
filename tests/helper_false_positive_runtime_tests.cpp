@@ -2896,13 +2896,33 @@ void TestHeldDumpIsReportedWhenTheNewerCrashHasNoDump()
   ClearLog(outBase);
   const auto heldDump = outBase / L"SkyrimDiag_Released_20261110_120000_001.dmp";
   const auto crashDump = outBase / L"SkyrimDiag_Crash_20261110_120000_001.dmp";
-  WriteAllTextUtf8(heldDump, "dump");
+  constexpr ULONG32 heldTid = 31337u;
+  constexpr ULONG32 newerTid = 4242u;
+  MINIDUMP_HEADER header{};
+  header.Signature = MINIDUMP_SIGNATURE;
+  header.Version = MINIDUMP_VERSION;
+  header.NumberOfStreams = 1u;
+  header.StreamDirectoryRva = sizeof(header);
+  const MINIDUMP_DIRECTORY directory{ThreadListStream, {
+    offsetof(MINIDUMP_THREAD_LIST, Threads) + sizeof(MINIDUMP_THREAD), sizeof(header) + sizeof(MINIDUMP_DIRECTORY)}};
+  constexpr ULONG32 threadCount = 1u;
+  MINIDUMP_THREAD thread{};
+  thread.ThreadId = heldTid;
+  std::string dumpBytes;
+  const auto append = [&dumpBytes](const auto& value) {
+    dumpBytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+  };
+  append(header);
+  append(directory);
+  append(threadCount);
+  append(thread);
+  WriteAllTextUtf8(heldDump, dumpBytes);
 
   auto shared = MakeSharedLayout();
   shared->header.crash_seq = 4u;  // the newer exception
   shared->header.crash.exception_code = 0xC0000005u;
   shared->header.crash.exception_addr = 0x12345678u;
-  shared->header.crash.faulting_tid = 4242u;
+  shared->header.crash.faulting_tid = newerTid;
   shared->header.qpc_freq = QpcFrequency();
   shared->header.last_heartbeat_qpc = QpcNow();
   auto child = LaunchSleepingChildProcess();
@@ -2919,6 +2939,7 @@ void TestHeldDumpIsReportedWhenTheNewerCrashHasNoDump()
     context.timestamp = L"20261110_120000_001";
     context.pid = proc.pid;
     context.stateFlags = skydiag::kState_Frozen;
+    context.faultingTid = heldTid;
     context.writtenProfile.includeProcessThreadData = true;
     state.crashCaptured.releasedDumpContext =
       std::make_shared<const skydiag::helper::internal::ReleasedDumpContext>(std::move(context));
@@ -2948,6 +2969,11 @@ void TestHeldDumpIsReportedWhenTheNewerCrashHasNoDump()
   AssertContains(manifest, "\"reason\": \"released_exception_reported_at_exit\"", "with why it is one");
   AssertContains(manifest, "\"capture_profile\"", "and the profile it was written with");
   Require(!skydiag::helper::IsForcedCloseCrashManifest(manifest), "a crash, not an error of a game being closed");
+  const auto diagnostics = nlohmann::json::parse(manifest).at("dump_diagnostics");
+  Require(diagnostics.at("dump_thread_count") == threadCount &&
+            diagnostics.at("checked_thread_id") == heldTid &&
+            diagnostics.at("dump_has_crash_thread") == true,
+          "The substitute dump is checked for its original tid even when the newer crash has a different tid");
 
   TerminateChildProcess(&child);
   std::filesystem::remove_all(outBase);
@@ -5021,6 +5047,10 @@ void TestSecondFaultSurvivesReleaseAndPromotion()
   Require(!crash.latched && !crash.releasedDumpPath.empty() && crash.releasedDumpContext &&
             crash.releasedDumpContext->secondFault.is_object(),
           "A was released on its heartbeat and kept its B");
+  const auto completeness = crash.releasedDumpContext->dumpCompleteness;
+  Require(completeness.process.exited == false && !completeness.process.exitCode &&
+            !completeness.process.error && !completeness.threads,
+          "The released A keeps the process observation and defers checking the file");
   const auto dump = FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp");
 
   auto child = LaunchSleepingChildProcess();
@@ -5036,6 +5066,18 @@ void TestSecondFaultSurvivesReleaseAndPromotion()
   Require(manifest.at("context").at("reason") == "released_exception_reported_at_exit" &&
             manifest.at("context").at("second_fault").at("dump_filename") == dump.filename().string(),
           "The promoted A's incident names B's dump");
+  const auto& diagnostics = manifest.at("dump_diagnostics");
+  std::wstring threadError;
+  const auto promoted = skydiag::helper::internal::CheckCrashDumpThreads(
+    harness.state.capturedCrashDumpPath, harness.faultA.tid(), threadError);
+  Require(promoted && promoted->count > 0 && promoted->hasCrashThread,
+    "The promoted dump contains A's thread");
+  Require(diagnostics.at("process_exited_during_dump") == false &&
+            !diagnostics.contains("exit_code_after_dump") &&
+            diagnostics.at("dump_thread_count") == promoted->count &&
+            diagnostics.at("checked_thread_id") == harness.faultA.tid() &&
+            diagnostics.at("dump_has_crash_thread") == true,
+          "The promoted manifest combines the original process observation with the check of A's thread");
 }
 
 void TestSecondFaultShutdownDeadlineAndHeartbeatRestart()

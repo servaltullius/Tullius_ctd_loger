@@ -2,11 +2,20 @@
 
 #include <Windows.h>
 
+#include <DbgHelp.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cwchar>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
+
+#include "SkyrimDiagHandle.h"
+#include "SkyrimDiagLongPath.h"
 
 namespace skydiag::helper::internal {
 
@@ -36,6 +45,153 @@ struct CrashDumpFailureState {
   std::optional<std::uint32_t> processCode;
   std::optional<std::uint32_t> threadCount;
 };
+
+struct CrashDumpProcessExit {
+  std::optional<bool> exited;
+  std::optional<std::uint32_t> exitCode;
+  std::optional<DWORD> error;
+};
+
+struct CrashDumpThreads {
+  std::uint32_t count = 0;
+  bool hasCrashThread = false;
+  std::uint32_t checkedThreadId = 0;
+};
+
+struct CrashDumpCompleteness {
+  int attempt = 0;
+  CrashDumpProcessExit process;
+  std::optional<CrashDumpThreads> threads;
+};
+
+void CheckWrittenCrashDump(
+  const std::filesystem::path& outBase,
+  const std::wstring& dumpPath,
+  std::uint32_t faultingTid,
+  CrashDumpCompleteness& completeness) noexcept;
+
+inline CrashDumpProcessExit ObserveProcessExitAfterDump(HANDLE process) noexcept
+{
+  const DWORD wait = WaitForSingleObject(process, 0);
+  if (wait == WAIT_TIMEOUT) {
+    return {false, std::nullopt, std::nullopt};
+  }
+  if (wait != WAIT_OBJECT_0) {
+    return {std::nullopt, std::nullopt, GetLastError()};
+  }
+  DWORD exitCode = 0;
+  if (GetExitCodeProcess(process, &exitCode)) {
+    return {true, exitCode, std::nullopt};
+  }
+  return {true, std::nullopt, GetLastError()};
+}
+
+inline std::optional<CrashDumpThreads> CheckCrashDumpThreads(
+  const std::filesystem::path& path, std::uint32_t faultingTid, std::wstring& error)
+{
+  error.clear();
+  const auto fail = [&error](std::wstring_view reason, DWORD code) {
+    error = std::wstring(reason) + L" (error " + std::to_wstring(code) + L")";
+    return std::nullopt;
+  };
+  const auto ioPath = skydiag::PathForIo(path);
+  const skydiag::UniqueHandle file(
+    CreateFileW(ioPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (file.get() == INVALID_HANDLE_VALUE) {
+    return fail(L"CreateFileW failed", GetLastError());
+  }
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(file.get(), &size)) {
+    return fail(L"GetFileSizeEx failed", GetLastError());
+  }
+  const auto readAt = [&file, &fail](std::uint64_t offset, void* buffer, DWORD bytes, std::wstring_view part) {
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(file.get(), position, nullptr, FILE_BEGIN)) {
+      const DWORD code = GetLastError();
+      fail(L"SetFilePointerEx failed for " + std::wstring(part), code);
+      return false;
+    }
+    DWORD read = 0;
+    if (!ReadFile(file.get(), buffer, bytes, &read, nullptr)) {
+      const DWORD code = GetLastError();
+      fail(L"ReadFile failed for " + std::wstring(part), code);
+      return false;
+    }
+    if (read != bytes) {
+      fail(L"ReadFile returned short data for " + std::wstring(part), ERROR_HANDLE_EOF);
+      return false;
+    }
+    return true;
+  };
+
+  const auto dumpSize = static_cast<std::uint64_t>(size.QuadPart);
+  MINIDUMP_HEADER header{};
+  if (!readAt(0, &header, sizeof(header), L"the minidump header")) {
+    return std::nullopt;
+  }
+  if (header.Signature != MINIDUMP_SIGNATURE || (header.Version & 0xffffu) != MINIDUMP_VERSION ||
+      header.StreamDirectoryRva < sizeof(header)) {
+    return fail(L"the minidump header is invalid", ERROR_BAD_FORMAT);
+  }
+  const auto directoryStart = static_cast<std::uint64_t>(header.StreamDirectoryRva);
+  const auto directoryBytes = static_cast<std::uint64_t>(header.NumberOfStreams) * sizeof(MINIDUMP_DIRECTORY);
+  if (directoryStart > dumpSize || directoryBytes > dumpSize - directoryStart) {
+    return fail(L"the minidump stream directory is truncated", ERROR_HANDLE_EOF);
+  }
+  const auto directoryEnd = directoryStart + directoryBytes;
+
+  MINIDUMP_DIRECTORY directory{};
+  for (ULONG32 i = 0; i < header.NumberOfStreams; ++i) {
+    const auto offset = directoryStart + i * sizeof(directory);
+    if (!readAt(offset, &directory, sizeof(directory), L"the minidump stream directory")) {
+      return std::nullopt;
+    }
+    if (directory.StreamType == ThreadListStream) {
+      break;
+    }
+  }
+  if (directory.StreamType != ThreadListStream) {
+    return fail(L"ThreadListStream is missing", ERROR_NOT_FOUND);
+  }
+  constexpr auto entriesOffset = offsetof(MINIDUMP_THREAD_LIST, Threads);
+  const auto rva = static_cast<std::uint64_t>(directory.Location.Rva);
+  const auto streamSize = directory.Location.DataSize;
+  if (streamSize < entriesOffset) {
+    return fail(L"ThreadListStream is invalid", ERROR_BAD_FORMAT);
+  }
+  if (rva > dumpSize || streamSize > dumpSize - rva) {
+    return fail(L"ThreadListStream is truncated", ERROR_HANDLE_EOF);
+  }
+  if (rva < sizeof(header)) {
+    return fail(L"ThreadListStream overlaps the minidump header", ERROR_BAD_FORMAT);
+  }
+  if (rva < directoryEnd && directoryStart < rva + streamSize) {
+    return fail(L"ThreadListStream overlaps the stream directory", ERROR_BAD_FORMAT);
+  }
+  ULONG32 threadCount = 0;
+  if (!readAt(rva, &threadCount, sizeof(threadCount), L"the ThreadListStream count")) {
+    return std::nullopt;
+  }
+  if (threadCount > (streamSize - entriesOffset) / sizeof(MINIDUMP_THREAD)) {
+    return fail(L"ThreadListStream entries are truncated", ERROR_HANDLE_EOF);
+  }
+  std::array<MINIDUMP_THREAD, 64> threads{};
+  for (ULONG32 i = 0; i < threadCount;) {
+    const auto count = std::min<ULONG32>(threadCount - i, static_cast<ULONG32>(threads.size()));
+    const auto offset = rva + entriesOffset + i * sizeof(MINIDUMP_THREAD);
+    if (!readAt(offset, threads.data(), static_cast<DWORD>(count * sizeof(MINIDUMP_THREAD)),
+          L"the ThreadListStream entries")) {
+      return std::nullopt;
+    }
+    if (std::any_of(threads.begin(), threads.begin() + count,
+          [faultingTid](const MINIDUMP_THREAD& thread) { return thread.ThreadId == faultingTid; })) {
+      return CrashDumpThreads{threadCount, true, faultingTid};
+    }
+    i += count;
+  }
+  return CrashDumpThreads{threadCount, false, faultingTid};
+}
 
 inline std::wstring FormatCrashLogTime(const SYSTEMTIME& time)
 {
