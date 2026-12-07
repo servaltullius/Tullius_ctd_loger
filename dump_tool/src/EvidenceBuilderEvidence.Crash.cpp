@@ -331,7 +331,7 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
   if (!r.suspects.empty() || ctx.mainThreadWaiter) {
     const SuspectItem* selectedTop = nullptr;
-    const bool freezeWithModule = IsFreezeWithModuleCause(r.quick_answer);
+    const bool freezeWithModule = !r.modal_dialog_wait.detected && IsFreezeWithModuleCause(r.quick_answer);
     const bool freezeScan = !ctx.hasModule && ctx.isHangLike && !r.hook_stub_race.detected &&
       !r.suspects_from_stackwalk && !r.modal_dialog_wait.detected && !weakFaultLocationOnly;
     if (freezeWithModule) {
@@ -364,14 +364,14 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
       e.confidence_level = i18n::ConfidenceLevel::kLow;
       e.confidence = ConfidenceText(lang, e.confidence_level);
     }
-    if (r.modal_dialog_wait.detected && (selectedTop || freezeWithModule)) {
-      e.title = en
-        ? L"Stack modules on the waiting main thread (not the hang cause)"
-        : L"대기 중인 메인 스레드의 스택 모듈 (프리징 원인 아님)";
-    } else if (!selectedTop || nonModuleCause) {
+    if (!selectedTop || (nonModuleCause && !r.modal_dialog_wait.detected)) {
       e.title = r.suspects_from_stackwalk
         ? (en ? L"Modules on the call stack (not cause candidates)" : L"콜스택에서 본 모듈(원인 후보 아님)")
         : (en ? L"Modules the stack scan saw (not cause candidates)" : L"스택 스캔에서 본 모듈(원인 후보 아님)");
+    } else if (r.modal_dialog_wait.detected) {
+      e.title = en
+        ? L"Stack modules on the waiting main thread (not the hang cause)"
+        : L"대기 중인 메인 스레드의 스택 모듈 (프리징 원인 아님)";
     } else if (weakFaultLocationOnly) {
       e.title = en
         ? L"Top stack DLL clue (fault-location)"

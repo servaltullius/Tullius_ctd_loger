@@ -144,13 +144,18 @@ internal sealed class AnalysisSummary
             ? modalNode
             : default;
 
-        var suspects = ParseObjectArray(root, "suspects", item => new SuspectItem(
-            ReadString(item, "confidence"),
-            FirstNonEmpty(
-                ReadString(item, "module_filename"),
-                ReadString(item, "module_path"),
-                ReadString(item, "inferred_mod_name")),
-            ReadString(item, "reason")));
+        var suspects = ParseObjectArray(root, "suspects", item =>
+        {
+            var filename = ReadString(item, "module_filename");
+            var path = ReadString(item, "module_path");
+            return new SuspectItem(
+                ReadString(item, "confidence"),
+                FirstNonEmpty(filename, path, ReadString(item, "inferred_mod_name")),
+                ReadString(item, "reason"))
+            {
+                ModuleFilename = FirstNonEmpty(filename, Path.GetFileName(path.Replace('\\', '/'))),
+            };
+        });
 
         var crashLoggerNode = root.TryGetProperty("crash_logger", out var clNode) ? clNode : default;
         var hasCrashLoggerFrameEligibilityMetadata =
@@ -466,7 +471,10 @@ internal sealed class AnalysisSummary
     }
 }
 
-public sealed record SuspectItem(string Confidence, string Module, string Reason);
+public sealed record SuspectItem(string Confidence, string Module, string Reason)
+{
+    public string ModuleFilename { get; init; } = string.Empty;
+}
 public sealed record QuickAnswerItem(
     string Kind,
     string Case,

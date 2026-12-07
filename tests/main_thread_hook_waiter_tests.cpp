@@ -14,6 +14,7 @@
 #include "FreezeCandidateConsensus.h"
 #include "MinidumpUtil.h"
 #include "NextAction.h"
+#include "OutputWriterPipeline.h"
 #include "SkyrimDiagShared.h"
 #include "Utf.h"
 
@@ -156,6 +157,9 @@ void TestMainThreadHookWaiter(const AnalysisResult& capture, const std::filesyst
   Require(evidence != missing.evidence.end() && evidence->confidence_level == ConfidenceLevel::kMedium &&
             evidence->confidence == L"Medium" && evidence->details.starts_with(L"Community Shaders (CommunityShaders.dll), "),
     "the callstack evidence leads with the Medium wait candidate even when the ranked stack omits it");
+  const auto report = BuildReportText(missing, {}, false);
+  Require(report.find("\nSuspects (callstack):\n") != std::string::npos,
+    "the report keeps the stack suspect heading when the ranked stack omits the waiter");
 }
 
 void TestOrdinaryPluginWaitReason(const AnalysisResult& capture)
@@ -174,6 +178,22 @@ void TestOrdinaryPluginWaitReason(const AnalysisResult& capture)
     Require(!r.freeze_analysis.primary_reasons.empty() && r.freeze_analysis.primary_reasons.front() == expected,
       "an ordinary plugin wait keeps the original wording in both languages");
   }
+}
+
+void TestPathlessWaiterMergesSameNamedStackCopies(const AnalysisResult& capture)
+{
+  auto r = capture;
+  auto secondCopy = r.suspects.front();
+  secondCopy.module_filename = L"communityshaders.dll";
+  secondCopy.module_path = LR"(C:\Mods\Second\CommunityShaders.dll)";
+  secondCopy.inferred_mod_name = L"Second copy";
+  r.suspects.insert(r.suspects.begin() + 1, secondCopy);
+  BuildFreezeReport(r, i18n::Language::kEnglish);
+
+  const auto evidence = std::ranges::find(r.evidence, L"Top suspect (callstack-based)", &EvidenceItem::title);
+  Require(r.quick_answer.case_id == "main_thread_waiter" && evidence != r.evidence.end() &&
+          evidence->details == L"Community Shaders (CommunityShaders.dll), SmoothCam.dll, FasterShadows.dll",
+    "the pathless wait candidate replaces all stack entries with the same filename");
 }
 
 void TestSameStem(const AnalysisResult& capture, const std::filesystem::path& dir)
@@ -329,6 +349,7 @@ int main()
     AnalysisResult capture{};
     MakeCapture(capture, dir);
     TestMainThreadHookWaiter(capture, dir);
+    TestPathlessWaiterMergesSameNamedStackCopies(capture);
     TestOrdinaryPluginWaitReason(capture);
     TestSameStem(capture, dir);
     TestExcludedWaits(capture, dir);

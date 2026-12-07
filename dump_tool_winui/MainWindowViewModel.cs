@@ -270,6 +270,35 @@ internal sealed partial class MainWindowViewModel
         }
         else
         {
+            var freezeAnswer = summary.QuickAnswer is { HasFreezeModuleCause: true } answer ? answer : null;
+            SuspectItem? freezeStackSuspect = null;
+            if (freezeAnswer is not null)
+            {
+                freezeStackSuspect = summary.Suspects.FirstOrDefault(suspect =>
+                    string.Equals(suspect.ModuleFilename, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase));
+                var confidence = GetFreezeSuspectConfidence(freezeAnswer, T("Unrated", "미평가"));
+                if (freezeStackSuspect is not null)
+                {
+                    Suspects.Add(freezeStackSuspect with
+                    {
+                        Confidence = confidence,
+                        Reason = T(
+                            "The quick answer names this module; it is also on the stack.",
+                            "빠른 답이 지목한 모듈입니다. 스택에도 보입니다."),
+                    });
+                }
+                else
+                {
+                    var module = string.IsNullOrWhiteSpace(freezeAnswer.SuspectMod) ||
+                                 string.Equals(freezeAnswer.SuspectMod, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase)
+                        ? freezeAnswer.SuspectFile
+                        : $"{freezeAnswer.SuspectMod} ({freezeAnswer.SuspectFile})";
+                    Suspects.Add(new SuspectItem(confidence, module, T(
+                        "The quick answer points to this module based on other evidence, such as another thread or an error dialog.",
+                        "빠른 답은 다른 스레드나 오류 창 등의 근거를 바탕으로 이 모듈을 지목했습니다.")));
+                }
+            }
+
             foreach (var espRef in summary.CrashLoggerRefs.Where(r => !r.IsLocation).Take(3))
             {
                 Suspects.Add(new SuspectItem(
@@ -281,10 +310,24 @@ internal sealed partial class MainWindowViewModel
             }
             if (!summary.IsFreezeWithoutQuickAnswerSuspect && !summary.IsFreezeWithNonModuleCause)
             {
-                var dllSlots = Math.Max(0, 7 - Suspects.Count);
-                foreach (var suspect in summary.Suspects.Take(dllSlots))
+                foreach (var suspect in summary.Suspects)
                 {
-                    Suspects.Add(suspect);
+                    if (Suspects.Count >= 7)
+                    {
+                        break;
+                    }
+                    if (freezeAnswer is not null &&
+                        string.Equals(suspect.ModuleFilename, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    Suspects.Add(freezeAnswer is not null && freezeStackSuspect is null
+                        ? suspect with
+                        {
+                            Confidence = T("Not a candidate", "후보 아님"),
+                            Reason = T("Not a cause candidate: ", "원인 후보 아님: ") + suspect.Reason,
+                        }
+                        : suspect);
                 }
             }
         }

@@ -57,6 +57,7 @@ internal static class Program
             "clipboard" => vm.BuildSummaryClipboardText(),
             "mod-name" => vm.ModNameText,
             "suspect-list" => string.Join("\n", vm.Suspects.Select(item => $"{item.Confidence}: {item.Module}")),
+            "suspect-reasons" => string.Join("\n", vm.Suspects.Select(item => item.Reason)),
             "confidence" => vm.QuickConfidenceValue,
             "cleared" => ClearedShareText(vm),
             "groups" => RecommendationGroupsText(vm),
