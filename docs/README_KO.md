@@ -32,12 +32,12 @@ Skyrim SE/AE 환경에서 **CTD(크래시) / 프리징 / 무한로딩**을 best-
 |-----------|------|------|
 | SKSE 플러그인 | `SkyrimDiag.dll` | 블랙박스(이벤트/상태) 기록, heartbeat, (옵션) 리소스 기록 |
 | Helper | `SkyrimDiagHelper.exe` | 외부 프로세스 — 게임에 attach, 프리징/무한로딩 감지, 덤프 + WCT 저장 |
-| CLI 분석기 | `SkyrimDiagDumpToolCli.exe` | 헤드리스(창 없음) 분석 — Helper 자동 분석에 사용 |
+| 분석 엔진(내부용) | `SkyrimDiagDumpToolCli.exe` | 창 없이 돌며, 캡처 뒤 Helper가 실행해 리포트를 만듭니다. 직접 실행할 필요는 없습니다 |
 | WinUI 뷰어 | `SkyrimDiagWinUI/SkyrimDiagDumpToolWinUI.exe` | 찾기 쉬운 대화형 뷰어 실행 런처 |
 | WinUI 앱 런타임 | `SkyrimDiagWinUI/app/` | self-contained 뷰어 앱, 런타임 파일, 네이티브 분석 엔진, data |
 
-> **"창이 하나 더 뜨나요?"** — CLI는 헤드리스(창 없음)이고, WinUI만 결과를 보여주는 창입니다.
-> v0.2.11부터 Helper가 WinUI를 자동으로 열면 같은 덤프에 대해 CLI 분석을 건너뜁니다.
+> **"창이 하나 더 뜨나요?"** — 분석 엔진은 창 없이 돌고, 결과를 보여주는 창은 WinUI 뷰어뿐입니다.
+> v0.2.11부터 Helper가 WinUI를 자동으로 열면 같은 덤프에 대해 분석 엔진을 따로 돌리지 않습니다.
 
 ## 설치 (MO2)
 
@@ -93,7 +93,7 @@ Wine/Proton에서도 캡처와 텍스트 리포트는 동작하지만, WinUI 뷰
 - SKSE 플러그인과 `SkyrimDiagHelper.exe`는 평소처럼 CTD·프리징·수동 덤프를 캡처합니다. 캡처마다 출력 폴더에 `*_SkyrimDiagReport.txt`와 `*_SkyrimDiagSummary.json`도 생성되니 `.txt` 리포트를 확인하세요.
 - v0.2.59부터 Helper가 Wine을 감지해 뷰어 자동 열기를 끄므로, 모든 캡처에 리포트가 생성됩니다. Wine에서 `SkyrimDiagDumpToolWinUI.exe`를 실행하면 이 안내가 표시되고, 덤프를 넘기면 해당 덤프의 리포트를 만든 뒤 열지 물어봅니다.
 - 이전 버전에서는 `SkyrimDiagHelper.ini`에서 `AutoOpenViewerOnCrash=0`, `AutoOpenViewerOnHang=0`으로 설정하세요. 그렇지 않으면 게임이 곧바로 종료되는 CTD에서 Helper가 뜨지 않는 뷰어를 기다리느라 덤프만 남을 수 있습니다.
-- 덤프를 직접 분석하려면: `wine SkyrimDiagDumpToolCli.exe "경로\dump.dmp"`
+- 덤프를 직접 분석하려면 뷰어 런처에 덤프를 넘기세요: `wine SkyrimDiagWinUI\SkyrimDiagDumpToolWinUI.exe "경로\dump.dmp"`. 위와 같이 그 덤프의 리포트를 만든 뒤 열지 물어봅니다.
 - Wine에서는 WCT 대기 체인을 쓸 수 없고(Wine 미구현), 심볼·소스 줄 정보가 줄어들 수 있습니다.
 
 ## 캡처 방식
