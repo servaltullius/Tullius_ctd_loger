@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <TlHelp32.h>
+#include <imm.h>
 
 #include <cassert>
 #include <cstdint>
@@ -20,6 +21,8 @@
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/ProcessAttach.h"
 #include "SkyrimDiagShared.h"
+
+#pragma comment(lib, "imm32.lib")
 
 namespace skydiag::tests::runtime {
 
@@ -102,6 +105,50 @@ inline void Require(bool condition, std::string_view message)
     Fail(message);
   }
 }
+
+// Keep window creation and discovery on a desktop that never receives user input.
+// Join any attached worker threads before restoring the creating thread's desktop.
+class ScopedTestDesktop
+{
+public:
+  explicit ScopedTestDesktop(const wchar_t* testName)
+    : originalDesktop_(GetThreadDesktop(GetCurrentThreadId()))
+  {
+    Require(originalDesktop_ != nullptr, "Could not get the test thread's original desktop");
+    const std::wstring name = L"SkyrimDiagTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + testName;
+    desktop_ = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_READ | GENERIC_WRITE, nullptr);
+    Require(desktop_ != nullptr, "Could not create the test desktop");
+    Require(SetThreadDesktop(desktop_) != FALSE, "Could not attach the test thread to the test desktop");
+  }
+
+  ~ScopedTestDesktop() { Close(); }
+
+  ScopedTestDesktop(const ScopedTestDesktop&) = delete;
+  ScopedTestDesktop& operator=(const ScopedTestDesktop&) = delete;
+
+  void AttachDialogThread() const
+  {
+    Require(SetThreadDesktop(desktop_) != FALSE, "Could not attach the dialog thread to the test desktop");
+    // Disable the IME on this thread before creating a window. Windows text services
+    // can otherwise keep threads attached to the desktop after the dialog closes.
+    Require(ImmDisableIME(0) != FALSE, "Could not disable the IME on the dialog thread");
+  }
+
+  void Close()
+  {
+    if (desktop_ != nullptr) {
+      Require(SetThreadDesktop(originalDesktop_) != FALSE, "Could not restore the test thread's desktop");
+      const BOOL closed = CloseDesktop(desktop_);
+      const DWORD closeError = GetLastError();
+      Require(closed != FALSE, "Could not close the test desktop, error " + std::to_string(closeError));
+      desktop_ = nullptr;
+    }
+  }
+
+private:
+  HDESK originalDesktop_;
+  HDESK desktop_ = nullptr;
+};
 
 inline std::filesystem::path MakeTempDir(const wchar_t* prefix)
 {
