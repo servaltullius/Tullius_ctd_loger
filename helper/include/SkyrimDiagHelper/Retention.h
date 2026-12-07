@@ -19,7 +19,7 @@
 #include "SkyrimDiagHelper/RetentionLimits.h"
 #include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagSecondFault.h"
-#include "SkyrimDiagCrashArtifactNames.h"
+#include "SkyrimDiagHelper/CrashArtifactNames.h"
 
 namespace skydiag::helper {
 

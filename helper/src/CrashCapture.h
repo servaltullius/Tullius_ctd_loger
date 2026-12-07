@@ -18,7 +18,7 @@ using DWORD = std::uint32_t;
 
 #include "SkyrimDiagCloseRequest.h"
 #include "SkyrimDiagCrashCodes.h"
-#include "SkyrimDiagCrashArtifactNames.h"
+#include "SkyrimDiagHelper/CrashArtifactNames.h"
 
 namespace skydiag {
 struct SharedHeader;
@@ -389,18 +389,21 @@ inline void ClearReleasedDump(CrashCaptureState& state) noexcept
 }
 
 #ifdef _WIN32
+enum class ReleasedCrashOrigin { kOther, kAbandonedRearm };
+enum class ReleasedCrashWindow { kOutsideThreadDump, kThreadDumpWindow };
+
 inline void NoteReleasedCrash(
   CrashCaptureState& state,
   std::uint32_t sequence,
-  bool byAbandonedRearm,
+  ReleasedCrashOrigin origin,
   bool onBriefHeartbeat,
-  bool inThreadDumpWindow) noexcept
+  ReleasedCrashWindow window) noexcept
 {
   state.releasedCrashSeq = sequence;
-  state.releasedByAbandonedRearm = byAbandonedRearm;
+  state.releasedByAbandonedRearm = origin == ReleasedCrashOrigin::kAbandonedRearm;
   state.releasedCrashTick64 = GetTickCount64();
   state.releasedOnBriefHeartbeat = onBriefHeartbeat;
-  state.releasedInThreadDumpWindow = inThreadDumpWindow;
+  state.releasedInThreadDumpWindow = window == ReleasedCrashWindow::kThreadDumpWindow;
 }
 #endif
 

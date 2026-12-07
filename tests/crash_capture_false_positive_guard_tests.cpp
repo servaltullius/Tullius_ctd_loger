@@ -32,7 +32,9 @@ int main()
   const auto crashCaptureHeader = ReadAllText(repoRoot / "helper" / "src" / "CrashCapture.h");
   const auto noteReleasedCrash = ExtractFunctionBody(crashCaptureHeader, "inline void NoteReleasedCrash(");
   AssertContains(noteReleasedCrash, "state.releasedCrashSeq = sequence;", "The release must store the crash generation.");
-  AssertContains(noteReleasedCrash, "state.releasedInThreadDumpWindow = inThreadDumpWindow;",
+  AssertContains(noteReleasedCrash, "state.releasedByAbandonedRearm = origin == ReleasedCrashOrigin::kAbandonedRearm;",
+    "The release must preserve whether it abandoned rearm.");
+  AssertContains(noteReleasedCrash, "state.releasedInThreadDumpWindow = window == ReleasedCrashWindow::kThreadDumpWindow;",
     "The release must preserve whether it was within Crash Logger's thread dump window.");
   const std::string helperMain = ReadSplitAwareText(helperMainPath);
   const std::string dumpToolLaunch = ReadAllText(dumpToolLaunchPath);
@@ -482,9 +484,11 @@ int main()
     "TryWritePostExitCrashEvidenceRecord(",
     "An early thread dump window release must need Crash Logger's crash log before it is recorded at exit.");
   AssertOrdered(
-    crashTickBody,
+    ExtractFunctionBody(crashCapture, "ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow("),
     "FilterFirstChanceException(",
-    "/*inThreadDumpWindow=*/true);",
+    "NoteReleasedCrash(\n"
+    "          *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,\n"
+    "          /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kThreadDumpWindow);",
     "The early thread dump window release must be marked for the exit path.");
   const std::string repeatedFaultCheckBody = ExtractFunctionBody(
     crashCapture,
@@ -496,16 +500,30 @@ int main()
     "A repeated handled fault must check recovery before writing a dump.");
   AssertContains(
     repeatedFaultCheckBody,
-    "/*inThreadDumpWindow=*/false);",
+    "NoteReleasedCrash(\n"
+    "      *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,\n"
+    "      /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kOutsideThreadDump);",
     "A repeated handled fault release must not require Crash Logger's crash log at exit.");
   assert(
     repeatedFaultCheckBody.find("releasedInThreadDumpWindow = true") == std::string::npos &&
-    repeatedFaultCheckBody.find("/*inThreadDumpWindow=*/true") == std::string::npos &&
+    repeatedFaultCheckBody.find("ReleasedCrashWindow::kThreadDumpWindow") == std::string::npos &&
     "CheckRecoveryBeforeDump must never set releasedInThreadDumpWindow.");
   AssertContains(
     repeatedFaultCheckBody,
     "NoteRecoveredFault(&crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr);",
     "Releasing a repeated fault without a dump must still increment the recovered-fault count.");
+  AssertContains(
+    ExtractFunctionBody(crashCapture, "void ReleaseFilteredCrashDump("),
+    "NoteReleasedCrash(\n"
+    "        *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,\n"
+    "        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kOutsideThreadDump);",
+    "A filtered dump release must be outside the thread dump window.");
+  AssertContains(
+    lateRecoveryTickBody,
+    "NoteReleasedCrash(\n"
+    "    crash, crashSeq, ReleasedCrashOrigin::kOther,\n"
+    "    /*onBriefHeartbeat=*/false, ReleasedCrashWindow::kOutsideThreadDump);",
+    "A late recovery release must be outside the thread dump window.");
 
   // A helper the plugin's watchdog restarted must not report a generation an
   // earlier helper already acknowledged by clearing its freeze.
@@ -513,12 +531,20 @@ int main()
   AssertOrdered(
     initLoopBody,
     "TryCaptureCommittedCrashInfo(",
-    "state->crashCaptured, committed.crashSeq, /*byAbandonedRearm=*/false,",
+    "NoteReleasedCrash(\n"
+    "      state->crashCaptured, committed.crashSeq, ReleasedCrashOrigin::kOther,\n"
+    "      /*onBriefHeartbeat=*/false, ReleasedCrashWindow::kOutsideThreadDump);",
     "Loop state must seed the released generation from shared memory.");
   AssertContains(
     initLoopBody,
     "(committed.stateFlags & skydiag::kState_Frozen) == 0u",
     "Only a generation whose freeze was cleared counts as acknowledged.");
+  AssertContains(
+    ExtractFunctionBody(helperMain, "std::uint32_t RearmFrozenCrashFromEarlierHelper("),
+    "NoteReleasedCrash(\n"
+    "        *crashState, committed.crashSeq, ReleasedCrashOrigin::kAbandonedRearm,\n"
+    "        /*onBriefHeartbeat=*/false, ReleasedCrashWindow::kOutsideThreadDump);",
+    "A release that abandons rearm must mark its origin and stay outside the thread dump window.");
 
   AssertOrdered(
     processExitTickBody,
