@@ -175,8 +175,8 @@ void InitializeLoopState(const AttachedProcess& proc, const std::filesystem::pat
   if (TryCaptureCommittedCrashInfo(proc.shm ? &proc.shm->header : nullptr, &committed) &&
       (committed.stateFlags & skydiag::kState_Frozen) == 0u) {
     NoteReleasedCrash(
-      state->crashCaptured, committed.crashSeq, /*byAbandonedRearm=*/false,
-      /*onBriefHeartbeat=*/false, /*inThreadDumpWindow=*/false);
+      state->crashCaptured, committed.crashSeq, ReleasedCrashOrigin::kOther,
+      /*onBriefHeartbeat=*/false, ReleasedCrashWindow::kOutsideThreadDump);
   }
   state->rearmedFrozenCrashSeq = RearmFrozenCrashFromEarlierHelper(proc, outBase, &state->crashCaptured);
 }
@@ -248,8 +248,8 @@ std::uint32_t RearmFrozenCrashFromEarlierHelper(
     if (crashState) {
       // Abandoning rearm uses the exit code without thread dump evidence.
       NoteReleasedCrash(
-        *crashState, committed.crashSeq, /*byAbandonedRearm=*/true,
-        /*onBriefHeartbeat=*/false, /*inThreadDumpWindow=*/false);
+        *crashState, committed.crashSeq, ReleasedCrashOrigin::kAbandonedRearm,
+        /*onBriefHeartbeat=*/false, ReleasedCrashWindow::kOutsideThreadDump);
     }
     AppendLogLine(
       outBase,

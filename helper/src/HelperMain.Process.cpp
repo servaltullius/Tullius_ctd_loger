@@ -284,8 +284,8 @@ bool HandleLateRecoveryTick(
   CleanupFilteredCrashArtifacts(cfg, proc, outBase, state, L"late_recovery", L"game kept running", /*keepDump=*/true);
   // A later exit must not re-report this released exception.
   NoteReleasedCrash(
-    crash, crashSeq, /*byAbandonedRearm=*/false,
-    /*onBriefHeartbeat=*/false, /*inThreadDumpWindow=*/false);
+    crash, crashSeq, ReleasedCrashOrigin::kOther,
+    /*onBriefHeartbeat=*/false, ReleasedCrashWindow::kOutsideThreadDump);
   const bool thawed = ThawCrashCapture(proc, crashSeq);
   AppendLogLine(
     outBase,

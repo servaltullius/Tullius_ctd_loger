@@ -469,8 +469,15 @@ int main()
     "void StopHeartbeatScheduler() noexcept");
   AssertContains(
     stopHeartbeatBody,
-    "StopOwnedJThread(",
-    "Heartbeat shutdown must use the shared worker stop and join sequence.");
+    "StopOwnedJThread(\n"
+    "    g_scheduler, L\"SkyrimDiag: heartbeat worker shutdown failed; pinned module will retain it.\\n\");",
+    "Heartbeat shutdown must stop its scheduler and use the heartbeat failure note.");
+  const auto stopOwnedWorkerBody = ExtractFunctionBody(pluginMain, "void StopOwnedWorker(std::jthread*& worker) noexcept");
+  AssertContains(
+    stopOwnedWorkerBody,
+    "skydiag::plugin::StopOwnedJThread(\n"
+    "    worker, L\"SkyrimDiag: background worker shutdown failed; pinned module will retain it.\\n\");",
+    "Background worker shutdown must forward its worker and use the background worker failure note.");
   const auto ownedThread = ReadAllText(repoRoot / "plugin" / "include" / "SkyrimDiag" / "OwnedJThread.h");
   const auto stopThreadBody = ExtractFunctionBody(ownedThread, "inline void StopOwnedJThread(");
   AssertContains(

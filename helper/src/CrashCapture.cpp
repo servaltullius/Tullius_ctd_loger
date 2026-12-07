@@ -1822,8 +1822,8 @@ ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(
         // As weak as the release after a dump (ShouldReportReleasedCrashAtExit),
         // and a non-zero exit also needs Crash Logger's crash log to record it.
         NoteReleasedCrash(
-          *crashState, info.crashSeq, /*byAbandonedRearm=*/false,
-          /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, /*inThreadDumpWindow=*/true);
+          *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,
+          /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kThreadDumpWindow);
         crashState->releasedForcedClose = forcedClose;
         crashState->releasedCrashEventFileTimeUtc =
           (static_cast<std::uint64_t>(eventTime.dwHighDateTime) << 32) | eventTime.dwLowDateTime;
@@ -1966,8 +1966,8 @@ RecoveryCheckOutcome CheckRecoveryBeforeDump(
     // whose main loop kept ticking briefly, without requiring Crash Logger's
     // crash log (releasedInThreadDumpWindow stays false).
     NoteReleasedCrash(
-      *crashState, info.crashSeq, /*byAbandonedRearm=*/false,
-      /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, /*inThreadDumpWindow=*/false);
+      *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,
+      /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kOutsideThreadDump);
     crashState->releasedForcedClose = forcedClose;
     if (early == FilterVerdict::kDeleteRecovered) {
       NoteRecoveredFault(&crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr);
@@ -2404,8 +2404,8 @@ void ReleaseFilteredCrashDump(
     crashState->latched = false;
     if (verdict != FilterVerdict::kRetryNewerCrash) {
       NoteReleasedCrash(
-        *crashState, info.crashSeq, /*byAbandonedRearm=*/false,
-        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered, /*inThreadDumpWindow=*/false);
+        *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,
+        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kOutsideThreadDump);
       crashState->releasedForcedClose = forcedClose;
     }
     if (holdReleasedDump) {
