@@ -501,6 +501,7 @@ add_executable(skydiag_crash_capture_filter_logic_tests
 )
 
 target_include_directories(skydiag_crash_capture_filter_logic_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../helper/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/../shared"
 )
@@ -515,6 +516,7 @@ add_executable(skydiag_wer_exit_event_tests
 )
 
 target_include_directories(skydiag_wer_exit_event_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../helper/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/../shared"
 )
