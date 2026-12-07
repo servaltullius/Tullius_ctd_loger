@@ -2,6 +2,7 @@
 // SmoothCam.dll stopped the game with "Unsupported address library format: 2"
 // and the report only said to read the dialog.
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
@@ -134,6 +135,38 @@ void TestOtherDialogsKeepTheGenericGuidance()
     "no Address Library advice without the matching dialog text");
 }
 
+void TestModalDialogStackEvidenceKeepsRc2SelectionAndGrade()
+{
+  using skydiag::dump_tool::EvidenceItem;
+  using skydiag::dump_tool::SuspectItem;
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    auto r = MakeModalHang("", true);
+    r.suspects_from_stackwalk = true;
+    SuspectItem hook{};
+    hook.module_filename = L"skse64_1_6_1170.dll";
+    SuspectItem firstPlugin{};
+    firstPlugin.module_filename = L"OtherPlugin.dll";
+    firstPlugin.confidence_level = i18n::ConfidenceLevel::kLow;
+    firstPlugin.confidence = i18n::ConfidenceText(lang, firstPlugin.confidence_level);
+    SuspectItem caller{};
+    caller.module_filename = L"SmoothCam.dll";
+    caller.confidence_level = i18n::ConfidenceLevel::kMedium;
+    r.suspects = { hook, firstPlugin, caller };
+    BuildEvidenceAndSummary(r, lang);
+
+    Require(r.quick_answer.case_id == "modal_dialog" && r.quick_answer.suspect_file == caller.module_filename &&
+            r.quick_answer.likelihood == "high", "the quick answer gives the dialog caller High");
+    const auto* title = lang == i18n::Language::kEnglish
+      ? L"Stack modules on the waiting main thread (not the hang cause)"
+      : L"대기 중인 메인 스레드의 스택 모듈 (프리징 원인 아님)";
+    const auto item = std::ranges::find(r.evidence, title, &EvidenceItem::title);
+    Require(item != r.evidence.end() && item->confidence_level == firstPlugin.confidence_level &&
+            item->confidence == firstPlugin.confidence &&
+            item->details == L"OtherPlugin.dll, skse64_1_6_1170.dll, SmoothCam.dll",
+      "the dialog stack evidence keeps the first actionable stack module and its Low confidence from dbd8312");
+  }
+}
+
 }  // namespace
 
 int main()
@@ -143,6 +176,7 @@ int main()
     TestMissingAddressLibraryUsesDialogTitleWhenCallerIsUnknown();
     TestMissingAddressLibraryLeadsWithInstallingIt();
     TestOtherDialogsKeepTheGenericGuidance();
+    TestModalDialogStackEvidenceKeepsRc2SelectionAndGrade();
     std::puts("modal dialog recommendation tests passed");
     return 0;
   } catch (const std::exception& ex) {

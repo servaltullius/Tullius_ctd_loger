@@ -1283,6 +1283,42 @@ void TestFreezeCandidateDisplaysQuickAnswerLikelihood()
   }
 }
 
+void TestFreezeCandidateMergesSameNamedCopiesFromDifferentPaths()
+{
+  auto r = MakeLockOwnerWait(/*confirmed=*/true, L"OWNER.dll");
+  const auto lang = i18n::Language::kEnglish;
+  const std::wstring firstPath = LR"(C:\Mods\First\Owner.dll)";
+  const std::wstring secondPath = LR"(C:\Mods\Second\Owner.dll)";
+  auto firstCopy = HistorySuspect(L"Owner.dll", 3, i18n::ConfidenceLevel::kLow);
+  firstCopy.module_path = firstPath;
+  firstCopy.confidence = i18n::ConfidenceText(lang, firstCopy.confidence_level);
+  auto samePath = firstCopy;
+  samePath.module_filename = L"owner.dll";
+  samePath.module_path = skydiag::InvariantLower(firstPath);
+  auto secondCopy = samePath;
+  secondCopy.module_path = secondPath;
+  r.suspects = { HistorySuspect(L"FirstOnStack.dll", 20, i18n::ConfidenceLevel::kHigh),
+                 firstCopy, samePath, secondCopy };
+  BuildEvidenceAndSummary(r, lang);
+
+  Require(r.quick_answer.case_id == "lock_owner" && r.quick_answer.suspect_file == L"OWNER.dll",
+    "the quick answer names the module shared by both copies");
+  RequireSuspectEvidence(r, L"Top suspect (callstack-based)",
+    L"Owner.dll, FirstOnStack.dll",
+    lang, i18n::ConfidenceLevel::kMedium);
+
+  const auto report = skydiag::dump_tool::BuildReportText(r, {}, false);
+  const auto suspectsStart = report.find("\nSuspects (callstack):\n- [Medium] Owner.dll");
+  Require(suspectsStart != std::string::npos, "the report leads with the promoted stack copy");
+  const auto tail = std::string_view(report).substr(suspectsStart);
+  const auto section = tail.substr(0, tail.find("\n\n", 1));
+  Require(section.find("path=" + WideToUtf8(firstPath)) != std::string_view::npos &&
+          section.find("- [Low] owner.dll") == std::string_view::npos &&
+          section.find("path=" + WideToUtf8(secondPath)) == std::string_view::npos &&
+          section.find("path=" + WideToUtf8(samePath.module_path)) == std::string_view::npos,
+    "the report skips all copies with the same filename as the promoted copy");
+}
+
 void TestThreadDumpHistoryRecordsTheNamedModule()
 {
   namespace fs = std::filesystem;
@@ -1368,6 +1404,7 @@ int main()
     TestFreezeHistoryRecordsLikelihoodWithoutActionableCandidate();
     TestLockOwnerOutsideStackLeavesStackModulesAsContext();
     TestFreezeCandidateDisplaysQuickAnswerLikelihood();
+    TestFreezeCandidateMergesSameNamedCopiesFromDifferentPaths();
     TestThreadDumpHistoryRecordsTheNamedModule();
     std::puts("freeze context report tests passed");
     return 0;
