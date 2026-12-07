@@ -349,6 +349,7 @@ internal static class Program
             await CheckSavedAnalysisSelection(root, dumpA, identityA, identityB);
             await CheckSaveLoadHistoryFingerprint(root, identityA);
             CheckIniTextDecoding();
+            CheckLegacyLayoutFlags();
             CheckRawDataEmptyText();
 
             await CheckAdvancedArtifactIdentityAndTailParsing(root, dumpA, dumpB, identityA);
@@ -581,6 +582,15 @@ internal static class Program
         Require(IniTextDecoder.Decode(Array.Empty<byte>()) == string.Empty, "an empty ini");
     }
 
+    private static void CheckLegacyLayoutFlags()
+    {
+        foreach (var flag in new[] { "--simple-ui", "--advanced-ui" })
+        {
+            Require(DumpToolInvocationOptions.Parse([flag, "x.dmp"]).DumpPath == "x.dmp",
+                $"{flag} must leave the dump path available for parsing");
+        }
+    }
+
     private static async Task CheckAdvancedArtifactIdentityAndTailParsing(
         string root,
         string dumpA,
@@ -601,38 +611,55 @@ internal static class Program
         await File.WriteAllLinesAsync(blackboxPath, bbLines);
 
         // Only dump B has been analyzed. Its compatibility files share dump A's stem.
-        var dataA = MainWindowViewModel.LoadAdvancedArtifacts(
+        var rawA = MainWindowViewModel.LoadRawDataArtifacts(
             dumpA,
             dir,
             identityA,
             "missing report",
             "missing wct",
             CancellationToken.None);
-        Require(!dataA.HasReport && dataA.ReportText == "missing report", "report must not come from another same-stem dump");
-        Require(!dataA.HasWct && dataA.WctText == "missing wct", "WCT must not come from another same-stem dump");
-        Require(dataA.EventCount == 0 && dataA.EventLines.Count == 0, "blackbox must not come from another same-stem dump");
+        var blackboxA = MainWindowViewModel.LoadBlackboxArtifacts(
+            dumpA,
+            dir,
+            identityA,
+            CancellationToken.None);
+        Require(!rawA.HasReport && rawA.ReportText == "missing report", "report must not come from another same-stem dump");
+        Require(!rawA.HasWct && rawA.WctText == "missing wct", "WCT must not come from another same-stem dump");
+        Require(blackboxA.EventCount == 0 && blackboxA.EventLines.Count == 0, "blackbox must not come from another same-stem dump");
 
-        var data = MainWindowViewModel.LoadAdvancedArtifacts(
+        var raw = MainWindowViewModel.LoadRawDataArtifacts(
             dumpB,
             dir,
             DumpIdentityContract.Invalid,
             "missing report",
             "missing wct",
             CancellationToken.None);
-        Require(data.HasReport && data.ReportText == "compat report body", "report must use the compatibility path without an identity");
-        Require(data.HasWct && data.WctText.Contains("\"tid\": 42", StringComparison.Ordinal), "WCT must use the compatibility path without an identity");
-        Require(data.EventCount == 260, "blackbox must count all 260 events");
-        Require(data.EventLines.Count == 200, "blackbox must retain the final 200 events");
-        Require(data.EventLines[0].StartsWith("[60]", StringComparison.Ordinal), "tail window must start at event 60");
-        Require(data.EventLines[^1].StartsWith("[259]", StringComparison.Ordinal), "tail window must end at event 259");
+        Require(raw.HasReport && raw.ReportText == "compat report body", "report must use the compatibility path without an identity");
+        Require(raw.HasWct && raw.WctText.Contains("\"tid\": 42", StringComparison.Ordinal), "WCT must use the compatibility path without an identity");
 
-        // Split blackbox vs deferred raw-data loaders match LoadAdvancedArtifacts.
-        var splitBlackbox = MainWindowViewModel.LoadBlackboxArtifacts(
+        var blackbox = MainWindowViewModel.LoadBlackboxArtifacts(
             dumpB,
             dir,
             DumpIdentityContract.Invalid,
             CancellationToken.None);
-        var splitRaw = MainWindowViewModel.LoadRawDataArtifacts(
+        Require(blackbox.EventCount == 260, "blackbox must count all 260 events");
+        Require(blackbox.EventLines.Count == 200, "blackbox must retain the final 200 events");
+        Require(blackbox.EventLines[0].StartsWith("[60]", StringComparison.Ordinal), "tail window must start at event 60");
+        Require(blackbox.EventLines[^1].StartsWith("[259]", StringComparison.Ordinal), "tail window must end at event 259");
+        Require(!blackbox.HasReport && !blackbox.HasWct, "LoadBlackboxArtifacts must load only blackbox events");
+
+        var repeatedBlackbox = MainWindowViewModel.LoadBlackboxArtifacts(
+            dumpB,
+            dir,
+            DumpIdentityContract.Invalid,
+            CancellationToken.None);
+        Require(
+            repeatedBlackbox.EventCount == blackbox.EventCount &&
+            repeatedBlackbox.EventLines.SequenceEqual(blackbox.EventLines) &&
+            !repeatedBlackbox.HasReport && !repeatedBlackbox.HasWct,
+            "reloading blackbox artifacts must preserve the full count and formatted event tail");
+
+        var repeatedRaw = MainWindowViewModel.LoadRawDataArtifacts(
             dumpB,
             dir,
             DumpIdentityContract.Invalid,
@@ -640,16 +667,11 @@ internal static class Program
             "missing wct",
             CancellationToken.None);
         Require(
-            splitBlackbox.EventCount == data.EventCount &&
-            splitBlackbox.EventLines.SequenceEqual(data.EventLines) &&
-            !splitBlackbox.HasReport && !splitBlackbox.HasWct,
-            "LoadBlackboxArtifacts must load only blackbox events with full count");
-        Require(
-            splitRaw.HasReport == data.HasReport &&
-            splitRaw.ReportText == data.ReportText &&
-            splitRaw.HasWct == data.HasWct &&
-            splitRaw.WctText == data.WctText,
-            "LoadRawDataArtifacts must match LoadAdvancedArtifacts report and WCT output");
+            repeatedRaw.HasReport == raw.HasReport &&
+            repeatedRaw.ReportText == raw.ReportText &&
+            repeatedRaw.HasWct == raw.HasWct &&
+            repeatedRaw.WctText == raw.WctText,
+            "reloading raw data artifacts must preserve the full report and WCT output");
     }
 
     private static void CheckRawDataEmptyText()
@@ -913,8 +935,34 @@ internal static class Program
         }
 
         var state = new DumpDiscoveryState { RegisteredRoots = new List<string> { dir } };
-        var dumps = DumpDiscoveryService.DiscoverRecentDumps(state, currentDumpPath: null, isKorean: false);
+        var dumps = DumpDiscoveryService
+            .DiscoverRecentDumpsAndLocations(state, currentDumpPath: null, isKorean: false)
+            .RecentDumps;
         Require(dumps.Count >= 18, $"default recent-dump discovery cap must show at least 18 dumps, got {dumps.Count}");
+
+        var nestedDump = Path.Combine(dir, "sub", "keep.dmp");
+        var backupDump = Path.Combine(dir, ".skydiag-backup", "user.dmp");
+        var cachedDumps = new[] { ".skydiag-analysis", ".skydiag-triage", ".SKYDIAG-LOCKS" }
+            .Select(cache => Path.Combine(dir, cache, "cached.dmp"))
+            .ToArray();
+        foreach (var dump in cachedDumps.Append(nestedDump).Append(backupDump))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(dump)!);
+            await File.WriteAllBytesAsync(dump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        }
+
+        // Automatic search roots can contain more recent dumps than the test root.
+        var discoveredPaths = DumpDiscoveryService
+            .DiscoverRecentDumpsAndLocations(state, currentDumpPath: null, isKorean: false, maxResults: int.MaxValue)
+            .RecentDumps
+            .Select(dump => dump.FullPath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Require(discoveredPaths.Contains(nestedDump), "recent-dump discovery must visit ordinary subfolders");
+        Require(discoveredPaths.Contains(backupDump), "recent-dump discovery must keep dumps in .skydiag-backup");
+        foreach (var cachedDump in cachedDumps)
+        {
+            Require(!discoveredPaths.Contains(cachedDump), $"recent-dump discovery must skip {cachedDump}");
+        }
     }
 
     private static async Task CheckProcessExitPresentation(string root)

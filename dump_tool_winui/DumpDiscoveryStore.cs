@@ -40,11 +40,6 @@ internal static class DumpDiscoveryStore
         }
     }
 
-    public static async Task SaveAsync(DumpDiscoveryState state, CancellationToken cancellationToken)
-    {
-        await SaveToPathAsync(state, GetStatePath(), cancellationToken);
-    }
-
     // Several viewer windows share one state file. Apply each change to the
     // file as it is now, not to this window's startup snapshot, so a change
     // made in another viewer is not overwritten.

@@ -106,15 +106,7 @@ internal static class SummaryTriageStore
                 Notes = notes,
             };
 
-            // The default encoder writes every non-ASCII character (and '+') as
-            // \uXXXX, which turned the Korean text of a summary the analyzer wrote
-            // as UTF-8 into escapes when a review was saved. The file is read as
-            // JSON only, never put into HTML, so the relaxed encoder is safe.
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-            };
+            var options = ViewerJson.Indented;
             var stateNode = new JsonObject
             {
                 ["schema"] = "skydiag.triage_state.v1",
@@ -199,9 +191,7 @@ internal static class SummaryTriageStore
         JsonSerializerOptions options,
         CancellationToken cancellationToken)
     {
-        var stemSummaryPath = Path.Combine(
-            outDir,
-            Path.GetFileNameWithoutExtension(dumpPath) + "_SkyrimDiagSummary.json");
+        var stemSummaryPath = NativeAnalyzerBridge.ResolveSummaryPath(dumpPath, outDir);
         if (!File.Exists(stemSummaryPath) ||
             string.Equals(
                 Path.GetFullPath(stemSummaryPath),

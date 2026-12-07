@@ -30,6 +30,7 @@ static std::string ReadMainWindowViewModelText(const std::filesystem::path& repo
 {
   std::ostringstream ss;
   ss << ReadAllText(repoRoot / "dump_tool_winui" / "MainWindowViewModel.cs");
+  ss << ReadAllText(repoRoot / "dump_tool_winui" / "MainWindowViewModel.Artifacts.cs");
   ss << ReadAllText(repoRoot / "dump_tool_winui" / "MainWindowViewModel.DumpDiscovery.cs");
   ss << ReadAllText(repoRoot / "dump_tool_winui" / "MainWindowViewModel.Recommendations.cs");
   ss << ReadAllText(repoRoot / "dump_tool_winui" / "MainWindowViewModel.Candidates.cs");
@@ -431,8 +432,9 @@ static void TestWinUiUsesRepresentativeCandidateIdentifiers()
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
 
   const auto summary = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.cs");
-  RequireContains(summary, "ReadString(item, \"primary_identifier\")", "AnalysisSummary must parse actionable candidate primary_identifier.");
-  RequireContains(summary, "ReadString(item, \"secondary_label\")", "AnalysisSummary must parse actionable candidate secondary_label.");
+  const auto parsing = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.Parsing.cs");
+  RequireContains(parsing, "ReadString(item, \"primary_identifier\")", "AnalysisSummary must parse actionable candidate primary_identifier.");
+  RequireContains(parsing, "ReadString(item, \"secondary_label\")", "AnalysisSummary must parse actionable candidate secondary_label.");
   RequireContains(summary, "string PrimaryIdentifier", "ActionableCandidateItem must expose primary_identifier.");
   RequireContains(summary, "string SecondaryLabel", "ActionableCandidateItem must expose secondary_label.");
 
@@ -529,7 +531,7 @@ static void TestWinUiKoreanStaticCopyIsLocalized()
 static void TestWinUiCountsAllEventsAndKeepsNewestDumps()
 {
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-  const auto vm = ReadAllText(repoRoot / "dump_tool_winui" / "MainWindowViewModel.cs");
+  const auto vm = ReadMainWindowViewModelText(repoRoot);
   RequireContains(vm, "data.EventCount = totalEvents;", "Event count must be the whole blackbox log.");
   RequireNotContains(vm, "data.EventCount = data.EventLines.Count;", "Event count must not be the 200-line tail size.");
   const auto discovery = ReadAllText(repoRoot / "dump_tool_winui" / "DumpDiscoveryService.cs");
@@ -615,8 +617,8 @@ static void TestWinUiShowsQuickAnswerFirst()
 
   const auto vm = ReadMainWindowViewModelText(repoRoot);
   RequireContains(vm, "BuildQuickAnswerLines(summary)", "Share texts must start from the quick answer lines.");
-  const auto summary = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.cs");
-  RequireContains(summary, "\"quick_answer\"", "The viewer must read the summary's quick_answer object.");
+  const auto parsing = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.Parsing.cs");
+  RequireContains(parsing, "\"quick_answer\"", "The viewer must read the summary's quick_answer object.");
 }
 
 void TestWinUiAnalysisCancellationAndRootNormalizationGuards()

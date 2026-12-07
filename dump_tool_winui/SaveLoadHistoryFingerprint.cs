@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using static SkyrimDiagDumpToolWinUI.ViewerJson;
 
 namespace SkyrimDiagDumpToolWinUI;
 
@@ -106,9 +107,4 @@ internal static class SaveLoadHistoryFingerprint
     }
 
     private static string Format(ulong value) => value.ToString("x16", CultureInfo.InvariantCulture);
-
-    private static string ReadString(JsonElement node, string name) =>
-        node.TryGetProperty(name, out var child) && child.ValueKind == JsonValueKind.String
-            ? child.GetString() ?? string.Empty
-            : string.Empty;
 }

@@ -25,12 +25,6 @@ public partial class App : Application
         {
             var options = DumpToolInvocationOptions.Parse(Environment.GetCommandLineArgs().Skip(1).ToArray());
 
-            if (options.Headless)
-            {
-                Environment.Exit(HeadlessEntryPoint.Run(options));
-                return;
-            }
-
             string? startupWarning = null;
 
             if (NativeAnalyzerBridge.ResolveNativeAnalyzerPath() is null)
