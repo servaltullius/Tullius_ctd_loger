@@ -734,7 +734,8 @@ std::string BuildReportText(
     const bool freezeWithModule = internal::IsFreezeWithModuleCause(r.quick_answer);
     const auto* freezeTop = freezeWithModule
       ? internal::FindStackSuspectForModule(r, r.quick_answer.suspect_file) : nullptr;
-    if (internal::IsFreezeWithNonModuleCause(r.quick_answer) || (freezeWithModule && !freezeTop)) {
+    if (internal::IsFreezeWithNonModuleCause(r.quick_answer) ||
+        (freezeWithModule && !freezeTop && r.quick_answer.case_id != "main_thread_waiter")) {
       rpt << (en ? "\nModules on the stack (" : "\n스택에서 본 모듈(") << source
           << (en ? ", not cause candidates):\n" : ", 원인 후보 아님):\n");
     } else {
