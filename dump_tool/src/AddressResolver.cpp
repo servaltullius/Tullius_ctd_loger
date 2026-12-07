@@ -1,6 +1,6 @@
 #include "AddressResolver.h"
+#include "FileRead.h"
 
-#include <fstream>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -18,14 +18,14 @@ bool AddressResolver::LoadFromJson(
   m_functions.clear();
 
   try {
-    std::ifstream f(jsonPath);
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(jsonPath, /*allowExceptions=*/true);
+    if (!document) {
       if (outStatus) {
         *outStatus = LoadStatus::kFileOpenFailed;
       }
       return false;
     }
-    const auto j = nlohmann::json::parse(f, nullptr, true);
+    const auto& j = *document;
     if (!j.is_object() || !j.contains("game_versions") || !j["game_versions"].is_object()) {
       if (outStatus) {
         *outStatus = LoadStatus::kInvalidJson;

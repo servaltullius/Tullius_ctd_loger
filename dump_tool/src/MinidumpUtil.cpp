@@ -1,4 +1,5 @@
 #include "MinidumpUtil.h"
+#include "FileRead.h"
 
 #include "Mo2Index.h"
 #include "SkyrimDiagLongPath.h"
@@ -9,7 +10,6 @@
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 
 #include <nlohmann/json.hpp>
@@ -17,13 +17,6 @@
 namespace skydiag::dump_tool::minidump {
 
 namespace {
-
-std::wstring LowerCopy(std::wstring_view s)
-{
-  std::wstring out(s);
-  std::transform(out.begin(), out.end(), out.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-  return out;
-}
 
 bool StartsWith(std::wstring_view s, std::wstring_view prefix)
 {
@@ -331,16 +324,14 @@ std::wstring ModulePlusOffsetText(std::wstring_view filename, std::uint64_t offs
 
 bool IsGraphicsRuntimeName(std::wstring_view filename)
 {
-  std::wstring lower(filename);
-  std::transform(lower.begin(), lower.end(), lower.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+  const auto lower = WideLower(filename);
   return lower == L"d3d11.dll" || lower == L"d3d12.dll" || lower == L"dxgi.dll" || lower == L"d3d9.dll" ||
          lower == L"opengl32.dll";
 }
 
 bool IsSystemishModule(std::wstring_view filename)
 {
-  std::wstring lower(filename);
-  std::transform(lower.begin(), lower.end(), lower.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+  const auto lower = WideLower(filename);
 
   const wchar_t* k[] = {
     // Core Windows
@@ -372,7 +363,7 @@ bool IsSystemishModule(std::wstring_view filename)
 
 bool IsLikelyWindowsSystemModulePath(std::wstring_view modulePath)
 {
-  const std::wstring lower = LowerCopy(modulePath);
+  const std::wstring lower = WideLower(modulePath);
   return IsLikelyWindowsSystemModulePathLower(lower);
 }
 
@@ -393,7 +384,7 @@ bool IsLocalFixedDrivePath(std::wstring_view path)
 
 bool IsSystemishModuleAt(std::wstring_view filename, std::wstring_view modulePath)
 {
-  const std::wstring lowerPath = LowerCopy(modulePath);
+  const std::wstring lowerPath = WideLower(modulePath);
   if (IsLikelyWindowsSystemModulePathLower(lowerPath)) {
     return true;
   }
@@ -408,7 +399,7 @@ bool IsSystemishModuleAt(std::wstring_view filename, std::wstring_view modulePat
 
 bool IsPassiveHookModule(std::wstring_view filename)
 {
-  const std::wstring lower = LowerCopy(filename);
+  const std::wstring lower = WideLower(filename);
   return IsSkseModuleLower(lower) || lower == L"crashlogger.dll" || lower == L"crashloggersse.dll" ||
          lower == L"usvfs_x64.dll" || lower == L"uvsfs64.dll";
 }
@@ -426,12 +417,11 @@ void LoadHookFrameworksFromJson(const std::filesystem::path& jsonPath)
   }
 
   try {
-    std::ifstream f(jsonPath);
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(jsonPath, /*allowExceptions=*/true);
+    if (!document) {
       return;
     }
-
-    const auto j = nlohmann::json::parse(f, nullptr, /*allow_exceptions=*/true);
+    const auto& j = *document;
     if (!j.is_object() || !j.contains("frameworks") || !j["frameworks"].is_array()) {
       return;
     }
@@ -449,7 +439,7 @@ void LoadHookFrameworksFromJson(const std::filesystem::path& jsonPath)
       if (it == fw.end() || !it->is_string()) {
         continue;
       }
-      const std::wstring lower = LowerCopy(Utf8ToWide(it->get<std::string>()));
+      const std::wstring lower = WideLower(Utf8ToWide(it->get<std::string>()));
       if (!lower.empty()) {
         loaded.push_back(lower);
       }
@@ -467,7 +457,7 @@ void LoadHookFrameworksFromJson(const std::filesystem::path& jsonPath)
 
 bool IsKnownHookFramework(std::wstring_view filename)
 {
-  const std::wstring lower = LowerCopy(filename);
+  const std::wstring lower = WideLower(filename);
   if (IsSkseModuleLower(lower)) {
     return true;
   }
@@ -482,12 +472,12 @@ bool IsKnownHookFramework(std::wstring_view filename)
 
 bool IsSkseModule(std::wstring_view filename)
 {
-  return IsSkseModuleLower(LowerCopy(filename));
+  return IsSkseModuleLower(WideLower(filename));
 }
 
 std::wstring ExternalSoftwareName(std::wstring_view filename, std::wstring_view modulePath)
 {
-  const std::wstring lowerPath = LowerCopy(modulePath);
+  const std::wstring lowerPath = WideLower(modulePath);
   if (IsLikelyWindowsSystemModulePathLower(lowerPath)) {
     return {};
   }
@@ -507,7 +497,7 @@ std::wstring ExternalSoftwareName(std::wstring_view filename, std::wstring_view 
     { L"rtsshooks64.dll", L"RivaTuner Statistics Server" },
     { L"graphics-hook64.dll", L"OBS Studio" },
   };
-  const std::wstring lowerName = LowerCopy(filename);
+  const std::wstring lowerName = WideLower(filename);
   for (const auto& dll : kNamedDlls) {
     if (lowerName == dll.filename) {
       return std::wstring(dll.software);
@@ -719,13 +709,13 @@ std::vector<ThreadRecord> LoadThreads(void* dumpBase, std::uint64_t dumpSize)
   return out;
 }
 
-bool ReadThreadContextWin64(void* dumpBase, std::uint64_t dumpSize, const ThreadRecord& tr, CONTEXT& out)
+bool TryReadContextFromLocation(void* dumpBase, std::uint64_t dumpSize, const MINIDUMP_LOCATION_DESCRIPTOR& loc, CONTEXT& out)
 {
   if (!dumpBase) {
     return false;
   }
-  const std::uint64_t rva = static_cast<std::uint64_t>(tr.context.Rva);
-  const std::uint64_t sz = static_cast<std::uint64_t>(tr.context.DataSize);
+  const std::uint64_t rva = static_cast<std::uint64_t>(loc.Rva);
+  const std::uint64_t sz = static_cast<std::uint64_t>(loc.DataSize);
   if (rva == 0 || sz == 0 || rva > dumpSize || sz > (dumpSize - rva)) {
     return false;
   }
@@ -735,6 +725,11 @@ bool ReadThreadContextWin64(void* dumpBase, std::uint64_t dumpSize, const Thread
   std::memset(&out, 0, sizeof(out));
   std::memcpy(&out, base + rva, copyN);
   return true;
+}
+
+bool ReadThreadContextWin64(void* dumpBase, std::uint64_t dumpSize, const ThreadRecord& tr, CONTEXT& out)
+{
+  return TryReadContextFromLocation(dumpBase, dumpSize, tr.context, out);
 }
 
 bool GetThreadContextBytes(

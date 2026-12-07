@@ -269,19 +269,6 @@ std::vector<DumpImageData::Export> DumpImageData::ReadExports(
   return exports;
 }
 
-void AddDumpExportSymbols(const SymSession& session, const DumpImageData& images)
-{
-  if (!session.ok || !session.process) {
-    return;
-  }
-  for (const auto* module : session.virtualModules) {
-    for (const auto& item : images.ReadExports(*module)) {
-      std::wstring name(item.name.begin(), item.name.end());
-      SymAddSymbolW(session.process, module->base, name.c_str(), module->base + item.rva, item.size, 0);
-    }
-  }
-}
-
 void EnsureDumpExportSymbolsForAddresses(
   const SymSession& session,
   const DumpImageData& images,

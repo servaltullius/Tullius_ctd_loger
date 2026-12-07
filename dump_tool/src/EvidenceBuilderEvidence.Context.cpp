@@ -48,8 +48,8 @@ std::wstring DescribeCaptureProfileEvidence(const AnalysisResult& r, bool en)
     return {};
   }
 
-  const std::wstring captureKind = ToWideAscii(r.incident_capture_kind);
-  const std::wstring baseMode = ToWideAscii(r.incident_capture_profile_base_mode);
+  const std::wstring captureKind = WidenBytes(r.incident_capture_kind);
+  const std::wstring baseMode = WidenBytes(r.incident_capture_profile_base_mode);
   const auto capabilityParts = CollectCaptureProfileCapabilities(r);
   const std::wstring capabilitySummary = JoinList(capabilityParts, capabilityParts.size(), L", ");
   if (r.incident_capture_kind == "crash_recapture") {
@@ -69,7 +69,7 @@ std::wstring DescribeCaptureProfileEvidence(const AnalysisResult& r, bool en)
         L", " + capabilitySummary + L").");
 }
 
-static std::wstring DescribeRecaptureReason(std::string_view reasonId, bool en)
+std::wstring DescribeRecaptureReason(std::string_view reasonId, bool en)
 {
   if (reasonId == "unknown_fault_module") {
     return en ? L"unknown fault module" : L"fault module 미확정";
@@ -98,13 +98,13 @@ static std::wstring DescribeRecaptureReason(std::string_view reasonId, bool en)
   if (reasonId == "freeze_candidate_weak") {
     return en ? L"freeze candidate weak" : L"프리징 후보 약함";
   }
-  return ToWideAscii(reasonId);
+  return WidenBytes(reasonId);
 }
 
 std::wstring DescribeRecaptureEvaluationEvidence(const AnalysisResult& r, bool en)
 {
   std::vector<std::wstring> parts;
-  parts.push_back(L"target_profile=" + ToWideAscii(r.incident_recapture_target_profile));
+  parts.push_back(L"target_profile=" + WidenBytes(r.incident_recapture_target_profile));
   parts.push_back(L"escalation_level=" +
                   std::to_wstring(r.incident_recapture_escalation_level));
   if (!r.incident_recapture_reasons.empty()) {
@@ -161,7 +161,19 @@ std::wstring DescribeFreezeSupportQuality(std::string_view supportQuality, bool 
   return en ? L"unknown capture quality" : L"캡처 품질 정보 없음";
 }
 
-static bool HasDenseFirstChanceLoadingWindow(const FirstChanceSummary& summary)
+bool CandidateHasScorableFirstChanceSupport(const AnalysisResult& r, const ActionableCandidate& candidate)
+{
+  return CandidateHasFamily(candidate, "first_chance_context") &&
+         HasScorableFirstChanceContext(r.first_chance_summary);
+}
+
+bool CandidateHasScorableHistorySupport(const AnalysisResult& r, const ActionableCandidate& candidate)
+{
+  return CandidateHasFamily(candidate, "history_repeat") &&
+         (r.history_correlation.count > 1 || !r.bucket_candidate_repeats.empty());
+}
+
+bool HasDenseFirstChanceLoadingWindow(const FirstChanceSummary& summary)
 {
   return summary.recent_count >= 3u &&
          summary.loading_window_count >= 2u &&
@@ -233,7 +245,7 @@ void BuildHistoryEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     e.title = ctx.en ? L"Repeated crash pattern" : L"반복 크래시 패턴";
     // No fixed buffer: first_seen is read back from crash_history.json.
     const std::wstring count = std::to_wstring(r.history_correlation.count);
-    const std::wstring firstSeen = ToWideAscii(r.history_correlation.first_seen);
+    const std::wstring firstSeen = WidenBytes(r.history_correlation.first_seen);
     e.details = ctx.en
       ? (L"Same bucket_key matched " + count + L" times (first: " + firstSeen + L")")
       : (L"동일 패턴이 " + count + L"회 발생 (최초: " + firstSeen + L")");

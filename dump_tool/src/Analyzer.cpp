@@ -9,7 +9,6 @@
 #include "FreezeCandidateConsensus.h"
 #include "GraphicsInjectionDiag.h"
 #include "MainThreadWait.h"
-#include "OutputWriterInternals.h"
 #include "TroubleshootingGuide.h"
 #include "CrashLogger.h"
 #include "CrashLoggerParseCore.h"
@@ -32,18 +31,10 @@
 #include <algorithm>
 #include <cwctype>
 #include <cstddef>
-#include <cctype>
-#include <chrono>
 #include <ctime>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <functional>
-#include <limits>
-#include <map>
 #include <optional>
-#include <sstream>
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
@@ -68,6 +59,8 @@ using skydiag::dump_tool::minidump::MappedFile;
 using skydiag::dump_tool::minidump::ModuleInfo;
 using skydiag::dump_tool::minidump::ReadStreamSized;
 using skydiag::dump_tool::minidump::WideLower;
+
+namespace {
 
 std::string NowIso8601Utc()
 {
@@ -107,30 +100,18 @@ std::uint32_t CrashLoggerRankBonus(std::size_t rank)
   return kCrashLoggerBonusDeep;
 }
 
-std::wstring NormalizeCrashLoggerModuleFilename(std::wstring_view module)
+std::uint32_t ScalePromotionByDepth(std::uint32_t base, std::size_t depth)
 {
-  if (module.empty()) {
-    return {};
+  if (depth <= 2u) {
+    return base;
   }
-
-  const std::size_t pathPos = module.find_last_of(L"\\/");
-  if (pathPos == std::wstring_view::npos) {
-    return std::wstring(module);
+  if (depth <= 5u) {
+    return (base * 3u) / 5u;
   }
-
-  return std::wstring(module.substr(pathPos + 1));
-}
-
-std::wstring CanonicalizeCrashLoggerFrameModule(
-  std::string_view moduleUtf8,
-  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower)
-{
-  const std::wstring module = NormalizeCrashLoggerModuleFilename(Utf8ToWide(std::string(moduleUtf8)));
-  const std::wstring key = WideLower(module);
-  if (const auto it = canonicalByFilenameLower.find(key); it != canonicalByFilenameLower.end()) {
-    return it->second;
+  if (depth <= internal::policy::kMaxActionableFrameDepth) {
+    return std::max<std::uint32_t>(base / 5u, 4u);
   }
-  return module;
+  return 0u;
 }
 
 bool CanPromoteCrashLoggerFrameModule(std::wstring_view module)
@@ -148,7 +129,7 @@ bool IsCrashLoggerFrameModuleLoadedFromSystemPath(
   std::wstring_view module,
   const std::unordered_set<std::wstring>& systemOrExternalLower)
 {
-  const std::wstring key = WideLower(NormalizeCrashLoggerModuleFilename(module));
+  const std::wstring key = WideLower(internal::NormalizeCrashLoggerModuleFilename(module));
   return !key.empty() && systemOrExternalLower.contains(key);
 }
 
@@ -190,26 +171,6 @@ void DowngradeCrashLoggerLogForOtherLocation(AnalysisResult* out)
     L"; treating the pairing as ambiguous");
 }
 
-// A number the record holds as a non-negative integer; nothing for a missing
-// key, null or another type, which must not match a zero address or thread.
-std::optional<std::uint64_t> JsonUnsigned(const nlohmann::json& obj, const char* key)
-{
-  if (!obj.is_object()) {
-    return std::nullopt;
-  }
-  const auto it = obj.find(key);
-  if (it == obj.end()) {
-    return std::nullopt;
-  }
-  if (it->is_number_unsigned()) {
-    return it->get<std::uint64_t>();
-  }
-  if (it->is_number_integer() && it->get<std::int64_t>() >= 0) {
-    return static_cast<std::uint64_t>(it->get<std::int64_t>());
-  }
-  return std::nullopt;
-}
-
 // ADR-0036 addendum: the record the helper wrote beside B's dump
 // (CrashCapture.cpp), when it is about this pair: B's address and thread, and
 // A's (its "a"), all present. It gives when B reached the top-level filter,
@@ -233,10 +194,10 @@ void ReadSecondFaultRecord(const std::filesystem::path& recordPath, IncidentSeco
   const auto first = record.is_object() ? record.find("a") : record.end();
   if (!record.is_object() || first == record.end() ||
       JsonValueOr(record, "schema", std::string{}) != "skydiag.second_fault.v1" ||
-      JsonUnsigned(record, "exception_addr") != second.address ||
-      JsonUnsigned(record, "faulting_tid") != std::uint64_t{ second.tid } ||
-      JsonUnsigned(*first, "exception_addr") != out.exc_addr ||
-      JsonUnsigned(*first, "faulting_tid") != std::uint64_t{ out.exc_tid }) {
+      JsonUnsigned(record, "exception_addr", /*allowSigned=*/true) != second.address ||
+      JsonUnsigned(record, "faulting_tid", /*allowSigned=*/true) != std::uint64_t{ second.tid } ||
+      JsonUnsigned(*first, "exception_addr", /*allowSigned=*/true) != out.exc_addr ||
+      JsonUnsigned(*first, "faulting_tid", /*allowSigned=*/true) != std::uint64_t{ out.exc_tid }) {
     return;
   }
   if (JsonValueOr(record, "resumed", false)) {
@@ -251,7 +212,7 @@ void ReadSecondFaultRecord(const std::filesystem::path& recordPath, IncidentSeco
       firstMs = event.t_ms;
     }
   }
-  const auto qpc = JsonUnsigned(record, "qpc");
+  const auto qpc = JsonUnsigned(record, "qpc", /*allowSigned=*/true);
   if (out.blackbox_qpc_freq == 0u || !firstMs || !qpc || *qpc == 0u || *qpc < out.blackbox_start_qpc) {
     return;
   }
@@ -266,8 +227,7 @@ bool CrashLoggerExceptionModuleIsMod(
   std::wstring_view location, std::uint64_t address, const std::vector<ModuleInfo>& allModules)
 {
   const auto isCrashLoggerOrGraphicsDriver = [](std::wstring_view filename) {
-    const auto lower = WideLower(filename);
-    return lower == L"crashlogger.dll" || lower == L"crashloggersse.dll" || IsGraphicsDriverModule(filename);
+    return internal::IsCrashLoggerModuleName(filename) || IsGraphicsDriverModule(filename);
   };
   const auto isModModule = [&](const ModuleInfo& m) {
     return !m.is_systemish && m.external_software.empty() && !m.is_game_exe && !m.is_known_hook_framework &&
@@ -283,7 +243,7 @@ bool CrashLoggerExceptionModuleIsMod(
   if (plus == std::wstring_view::npos) {
     return false;
   }
-  const std::wstring module = NormalizeCrashLoggerModuleFilename(location.substr(0, plus));
+  const std::wstring module = internal::NormalizeCrashLoggerModuleFilename(location.substr(0, plus));
   const std::wstring key = WideLower(module);
   bool loaded = false;
   for (const auto& m : allModules) {
@@ -299,6 +259,8 @@ bool CrashLoggerExceptionModuleIsMod(
                     !IsExternalSoftwareModule(module) && !IsKnownHookFramework(module) &&
                     !IsGameExeModule(module) && !isCrashLoggerOrGraphicsDriver(module));
 }
+
+}  // namespace
 
 bool internal::CrashLoggerShowsLaterCrash(const AnalysisResult& r, bool nameHang)
 {
@@ -371,8 +333,10 @@ void IntegrateCrashLoggerFrameSignals(
       systemOrExternalLower.insert(WideLower(loaded.filename));
     }
   }
-  const auto isLoadedFromSystemPath = [&](std::wstring_view module) {
-    return IsCrashLoggerFrameModuleLoadedFromSystemPath(module, systemOrExternalLower);
+  const auto promotable = [&](std::wstring_view module, bool inSystemNamedMod) {
+    return inSystemNamedMod ||
+           (CanPromoteCrashLoggerFrameModule(module) &&
+            !IsCrashLoggerFrameModuleLoadedFromSystemPath(module, systemOrExternalLower));
   };
 
   // An ENB/ReShade d3d11.dll or dxgi.dll outside Windows is a mod (review H4).
@@ -388,16 +352,16 @@ void IntegrateCrashLoggerFrameSignals(
   const auto& rawSignals = *rawSignalsPtr;
   if (!rawSignals.direct_fault_module.empty()) {
     out->crash_logger_direct_fault_module =
-      CanonicalizeCrashLoggerFrameModule(rawSignals.direct_fault_module, canonicalByFilenameLower);
+      internal::CanonicalizeCrashLoggerModule(rawSignals.direct_fault_module, canonicalByFilenameLower);
   }
   if (!rawSignals.first_actionable_probable_module.empty()) {
     out->crash_logger_first_actionable_probable_module =
-      CanonicalizeCrashLoggerFrameModule(rawSignals.first_actionable_probable_module, canonicalByFilenameLower);
+      internal::CanonicalizeCrashLoggerModule(rawSignals.first_actionable_probable_module, canonicalByFilenameLower);
     out->crash_logger_first_actionable_probable_depth = rawSignals.first_actionable_probable_depth;
   }
   if (!rawSignals.probable_streak_module.empty()) {
     out->crash_logger_probable_streak_module =
-      CanonicalizeCrashLoggerFrameModule(rawSignals.probable_streak_module, canonicalByFilenameLower);
+      internal::CanonicalizeCrashLoggerModule(rawSignals.probable_streak_module, canonicalByFilenameLower);
     out->crash_logger_probable_streak_start_depth = rawSignals.probable_streak_start_depth;
   }
   out->crash_logger_probable_streak_length = rawSignals.probable_streak_length;
@@ -407,9 +371,8 @@ void IntegrateCrashLoggerFrameSignals(
   // no actionable frame or streak at all, so rescan the probable stack with
   // loaded-path and hook-framework knowledge.
   bool firstActionableInSystemNamedMod = rawSignals.first_actionable_probable_in_system_named_mod;
-  if (!firstActionableInSystemNamedMod && !out->crash_logger_first_actionable_probable_module.empty() &&
-      (isLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module) ||
-       !CanPromoteCrashLoggerFrameModule(out->crash_logger_first_actionable_probable_module))) {
+  if (!out->crash_logger_first_actionable_probable_module.empty() &&
+      !promotable(out->crash_logger_first_actionable_probable_module, firstActionableInSystemNamedMod)) {
     out->crash_logger_first_actionable_probable_module.clear();
     out->crash_logger_first_actionable_probable_depth = 0u;
     for (std::size_t i = 0; i < rawSignals.probable_modules_in_order.size(); ++i) {
@@ -418,13 +381,11 @@ void IntegrateCrashLoggerFrameSignals(
       const bool inSystemNamedMod =
         i < rawSignals.probable_frame_in_system_named_mod.size() && rawSignals.probable_frame_in_system_named_mod[i];
       const auto module =
-        CanonicalizeCrashLoggerFrameModule(rawSignals.probable_modules_in_order[i], canonicalByFilenameLower);
+        internal::CanonicalizeCrashLoggerModule(rawSignals.probable_modules_in_order[i], canonicalByFilenameLower);
       if (threadEntryHook || module.empty()) {
         continue;
       }
-      const bool pluginFrame = inSystemNamedMod ||
-        (CanPromoteCrashLoggerFrameModule(module) &&
-         !isLoadedFromSystemPath(module));
+      const bool pluginFrame = promotable(module, inSystemNamedMod);
       if (pluginFrame) {
         out->crash_logger_first_actionable_probable_module = module;
         out->crash_logger_first_actionable_probable_depth =
@@ -435,9 +396,8 @@ void IntegrateCrashLoggerFrameSignals(
     }
   }
   bool probableStreakInSystemNamedMod = rawSignals.probable_streak_in_system_named_mod;
-  if ((!probableStreakInSystemNamedMod && !out->crash_logger_probable_streak_module.empty() &&
-       (isLoadedFromSystemPath(out->crash_logger_probable_streak_module) ||
-        !CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module))) ||
+  if ((!out->crash_logger_probable_streak_module.empty() &&
+      !promotable(out->crash_logger_probable_streak_module, probableStreakInSystemNamedMod)) ||
       (!out->crash_logger_probable_streak_module.empty() &&
        out->crash_logger_probable_streak_start_depth > internal::policy::kMaxActionableFrameDepth)) {
     out->crash_logger_probable_streak_module.clear();
@@ -457,14 +417,12 @@ void IntegrateCrashLoggerFrameSignals(
       const bool inSystemNamedMod =
         i < rawSignals.probable_frame_in_system_named_mod.size() && rawSignals.probable_frame_in_system_named_mod[i];
       const auto module =
-        CanonicalizeCrashLoggerFrameModule(rawSignals.probable_modules_in_order[i], canonicalByFilenameLower);
+        internal::CanonicalizeCrashLoggerModule(rawSignals.probable_modules_in_order[i], canonicalByFilenameLower);
       const std::size_t frameDepth =
         i < rawSignals.probable_frame_depths.size() ? rawSignals.probable_frame_depths[i] : i;
       const bool promotableFrame = !threadEntryHook && !module.empty() &&
         frameDepth <= internal::policy::kMaxActionableFrameDepth &&
-        (inSystemNamedMod ||
-         (CanPromoteCrashLoggerFrameModule(module) &&
-          !isLoadedFromSystemPath(module)));
+        promotable(module, inSystemNamedMod);
       if (!promotableFrame) {
         currentLower.clear();
         currentModule.clear();
@@ -499,7 +457,7 @@ void IntegrateCrashLoggerFrameSignals(
   // modules from its suspects.
   if (!out->crash_logger_pairing_ambiguous) {
     for (const auto& hook : rawSignals.thread_entry_hook_modules) {
-      const auto module = CanonicalizeCrashLoggerFrameModule(hook, canonicalByFilenameLower);
+      const auto module = internal::CanonicalizeCrashLoggerModule(hook, canonicalByFilenameLower);
       if (std::find(out->thread_entry_hook_modules.begin(), out->thread_entry_hook_modules.end(), module) ==
           out->thread_entry_hook_modules.end()) {
         out->thread_entry_hook_modules.push_back(module);
@@ -512,44 +470,26 @@ void IntegrateCrashLoggerFrameSignals(
   // Frames deeper than kMaxActionableFrameDepth sit in outer dispatch / main-loop
   // hooks below the engine stack and must not be promoted as actionable leads.
   out->crash_logger_direct_fault_eligible =
-    rawSignals.direct_fault_in_system_named_mod ||
-    (CanPromoteCrashLoggerFrameModule(out->crash_logger_direct_fault_module) &&
-     !isLoadedFromSystemPath(out->crash_logger_direct_fault_module));
+    promotable(out->crash_logger_direct_fault_module, rawSignals.direct_fault_in_system_named_mod);
   out->crash_logger_first_actionable_probable_eligible =
     (out->crash_logger_first_actionable_probable_depth <= internal::policy::kMaxActionableFrameDepth) &&
-    (firstActionableInSystemNamedMod ||
-     (CanPromoteCrashLoggerFrameModule(out->crash_logger_first_actionable_probable_module) &&
-      !isLoadedFromSystemPath(out->crash_logger_first_actionable_probable_module)));
+    promotable(out->crash_logger_first_actionable_probable_module, firstActionableInSystemNamedMod);
   out->crash_logger_probable_streak_eligible =
     (out->crash_logger_probable_streak_length >= 2u) &&
     (out->crash_logger_probable_streak_start_depth <= internal::policy::kMaxActionableFrameDepth) &&
-    (probableStreakInSystemNamedMod ||
-     (CanPromoteCrashLoggerFrameModule(out->crash_logger_probable_streak_module) &&
-      !isLoadedFromSystemPath(out->crash_logger_probable_streak_module)));
+    promotable(out->crash_logger_probable_streak_module, probableStreakInSystemNamedMod);
 
-  const auto scalePromotionByDepth = [](std::uint32_t base, std::size_t depth) -> std::uint32_t {
-    if (depth <= 2u) {
-      return base;
-    }
-    if (depth <= 5u) {
-      return (base * 3u) / 5u;
-    }
-    if (depth <= internal::policy::kMaxActionableFrameDepth) {
-      return std::max<std::uint32_t>(base / 5u, 4u);
-    }
-    return 0u;
-  };
   out->crash_logger_frame_signal_strength = 0;
   if (out->crash_logger_direct_fault_eligible) {
     out->crash_logger_frame_signal_strength += kCrashLoggerDirectFaultPromotion;
   }
   if (out->crash_logger_first_actionable_probable_eligible) {
     out->crash_logger_frame_signal_strength +=
-      scalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth);
+      ScalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth);
   }
   if (out->crash_logger_probable_streak_eligible) {
     out->crash_logger_frame_signal_strength +=
-      scalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth);
+      ScalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth);
   }
 }
 
@@ -637,25 +577,13 @@ void ApplyCrashLoggerCorroborationToSuspects(
       continue;
     }
 
-    const auto scalePromotionByDepth = [](std::uint32_t base, std::size_t depth) -> std::uint32_t {
-      if (depth <= 2u) {
-        return base;
-      }
-      if (depth <= 5u) {
-        return (base * 3u) / 5u;
-      }
-      if (depth <= internal::policy::kMaxActionableFrameDepth) {
-        return std::max<std::uint32_t>(base / 5u, 4u);
-      }
-      return 0u;
-    };
     CrashLoggerFramePromotion promotion{};
     promotion.directFaultPromotion = directFaultMatches ? kCrashLoggerDirectFaultPromotion : 0u;
     promotion.firstActionablePromotion = firstActionableMatches
-      ? scalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth)
+      ? ScalePromotionByDepth(kCrashLoggerFirstActionablePromotion, out->crash_logger_first_actionable_probable_depth)
       : 0u;
     promotion.probableStreakPromotion = probableStreakMatches
-      ? scalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth)
+      ? ScalePromotionByDepth(kCrashLoggerProbableStreakPromotion, out->crash_logger_probable_streak_start_depth)
       : 0u;
     promotion.cppExceptionSupport = cppModuleMatches ? kCrashLoggerCppExceptionSupport : 0u;
     promotion.topModuleRankBonus = matchedRank ? CrashLoggerRankBonus(*matchedRank) : 0u;

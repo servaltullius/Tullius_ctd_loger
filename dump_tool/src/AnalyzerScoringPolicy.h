@@ -87,6 +87,16 @@ constexpr bool ShouldSelectStackwalkCandidate(
   return candidateScore > currentScore;
 }
 
+struct HookFallbackThresholds
+{
+  std::uint32_t nearTie;
+  std::uint32_t passiveMinScore;
+  std::uint32_t otherMinScore;
+};
+
+inline constexpr HookFallbackThresholds kStackScanHookFallback{ 8u, 8u, 16u };
+inline constexpr HookFallbackThresholds kCallstackHookFallback{ 4u, 4u, 8u };
+
 // A hook-framework frame owner is demoted only when the alternative has its
 // own meaningful evidence and is close enough to the original score.
 constexpr bool ShouldPromoteHookFallback(

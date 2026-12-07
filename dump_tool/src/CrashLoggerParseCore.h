@@ -1,5 +1,7 @@
 #pragma once
 
+#include "I18nCore.h"
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -112,7 +114,7 @@ struct EspRefEntry {
 
 // ── String utilities ──
 
-std::string AsciiLower(std::string_view s);
+using i18n::AsciiLower;
 CrashLoggerArtifactKind ClassifyCrashLoggerArtifactNameAscii(std::string_view filename);
 std::string_view TrimLeftAscii(std::string_view s);
 std::string_view TrimRightAscii(std::string_view s);

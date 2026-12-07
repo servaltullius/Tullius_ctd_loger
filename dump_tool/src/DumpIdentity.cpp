@@ -152,29 +152,6 @@ std::string DumpIdentity::StorageMetadataKey() const
   return out.str();
 }
 
-bool ReadDumpFileMetadata(
-  void* dumpFileHandle,
-  std::uint64_t* sizeBytes,
-  std::uint64_t* lastWriteTimeUtc100ns,
-  std::wstring* err)
-{
-  DumpHandleMetadata metadata{};
-  if (!ReadDumpHandleMetadata(dumpFileHandle, &metadata, err)) {
-    return false;
-  }
-
-  if (sizeBytes) {
-    *sizeBytes = metadata.size_bytes;
-  }
-  if (lastWriteTimeUtc100ns) {
-    *lastWriteTimeUtc100ns = metadata.last_write_time_utc_100ns;
-  }
-  if (err) {
-    err->clear();
-  }
-  return true;
-}
-
 bool ComputeDumpIdentity(
   void* dumpFileHandle,
   const void* mappedBytes,

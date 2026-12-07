@@ -19,7 +19,8 @@ namespace {
 
 using skydiag::dump_tool::AnalysisResult;
 using skydiag::dump_tool::BuildEvidenceAndSummary;
-using skydiag::dump_tool::ParseCrashLoggerTopModules;
+using skydiag::dump_tool::ParseCrashLoggerTopModulesFromSignals;
+using skydiag::dump_tool::crashlogger_core::ParseCrashLoggerFrameSignalsAscii;
 using skydiag::dump_tool::SuspectItem;
 using skydiag::dump_tool::minidump::ExternalSoftwareName;
 namespace i18n = skydiag::dump_tool::i18n;
@@ -88,7 +89,7 @@ void TestCrashLoggerStackSkipsIt()
     "\t[ 3] 0x00007FF612340004 SkyrimSE.exe+00000004\n"
     "\n"
     "REGISTERS:\n";
-  const auto modules = ParseCrashLoggerTopModules(log, std::unordered_map<std::wstring, std::wstring>{}, {});
+  const auto modules = ParseCrashLoggerTopModulesFromSignals(log, ParseCrashLoggerFrameSignalsAscii(log), {});
   Require(!modules.empty() && modules.front() == L"ExampleMod.dll", "the mod DLL leads");
   for (const auto& module : modules) {
     Require(module != L"NvTelemetryBridge64.dll", "the NVIDIA DLL is no suspect");

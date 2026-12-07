@@ -1,4 +1,6 @@
 #include "OutputWriterInternals.h"
+#include "TextFormat.h"
+#include "FileRead.h"
 #include "DumpIdentity.h"
 #include "SkyrimDiagLongPath.h"
 #include "Utf.h"
@@ -21,23 +23,6 @@
 #include <nlohmann/json.hpp>
 
 namespace skydiag::dump_tool::internal::output_writer {
-
-bool ReadTextFileUtf8(const std::filesystem::path& path, std::string* out)
-{
-  if (out) {
-    out->clear();
-  }
-  std::ifstream in(skydiag::PathForIo(path), std::ios::binary);
-  if (!in) {
-    return false;
-  }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  if (out) {
-    *out = ss.str();
-  }
-  return true;
-}
 
 namespace {
 
@@ -275,26 +260,6 @@ std::optional<std::wstring> TryExtractTimestampTokenW(std::wstring_view s)
 
 }  // namespace
 
-std::wstring JoinList(const std::vector<std::wstring>& items, std::size_t maxN, std::wstring_view sep)
-{
-  if (items.empty() || maxN == 0) {
-    return {};
-  }
-  const std::size_t n = std::min<std::size_t>(items.size(), maxN);
-  std::wstring out;
-  for (std::size_t i = 0; i < n; i++) {
-    if (i > 0) {
-      out += sep;
-    }
-    out += items[i];
-  }
-  if (items.size() > n) {
-    out += sep;
-    out += L"...";
-  }
-  return out;
-}
-
 bool WriteTextUtf8(const std::filesystem::path& path, const std::string& content, std::wstring* err)
 {
   // The copies under .skydiag-analysis\<sha256>\<key>\ pass MAX_PATH below
@@ -512,7 +477,7 @@ void LoadExistingSummaryTriage(
   *triage = DefaultTriageFields();
   std::string existingText;
   const auto statePath = TriageStatePath(outBase, identity);
-  if (!statePath.empty() && ReadTextFileUtf8(statePath, &existingText)) {
+  if (!statePath.empty() && ReadTextFileUtf8(skydiag::PathForIo(statePath), &existingText)) {
     const auto state = nlohmann::json::parse(existingText, nullptr, false);
     if (!state.is_discarded() && MergeIdentityBoundTriage(state, identity, triage)) {
       return;
@@ -520,7 +485,7 @@ void LoadExistingSummaryTriage(
   }
 
   existingText.clear();
-  if (!ReadTextFileUtf8(summaryPath, &existingText)) {
+  if (!ReadTextFileUtf8(skydiag::PathForIo(summaryPath), &existingText)) {
     return;
   }
   const auto existing = nlohmann::json::parse(existingText, nullptr, false);
@@ -743,7 +708,7 @@ bool TryLoadIncidentManifestJson(const std::filesystem::path& path, nlohmann::js
     *out = nlohmann::json();
   }
   std::string txt;
-  if (!ReadTextFileUtf8(path, &txt)) {
+  if (!ReadTextFileUtf8(skydiag::PathForIo(path), &txt)) {
     return false;
   }
   const auto j = nlohmann::json::parse(txt, nullptr, false);

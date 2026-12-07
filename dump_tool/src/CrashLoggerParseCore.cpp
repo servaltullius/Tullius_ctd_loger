@@ -10,16 +10,6 @@
 namespace skydiag::dump_tool {
 namespace crashlogger_core {
 
-std::string AsciiLower(std::string_view s)
-{
-  std::string out;
-  out.reserve(s.size());
-  for (const char c : s) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-  }
-  return out;
-}
-
 CrashLoggerArtifactKind ClassifyCrashLoggerArtifactNameAscii(std::string_view filename)
 {
   const auto slash = filename.find_last_of("/\\");
@@ -1780,17 +1770,6 @@ CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8)
 
 namespace {
 
-std::wstring WideAsciiLower(std::wstring_view s)
-{
-  std::wstring out(s);
-  for (auto& ch : out) {
-    if (ch >= L'A' && ch <= L'Z') {
-      ch = static_cast<wchar_t>(ch + (L'a' - L'A'));
-    }
-  }
-  return out;
-}
-
 std::optional<std::uint64_t> ParseHexOffset(std::wstring_view s)
 {
   if (s.size() >= 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X')) {
@@ -1826,7 +1805,7 @@ bool CrashLoggerLocationContradictsDumpFault(
   if (faultModuleFilename.empty()) {
     return false;
   }
-  const std::wstring faultLower = WideAsciiLower(faultModuleFilename);
+  const std::wstring faultLower = i18n::WideAsciiLower(faultModuleFilename);
   if (faultLower == L"crashlogger.dll" || faultLower == L"crashloggersse.dll") {
     return false;
   }
@@ -1846,7 +1825,7 @@ bool CrashLoggerLocationContradictsDumpFault(
   if (module.empty()) {
     return false;
   }
-  return WideAsciiLower(module) != faultLower || *offset != faultModuleOffset;
+  return i18n::WideAsciiLower(module) != faultLower || *offset != faultModuleOffset;
 }
 
 bool CrashLoggerLocationIs(
@@ -1865,7 +1844,7 @@ bool CrashLoggerLocationIs(
     module.remove_prefix(slash + 1);
   }
   return offset && *offset == moduleOffset && !module.empty() &&
-         WideAsciiLower(module) == WideAsciiLower(moduleFilename);
+         i18n::WideAsciiLower(module) == i18n::WideAsciiLower(moduleFilename);
 }
 
 bool IsLocationObjectTypeAscii(std::string_view objType)

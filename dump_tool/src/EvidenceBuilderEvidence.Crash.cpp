@@ -246,10 +246,8 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
   if (r.hook_stub_race.detected) {
     const auto& race = r.hook_stub_race;
-    wchar_t stub[32]{};
-    wchar_t target[32]{};
-    swprintf_s(stub, L"0x%llx", static_cast<unsigned long long>(race.stub_address));
-    swprintf_s(target, L"0x%llx", static_cast<unsigned long long>(race.target_offset));
+    const auto stub = WideHexLower(race.stub_address);
+    const auto target = WideHexLower(race.target_offset);
     const std::wstring callSite = race.call_site.empty()
       ? std::wstring{}
       : (en ? (L" The game call at " + race.call_site + L" was patched to enter it.")
@@ -269,8 +267,7 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
   }
 
   if (!r.stackwalk_truncation.empty()) {
-    wchar_t addr[32]{};
-    swprintf_s(addr, L"0x%llx", static_cast<unsigned long long>(r.stackwalk_truncation_address));
+    const auto addr = WideHexLower(r.stackwalk_truncation_address);
     const std::wstring depth = std::to_wstring(r.stackwalk_truncation_depth);
     std::wstring why;
     if (r.stackwalk_truncation == "no_unwind_info") {
@@ -340,14 +337,9 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     } else if (freezeScan || ctx.mainThreadWaiter) {
       selectedTop = FindFreezeDisplaySuspect(r, ctx);
     } else {
-      selectedTop = &r.suspects.front();
-      if (!IsActionableSuspect(*selectedTop)) {
-        for (const auto& s : r.suspects) {
-          if (IsActionableSuspect(s)) {
-            selectedTop = &s;
-            break;
-          }
-        }
+      selectedTop = FirstActionableSuspect(r);
+      if (!selectedTop) {
+        selectedTop = &r.suspects.front();
       }
     }
 
@@ -384,13 +376,7 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
     std::vector<std::wstring> display;
     auto appendDisplay = [&](const SuspectItem& s) {
-      std::wstring who;
-      if (!s.inferred_mod_name.empty()) {
-        who = s.inferred_mod_name + L" (" + s.module_filename + L")";
-      } else {
-        who = s.module_filename;
-      }
-      display.push_back(who);
+      display.push_back(NameWithFile(s.inferred_mod_name, s.module_filename));
     };
 
     if (selectedTop) {
@@ -627,7 +613,7 @@ void BuildModuleClassificationEvidence(AnalysisResult& r, i18n::Language lang, c
       e.confidence_level = i18n::ConfidenceLevel::kMedium;
       e.confidence = ConfidenceText(lang, e.confidence_level);
       e.title = ctx.en ? L"Game function identified" : L"게임 함수 식별";
-      const std::wstring fn = ToWideAscii(it->second);
+      const std::wstring fn = WidenBytes(it->second);
       e.details = ctx.en
         ? (L"The crash happened in " + fn + L" (" + r.fault_module_plus_offset + L"). "
            L"A game function only shows where it crashed; the cause is usually a mod that called it with bad data.")
@@ -638,10 +624,7 @@ void BuildModuleClassificationEvidence(AnalysisResult& r, i18n::Language lang, c
   }
 
   if (!r.thread_entry_hook_modules.empty()) {
-    std::wstring hooks;
-    for (const auto& module : r.thread_entry_hook_modules) {
-      hooks += (hooks.empty() ? L"" : L", ") + module;
-    }
+    const auto hooks = JoinCommaSeparated(r.thread_entry_hook_modules);
     EvidenceItem e{};
     e.confidence_level = i18n::ConfidenceLevel::kMedium;
     e.confidence = ConfidenceText(lang, e.confidence_level);

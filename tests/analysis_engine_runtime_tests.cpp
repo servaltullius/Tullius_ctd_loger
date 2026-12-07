@@ -1981,6 +1981,7 @@ void TestFirstChanceCtdCandidateSourceContracts()
 {
   const auto root = ProjectRoot();
   const auto candidateBuilder = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderCandidates.cpp");
+  const auto firstChance = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderEvidence.Context.cpp");
   const auto summaryCpp = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderSummary.cpp");
   const auto recommendationCpp = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderRecommendations.cpp");
 
@@ -1988,15 +1989,23 @@ void TestFirstChanceCtdCandidateSourceContracts()
                  "CTD candidate aggregation must add a first_chance_context family.");
   AssertContains(candidateBuilder, "repeated_signature_count > 0u",
                  "CTD first-chance candidate boosts must require repeated suspicious signatures.");
-  AssertContains(candidateBuilder, "loading_window_count",
-                 "CTD first-chance candidate boosts must consider dense loading-window activity.");
+  AssertContains(candidateBuilder, "HasDenseFirstChanceLoadingWindow(summary)",
+                 "CTD candidates must use the common dense loading-window check.");
+  const auto denseLoading = skydiag::tests::source_guard::ExtractFunctionBody(
+    firstChance, "bool HasDenseFirstChanceLoadingWindow(");
+  AssertContains(denseLoading, "return summary.recent_count >= 3u &&",
+                 "Dense first-chance context must require at least three recent exceptions.");
+  AssertContains(denseLoading, "summary.loading_window_count >= 2u &&",
+                 "Dense first-chance context must require at least two exceptions in the loading window.");
   AssertContains(candidateBuilder, "recent_non_system_modules",
                  "CTD first-chance candidate boosts must link via repeated non-system modules.");
   AssertContains(candidateBuilder, "ctx.isGameExe || ctx.isSystem",
                  "CTD first-chance candidate boosts must be limited to EXE/system victims.");
   AssertNotContains(candidateBuilder, "existing object-ref/stack/resource candidate already present",
                     "CTD first-chance linkage must come from DLL/mod/plugin matches, not generic candidate presence.");
-  AssertContains(summaryCpp, "first_chance_context",
+  AssertContains(summaryCpp, "CandidateHasScorableFirstChanceSupport(",
+                 "The summary must use the shared first-chance support check.");
+  AssertContains(firstChance, "first_chance_context",
                  "Summary family labels must include first_chance_context when it supports a CTD candidate.");
   AssertContains(recommendationCpp, "first-chance",
                  "Recommendations must explain repeated first-chance context for boosted CTD candidates.");

@@ -10,38 +10,6 @@
 namespace skydiag::dump_tool::internal {
 namespace {
 
-std::wstring DecodePackedShortText(const EventRow& event)
-{
-  char buf[24]{};
-  std::memcpy(buf, &event.b, sizeof(event.b));
-  std::memcpy(buf + sizeof(event.b), &event.c, sizeof(event.c));
-  std::memcpy(buf + sizeof(event.b) + sizeof(event.c), &event.d, sizeof(event.d));
-  buf[23] = '\0';
-
-  std::size_t len = 0;
-  while (len < sizeof(buf) && buf[len] != '\0') {
-    ++len;
-  }
-  if (len == 0) {
-    return {};
-  }
-
-  std::wstring out;
-  out.reserve(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(buf[i])));
-  }
-  return out;
-}
-
-bool IsActionableModuleName(const std::wstring& moduleName)
-{
-  return !moduleName.empty() &&
-         !minidump::IsSystemishModule(moduleName) &&
-         !minidump::IsExternalSoftwareModule(moduleName) &&
-         !minidump::IsGameExeModule(moduleName);
-}
-
 std::uint64_t FirstChanceSignature(const EventRow& event, const std::wstring& moduleName)
 {
   std::uint64_t signature = event.a;
@@ -84,7 +52,7 @@ FirstChanceSummary BuildFirstChanceSummary(
       ++summary.loading_window_count;
     }
 
-    const auto moduleName = DecodePackedShortText(event);
+    const auto moduleName = DecodePackedShortText(event.b, event.c, event.d);
     ++signatureHits[FirstChanceSignature(event, moduleName)];
     if (IsActionableModuleName(moduleName)) {
       ++moduleHits[moduleName];

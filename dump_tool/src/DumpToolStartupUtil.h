@@ -2,7 +2,11 @@
 // Shared helpers for DumpToolCliMain.cpp and NativeApi.cpp.
 // Windows-only: uses GetEnvironmentVariableW, GetModuleFileNameW.
 
+#include "Analyzer.h"
+
 #include <Windows.h>
+
+#include <optional>
 
 #include <cwctype>
 #include <filesystem>
@@ -75,14 +79,43 @@ inline std::wstring ReadEnvString(const wchar_t* key)
   return value;
 }
 
-inline std::wstring GetCurrentExeDir()
+inline std::filesystem::path GetCurrentExeDir()
 {
   std::vector<wchar_t> buf(32768, L'\0');
   const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
   if (n == 0 || n >= buf.size()) {
     return {};
   }
-  return std::filesystem::path(std::wstring_view(buf.data(), n)).parent_path().wstring();
+  return std::filesystem::path(std::wstring_view(buf.data(), n)).parent_path();
+}
+
+inline AnalyzeOptions BuildAnalyzeOptions(
+  std::wstring_view languageToken, std::wstring_view outDir, bool debug,
+  std::optional<bool> allowOnlineSymbols = std::nullopt)
+{
+  AnalyzeOptions opt{};
+  opt.debug = debug;
+  opt.redact_paths = !debug;
+  opt.allow_online_symbols = allowOnlineSymbols
+    ? *allowOnlineSymbols
+    : ReadEnvBool(L"SKYRIMDIAG_ALLOW_ONLINE_SYMBOLS", false);
+  // Headless runs without a language follow the same Windows display language
+  // as the viewer.
+  opt.language = languageToken.empty()
+    ? i18n::LanguageFromWindowsUiLangId(GetUserDefaultUILanguage())
+    : i18n::ParseLanguageTokenAscii(ToAscii(languageToken));
+  const auto exeDir = GetCurrentExeDir();
+  if (!exeDir.empty()) {
+    opt.data_dir = (exeDir / L"data").wstring();
+  }
+  if (!outDir.empty()) {
+    opt.output_dir = outDir;
+  }
+  const auto gameVersion = ReadEnvString(L"SKYRIMDIAG_GAME_VERSION");
+  if (!gameVersion.empty()) {
+    opt.game_version = ToAscii(gameVersion);
+  }
+  return opt;
 }
 
 }  // namespace skydiag::dump_tool::startup
