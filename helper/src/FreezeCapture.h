@@ -67,4 +67,21 @@ nlohmann::json FreezeManifestContext(
   bool inMenu,
   const FreezeCaptureResult& capture);
 
+void PrintFreezeCapturePaths(
+  const wchar_t* dumpLabel,
+  const std::wstring& dumpPath,
+  const std::filesystem::path& wctPath);
+
+void LogFreezeCapturePaths(
+  const std::filesystem::path& outBase,
+  const wchar_t* dumpLabel,
+  const std::wstring& dumpPath,
+  const std::filesystem::path& wctPath,
+  const DumpObjectMemoryStats& objectMemory);
+
+void WriteFreezeManifest(
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& manifestPath,
+  const nlohmann::json& manifest);
+
 }  // namespace skydiag::helper::internal

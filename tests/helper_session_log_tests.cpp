@@ -111,7 +111,9 @@ void TestCopiesRecordedDumpVariantsAtShutdown()
   }
   Require(ReadAllTextUtf8(PathForIo(manifest)) == manifestBytes, "The manifest must stay byte-for-byte identical");
 
-  skydiag::helper::PruneDumpFiles(outBase, "SkyrimDiag_Crash_", 1, false, true, false);
+  const auto files = skydiag::helper::CollectRegularFiles(outBase);
+  const auto dumps = skydiag::helper::CollectFilesByPrefixAndExt(files, "SkyrimDiag_Crash_", ".dmp");
+  skydiag::helper::PruneDumpFilesFromCollected(outBase, dumps, "SkyrimDiag_Crash_", 1, false, true, false);
   Require(!skydiag::IsRegularFileForIo(crash), "Retention must remove the older crash dump");
   Require(!skydiag::IsRegularFileForIo(DumpLogCopy(crash)), "Retention must remove the older dump's helper log copy");
   Require(skydiag::IsRegularFileForIo(DumpLogCopy(released)), "Retention must keep the surviving dump's log copy");

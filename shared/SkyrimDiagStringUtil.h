@@ -23,6 +23,19 @@ inline std::wstring WideLower(std::wstring_view s)
   return out;
 }
 
+inline bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept
+{
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); i++) {
+    if (std::towlower(a[i]) != std::towlower(b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 namespace string_detail {
 
 constexpr wchar_t PortableInvariantLower(wchar_t ch) noexcept

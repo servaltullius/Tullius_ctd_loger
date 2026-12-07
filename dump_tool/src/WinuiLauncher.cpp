@@ -7,6 +7,9 @@
 #include <string_view>
 #include <vector>
 
+#include "SkyrimDiagUtf.h"
+#include "SkyrimDiagWine.h"
+
 namespace {
 
 std::filesystem::path GetCurrentExeDir()
@@ -68,21 +71,6 @@ bool HasArg(int argc, wchar_t** argv, std::wstring_view expected)
   return false;
 }
 
-std::string ToUtf8(std::wstring_view text)
-{
-  if (text.empty()) {
-    return {};
-  }
-  const int size = WideCharToMultiByte(
-    CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-  if (size <= 0) {
-    return {};
-  }
-  std::string out(static_cast<std::size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
-  return out;
-}
-
 void WriteLauncherError(const std::filesystem::path& launcherDir, std::wstring_view message)
 {
   const auto logPath = launcherDir / L"SkyrimDiagDumpToolWinUI_launcher_error.log";
@@ -103,7 +91,7 @@ void WriteLauncherError(const std::filesystem::path& launcherDir, std::wstring_v
       << now.wHour << ":"
       << now.wMinute << ":"
       << now.wSecond << "] "
-      << ToUtf8(message) << "\n";
+      << skydiag::utf::WideToUtf8(message) << "\n";
 }
 
 int Fail(const std::filesystem::path& launcherDir, const std::wstring& message, bool headless)
@@ -113,12 +101,6 @@ int Fail(const std::filesystem::path& launcherDir, const std::wstring& message, 
     MessageBoxW(nullptr, message.c_str(), L"SkyrimDiag WinUI launcher", MB_ICONERROR | MB_OK);
   }
   return 2;
-}
-
-bool IsRunningUnderWine()
-{
-  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-  return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
 }
 
 struct DumpArgs
@@ -229,7 +211,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     return 2;
   }
 
-  if (IsRunningUnderWine()) {
+  if (skydiag::IsRunningUnderWine()) {
     const int code = HandleWine(launcherDir, argc, argv, headless);
     if (argv) {
       LocalFree(reinterpret_cast<HLOCAL>(argv));

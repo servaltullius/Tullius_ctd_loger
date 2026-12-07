@@ -4,6 +4,7 @@
 #include <string>
 
 #include "SkyrimDiagHelper/Config.h"
+#include "SkyrimDiagCrashArtifactNames.h"
 
 namespace skydiag::helper::internal {
 namespace {
@@ -14,11 +15,10 @@ std::filesystem::path CrashManifestPathForDump(
 {
   const auto dumpFs = std::filesystem::path(dumpPath);
   const auto stem = dumpFs.stem().wstring();
-  constexpr wchar_t kPrefix[] = L"SkyrimDiag_Crash_";
-  if (stem.rfind(kPrefix, 0) != 0) {
+  if (stem.rfind(kCrashDumpPrefix, 0) != 0) {
     return {};
   }
-  const std::wstring suffix = stem.substr((sizeof(kPrefix) / sizeof(kPrefix[0])) - 1u);
+  const std::wstring suffix = stem.substr(kCrashDumpPrefix.size());
   return outBase / (L"SkyrimDiag_Incident_Crash_" + suffix + L".json");
 }
 

@@ -7,16 +7,12 @@
 #include <cstdint>
 #include <string_view>
 
+#include "SkyrimDiagAscii.h"
 #include "SkyrimDiagHash.h"
 
 namespace skydiag {
 
 namespace resource_path_detail {
-
-constexpr char ToLowerAscii(char c) noexcept
-{
-  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
-}
 
 constexpr bool IsSeparator(char c) noexcept
 {

@@ -22,6 +22,8 @@
 #include "SkyrimDiagHelper/PathRedaction.h"
 #include "SkyrimDiagHelper/PluginScanner.h"
 #include "SkyrimDiagStringUtil.h"
+#include "SkyrimDiagUtf.h"
+#include "HelperExePath.h"
 
 namespace skydiag::helper::internal {
 namespace {
@@ -50,42 +52,6 @@ struct SymbolRuntimeHealth
   bool searchPathUsesRemote = false;
   bool policyMismatch = false;
 };
-
-std::string AsciiLower(std::string_view s)
-{
-  std::string out;
-  out.reserve(s.size());
-  std::transform(s.begin(), s.end(), std::back_inserter(out), [](char c) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  });
-  return out;
-}
-
-std::wstring Utf8ToWide(std::string_view s)
-{
-  if (s.empty()) {
-    return {};
-  }
-  const int needed = MultiByteToWideChar(
-    CP_UTF8,
-    0,
-    s.data(),
-    static_cast<int>(s.size()),
-    nullptr,
-    0);
-  if (needed <= 0) {
-    return {};
-  }
-  std::wstring out(static_cast<std::size_t>(needed), L'\0');
-  MultiByteToWideChar(
-    CP_UTF8,
-    0,
-    s.data(),
-    static_cast<int>(s.size()),
-    out.data(),
-    needed);
-  return out;
-}
 
 std::wstring ReadEnvVar(const wchar_t* name)
 {
@@ -580,14 +546,7 @@ void RunPreflightChecks(
   // Component binary version consistency: detects partial updates / stale DLLs
   // left behind from manual overwrites in MO2.
   {
-    std::filesystem::path helperExePath;
-    {
-      std::vector<wchar_t> buf(32768, L'\0');
-      const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-      if (n > 0u && n < buf.size()) {
-        helperExePath = std::filesystem::path(buf.data(), buf.data() + n);
-      }
-    }
+    const auto helperExePath = HelperExePath();
     const std::string helperVersion = !helperExePath.empty() ? QueryFileVersionString(helperExePath) : std::string{};
     const std::filesystem::path helperDir = helperExePath.parent_path();
     std::vector<std::string> mismatches;
@@ -659,10 +618,10 @@ void RunPreflightChecks(
   for (const auto& c : checks) {
     if (c.status == "warn") {
       ++warnCount;
-      AppendLogLine(outBase, L"[Preflight] WARN " + Utf8ToWide(c.id) + L": " + Utf8ToWide(c.messageEn));
+      AppendLogLine(outBase, L"[Preflight] WARN " + skydiag::utf::Utf8ToWide(c.id) + L": " + skydiag::utf::Utf8ToWide(c.messageEn));
     } else if (c.status == "error") {
       ++errorCount;
-      AppendLogLine(outBase, L"[Preflight] ERROR " + Utf8ToWide(c.id) + L": " + Utf8ToWide(c.messageEn));
+      AppendLogLine(outBase, L"[Preflight] ERROR " + skydiag::utf::Utf8ToWide(c.id) + L": " + skydiag::utf::Utf8ToWide(c.messageEn));
     }
   }
 

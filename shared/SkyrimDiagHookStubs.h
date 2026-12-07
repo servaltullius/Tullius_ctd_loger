@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 namespace skydiag {
@@ -22,6 +23,30 @@ struct HookStub
 //   branch pool: 14 bytes)
 // - "mov_rax_jmp": 48 B8 <abs64> FF E0 (mov rax, imm64; jmp rax: 12 bytes)
 // - "mov_r11_jmp": 49 BB <abs64> 41 FF E3 (mov r11, imm64; jmp r11: 13 bytes)
+inline std::optional<HookStub> DecodeHookStubAt(const std::uint8_t* bytes, std::size_t size) noexcept
+{
+  if (!bytes) {
+    return std::nullopt;
+  }
+  const auto abs64At = [bytes](std::size_t at) noexcept {
+    std::uint64_t value = 0;
+    std::memcpy(&value, bytes + at, sizeof(value));
+    return value;
+  };
+  if (size >= 14 && bytes[0] == 0xFF && bytes[1] == 0x25 && bytes[2] == 0 && bytes[3] == 0 &&
+      bytes[4] == 0 && bytes[5] == 0) {
+    return HookStub{ 0u, 14u, "jmp_abs", abs64At(6) };
+  }
+  if (size >= 12 && bytes[0] == 0x48 && bytes[1] == 0xB8 && bytes[10] == 0xFF && bytes[11] == 0xE0) {
+    return HookStub{ 0u, 12u, "mov_rax_jmp", abs64At(2) };
+  }
+  if (size >= 13 && bytes[0] == 0x49 && bytes[1] == 0xBB && bytes[10] == 0x41 && bytes[11] == 0xFF &&
+      bytes[12] == 0xE3) {
+    return HookStub{ 0u, 13u, "mov_r11_jmp", abs64At(2) };
+  }
+  return std::nullopt;
+}
+
 // A stub to address 0 is unwritten space. At most maxStubs, in byte order.
 inline std::vector<HookStub> DecodeHookStubs(const std::uint8_t* bytes, std::size_t size, std::size_t maxStubs = 128)
 {
@@ -29,32 +54,18 @@ inline std::vector<HookStub> DecodeHookStubs(const std::uint8_t* bytes, std::siz
   if (!bytes) {
     return stubs;
   }
-  const auto abs64At = [&](std::size_t at) {
-    std::uint64_t value = 0;
-    std::memcpy(&value, bytes + at, sizeof(value));
-    return value;
-  };
   std::size_t i = 0;
   while (i < size && stubs.size() < maxStubs) {
-    HookStub stub{};
-    if (i + 14 <= size && bytes[i] == 0xFF && bytes[i + 1] == 0x25 && bytes[i + 2] == 0 && bytes[i + 3] == 0 &&
-        bytes[i + 4] == 0 && bytes[i + 5] == 0) {
-      stub = { static_cast<std::uint32_t>(i), 14u, "jmp_abs", abs64At(i + 6) };
-    } else if (i + 12 <= size && bytes[i] == 0x48 && bytes[i + 1] == 0xB8 && bytes[i + 10] == 0xFF &&
-               bytes[i + 11] == 0xE0) {
-      stub = { static_cast<std::uint32_t>(i), 12u, "mov_rax_jmp", abs64At(i + 2) };
-    } else if (i + 13 <= size && bytes[i] == 0x49 && bytes[i + 1] == 0xBB && bytes[i + 10] == 0x41 &&
-               bytes[i + 11] == 0xFF && bytes[i + 12] == 0xE3) {
-      stub = { static_cast<std::uint32_t>(i), 13u, "mov_r11_jmp", abs64At(i + 2) };
-    }
-    if (stub.length == 0u) {
+    auto stub = DecodeHookStubAt(bytes + i, size - i);
+    if (!stub) {
       ++i;
       continue;
     }
-    if (stub.target != 0u) {
-      stubs.push_back(stub);
+    if (stub->target != 0u) {
+      stub->offset = static_cast<std::uint32_t>(i);
+      stubs.push_back(*stub);
     }
-    i += stub.length;
+    i += stub->length;
   }
   return stubs;
 }

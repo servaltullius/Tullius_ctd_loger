@@ -146,10 +146,6 @@ struct ProcessModuleSnapshot
   std::uint64_t main_module_base = 0;
 };
 ProcessModuleSnapshot CollectProcessModulesSnapshotBestEffort(std::uint32_t pid);
-std::vector<std::wstring> CollectModuleFilenamesBestEffort(std::uint32_t pid);
-std::vector<std::wstring> CollectModulePathsBestEffort(std::uint32_t pid);
-// Base address of the process executable; 0 when it cannot be read.
-std::uint64_t QueryMainModuleBaseBestEffort(std::uint32_t pid);
 
 // When the process was created; empty when it cannot be read. Works on the
 // handle of a process that has already exited.

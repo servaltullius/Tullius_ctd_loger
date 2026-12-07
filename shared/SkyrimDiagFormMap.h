@@ -50,7 +50,6 @@ inline constexpr std::uint64_t kMapSentinelOffset = 0x18;
 inline constexpr std::uint64_t kMapEntriesOffset = 0x28;
 inline constexpr std::size_t kMapHeaderBytes = 0x30;
 inline constexpr std::size_t kEntryBytes = 0x18;
-inline constexpr std::uint64_t kFormIdOffset = 0x14;
 // More slots than any load order fills (a large one has a few million forms).
 inline constexpr std::uint32_t kMaxCapacity = 1u << 26;
 // Longer chains than a power-of-two table with a fair hash ever builds.
@@ -153,7 +152,7 @@ std::optional<std::uint64_t> FindForm(const Reader& read, std::uint64_t allForms
     }
     if (key == formId) {
       std::uint32_t ownId = 0;
-      if (!detail::PlausiblePointer(form) || !detail::ReadValue(read, form + kFormIdOffset, ownId) || ownId != formId) {
+      if (!detail::PlausiblePointer(form) || !detail::ReadValue(read, form + rtti::kFormIdOffset, ownId) || ownId != formId) {
         return std::nullopt;
       }
       return form;

@@ -32,6 +32,8 @@
 
 namespace skydiag::rtti {
 
+inline constexpr std::uint64_t kFormIdOffset = 0x14;
+
 struct ObjectInfo
 {
   std::uint64_t address = 0;          // the pointer that was examined
@@ -153,7 +155,7 @@ void ReadFormFields(const Reader& read, std::uint64_t form, ObjectInfo& info)
 {
   std::uint32_t formId = 0;
   std::uint8_t formType = 0;
-  if (!ReadValue(read, form + 0x14, formId) || !ReadValue(read, form + 0x1A, formType)) {
+  if (!ReadValue(read, form + kFormIdOffset, formId) || !ReadValue(read, form + 0x1A, formType)) {
     return;
   }
   info.is_form = true;

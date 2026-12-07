@@ -13,24 +13,14 @@
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/DumpToolResolve.h"
 #include "SkyrimDiagLongPath.h"
+#include "HelperExePath.h"
 
 namespace skydiag::helper::internal {
 namespace {
 
-std::filesystem::path GetThisExeDir()
-{
-  std::vector<wchar_t> buf(32768, L'\0');
-  const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-  if (n == 0 || n >= buf.size()) {
-    return {};
-  }
-  std::filesystem::path p(buf.data(), buf.data() + n);
-  return p.parent_path();
-}
-
 std::filesystem::path ResolveDumpToolExe(const skydiag::helper::HelperConfig& cfg)
 {
-  const auto baseDir = GetThisExeDir();
+  const auto baseDir = HelperExeDir();
 
   auto toAbs = [&](const std::filesystem::path& p) {
     if (p.empty()) {
@@ -66,7 +56,7 @@ std::filesystem::path ResolveDumpToolExe(const skydiag::helper::HelperConfig& cf
 
 std::filesystem::path ResolveDumpToolHeadlessExeForConfig(const skydiag::helper::HelperConfig& cfg)
 {
-  const auto baseDir = GetThisExeDir();
+  const auto baseDir = HelperExeDir();
   const auto winuiExe = ResolveDumpToolExe(cfg);
   const auto headless = skydiag::helper::ResolveDumpToolHeadlessExe(baseDir, winuiExe, /*overrideExe=*/{});
   return headless.empty() ? winuiExe : headless;
@@ -144,6 +134,18 @@ void AppendOnlineSymbolFlag(std::wstring* cmd, bool allowOnlineSymbols)
   *cmd += allowOnlineSymbols ? L" --allow-online-symbols" : L" --no-online-symbols";
 }
 
+std::wstring BuildHeadlessCommand(
+  const std::filesystem::path& exe,
+  const std::wstring& dumpPath,
+  const std::filesystem::path& outBase,
+  bool allowOnlineSymbols)
+{
+  std::wstring cmd = QuoteArg(exe.wstring()) + L" " + QuoteArg(skydiag::PlainPath(dumpPath).wstring()) +
+    L" --out-dir " + QuoteArg(skydiag::PlainPath(outBase).wstring()) + L" --headless";
+  AppendOnlineSymbolFlag(&cmd, allowOnlineSymbols);
+  return cmd;
+}
+
 }  // namespace
 
 void StartDumpToolHeadlessIfConfigured(
@@ -156,9 +158,7 @@ void StartDumpToolHeadlessIfConfigured(
   }
 
   const auto exe = ResolveDumpToolHeadlessExeForConfig(cfg);
-  std::wstring cmd =
-    QuoteArg(exe.wstring()) + L" " + QuoteArg(skydiag::PlainPath(dumpPath).wstring()) + L" --out-dir " + QuoteArg(skydiag::PlainPath(outBase).wstring()) + L" --headless";
-  AppendOnlineSymbolFlag(&cmd, cfg.allowOnlineSymbols);
+  auto cmd = BuildHeadlessCommand(exe, dumpPath, outBase, cfg.allowOnlineSymbols);
 
   std::wstring err;
   if (!StartDumpToolProcess(exe, std::move(cmd), outBase, CREATE_NO_WINDOW, &err)) {
@@ -184,9 +184,7 @@ bool StartDumpToolHeadlessAsync(
   }
 
   const auto exe = ResolveDumpToolHeadlessExeForConfig(cfg);
-  std::wstring cmd =
-    QuoteArg(exe.wstring()) + L" " + QuoteArg(skydiag::PlainPath(dumpPath).wstring()) + L" --out-dir " + QuoteArg(skydiag::PlainPath(outBase).wstring()) + L" --headless";
-  AppendOnlineSymbolFlag(&cmd, cfg.allowOnlineSymbols);
+  auto cmd = BuildHeadlessCommand(exe, dumpPath, outBase, cfg.allowOnlineSymbols);
   return StartDumpToolProcessWithHandle(exe, std::move(cmd), outBase, CREATE_NO_WINDOW, outProcess, err, nullptr);
 }
 

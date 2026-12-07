@@ -93,16 +93,9 @@ HangTickResult HandleHangTick(
     return HangTickResult::kContinue;
   }
 
-  const auto thresholds = skydiag::helper::ComputeHangThresholds(
-    cfg, stateFlags, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
-  const auto heartbeatQpc = proc.shm->header.last_heartbeat_qpc;
-  const auto decision = skydiag::helper::EvaluateHang(
-    static_cast<std::uint64_t>(now.QuadPart),
-    heartbeatQpc,
-    proc.shm->header.qpc_freq,
-    stateFlags,
-    thresholds.inGameSec,
-    thresholds.loadingSec);
+  const auto [decision, heartbeatQpc] = skydiag::helper::EvaluateHangHeartbeat(
+    cfg, proc.shm->header, static_cast<std::uint64_t>(now.QuadPart),
+    stateFlags, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
 
   if (!decision.isHang) {
     // Under the threshold, but is that a recovery? The threshold follows the
@@ -176,16 +169,9 @@ HangTickResult HandleHangTick(
   LARGE_INTEGER now2{};
   QueryPerformanceCounter(&now2);
   const auto stateFlags2 = proc.shm->header.state_flags;
-  const auto thresholds2 = skydiag::helper::ComputeHangThresholds(
-    cfg, stateFlags2, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
-  const auto heartbeatQpc2 = proc.shm->header.last_heartbeat_qpc;
-  const auto decision2 = skydiag::helper::EvaluateHang(
-    static_cast<std::uint64_t>(now2.QuadPart),
-    heartbeatQpc2,
-    proc.shm->header.qpc_freq,
-    stateFlags2,
-    thresholds2.inGameSec,
-    thresholds2.loadingSec);
+  const auto [decision2, heartbeatQpc2] = skydiag::helper::EvaluateHangHeartbeat(
+    cfg, proc.shm->header, static_cast<std::uint64_t>(now2.QuadPart),
+    stateFlags2, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
   if (!decision2.isHang) {
     AppendLogLine(
       outBase,

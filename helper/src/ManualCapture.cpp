@@ -42,15 +42,9 @@ void DoManualCapture(
   QueryPerformanceCounter(&now);
   const auto stateFlags = proc.shm->header.state_flags;
   const bool inMenu = (stateFlags & skydiag::kState_InMenu) != 0u;
-  const auto thresholds = skydiag::helper::ComputeHangThresholds(
-    cfg, stateFlags, loadStats.HasSamples(), adaptiveLoadingThresholdSec);
-  const auto decision = skydiag::helper::EvaluateHang(
-    static_cast<std::uint64_t>(now.QuadPart),
-    proc.shm->header.last_heartbeat_qpc,
-    proc.shm->header.qpc_freq,
-    stateFlags,
-    thresholds.inGameSec,
-    thresholds.loadingSec);
+  const auto decision = skydiag::helper::EvaluateHangHeartbeat(
+    cfg, proc.shm->header, static_cast<std::uint64_t>(now.QuadPart), stateFlags,
+    loadStats.HasSamples(), adaptiveLoadingThresholdSec).decision;
 
   AppendLogLine(outBase, L"Manual capture triggered via " + std::wstring(trigger) +
     L" (secondsSinceHeartbeat=" + std::to_wstring(decision.secondsSinceHeartbeat) +
@@ -86,11 +80,8 @@ void DoManualCapture(
     return;
   }
 
-  std::wcout << L"[SkyrimDiagHelper] Manual dump written: " << dumpPath << L"\n";
-  std::wcout << L"[SkyrimDiagHelper] WCT written: " << wctPath.wstring() << L"\n";
-  AppendLogLine(outBase, L"Manual dump written: " + dumpPath);
-  LogDumpObjectMemory(outBase, capture.objectMemory);
-  AppendLogLine(outBase, L"WCT written: " + wctPath.wstring());
+  PrintFreezeCapturePaths(L"[SkyrimDiagHelper] Manual dump written: ", dumpPath, wctPath);
+  LogFreezeCapturePaths(outBase, L"Manual dump written: ", dumpPath, wctPath, capture.objectMemory);
 
   if (cfg.enableIncidentManifest) {
     const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Manual_" + ts + L".json");
@@ -112,8 +103,7 @@ void DoManualCapture(
       &capture.recapture,
       cfg,
       cfg.incidentManifestIncludeConfigSnapshot);
-    WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
-    AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
+    WriteFreezeManifest(outBase, manifestPath, manifest);
   }
 
   bool viewerNow = cfg.autoOpenViewerOnManualCapture;

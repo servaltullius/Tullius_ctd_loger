@@ -9,6 +9,8 @@
 
 namespace skydiag::plugin {
 
+void PackShortText(std::string_view text, skydiag::EventPayload& payload) noexcept;
+
 void PushEvent(
   skydiag::EventType type,
   const skydiag::EventPayload& payload,
