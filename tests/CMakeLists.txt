@@ -189,6 +189,14 @@ if(WIN32)
     COMMAND skydiag_analyzer_dump_input_tests
   )
 
+  add_executable(skydiag_analyzer_dump_completeness_tests analyzer_dump_completeness_tests.cpp)
+  target_include_directories(skydiag_analyzer_dump_completeness_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../helper/include"
+  )
+  target_link_libraries(skydiag_analyzer_dump_completeness_tests PRIVATE SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_analyzer_dump_completeness_tests COMMAND skydiag_analyzer_dump_completeness_tests)
+
   add_executable(skydiag_exception_code_recommendation_tests
     exception_code_recommendation_tests.cpp
   )
@@ -1210,6 +1218,7 @@ if(WIN32)
   add_executable(skydiag_crash_dump_diagnostics_tests crash_dump_diagnostics_tests.cpp)
   target_link_libraries(skydiag_crash_dump_diagnostics_tests PRIVATE skydiag_helper_runtime_test_support)
   add_test(NAME skydiag_crash_dump_diagnostics_tests COMMAND skydiag_crash_dump_diagnostics_tests)
+  add_test(NAME skydiag_crash_dump_completeness_tests COMMAND skydiag_crash_dump_diagnostics_tests --check-completeness)
 
   add_executable(skydiag_helper_hang_runtime_tests
     helper_hang_runtime_tests.cpp

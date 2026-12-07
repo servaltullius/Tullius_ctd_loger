@@ -19,6 +19,8 @@ struct DumpProfile;
 
 namespace skydiag::helper::internal {
 
+struct CrashDumpCompleteness;
+
 nlohmann::json MakeIncidentManifestV1(
   std::string_view captureKind,
   std::wstring_view ts,
@@ -32,7 +34,8 @@ nlohmann::json MakeIncidentManifestV1(
   const skydiag::helper::DumpProfile* dumpProfile,
   const skydiag::helper::RecaptureDecision* recaptureDecision,
   const skydiag::helper::HelperConfig& cfg,
-  bool includeConfigSnapshot);
+  bool includeConfigSnapshot,
+  const CrashDumpCompleteness* dumpCompleteness = nullptr);
 
 bool TryUpdateIncidentManifestEtw(
   const std::filesystem::path& manifestPath,

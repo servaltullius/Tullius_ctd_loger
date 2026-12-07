@@ -5,6 +5,44 @@
 #include <cwchar>
 
 namespace skydiag::dump_tool::internal {
+namespace {
+
+void AppendDumpCompletenessEvidence(AnalysisResult& r, i18n::Language lang, bool en)
+{
+  if (!r.dump_missing_exception_thread) {
+    return;
+  }
+  EvidenceItem e{};
+  e.confidence_level = i18n::ConfidenceLevel::kMedium;
+  e.confidence = ConfidenceText(lang, e.confidence_level);
+  e.title = en ? L"The dump does not contain the thread that raised the exception" : L"덤프에 예외를 낸 스레드가 없음";
+  const auto count = std::to_wstring(r.dump_thread_count);
+  const auto tid = std::to_wstring(r.exc_tid);
+  e.details = en
+    ? L"The dump lists " + count + L" thread(s). The thread named in the exception record (tid " + tid +
+      L") is missing. For that thread's call stack, only the exception location is available."
+    : L"덤프의 스레드 목록에 " + count + L"개가 있고, 예외 기록에 적힌 스레드(tid " + tid +
+      L")는 없습니다. 그 스레드의 콜스택은 예외 위치만 볼 수 있습니다.";
+  if (!r.incident_process_exited_during_dump.has_value()) {
+    e.details += en ? L" The game may have exited while the dump was being written, or that thread may have ended before it."
+                    : L" 게임이 덤프를 쓰는 도중 끝났거나, 그 스레드가 덤프 전에 끝났을 수 있습니다.";
+  } else if (*r.incident_process_exited_during_dump) {
+    e.details += en
+      ? L" Helper recorded that the game had already exited when the dump write finished (it appears to have exited during the write)."
+      : L" 덤프 쓰기가 끝났을 때 게임이 이미 끝나 있었다고 Helper가 기록했습니다(게임이 덤프 도중 끝난 것으로 보입니다).";
+  } else {
+    e.details += en
+      ? L" Helper recorded that the game was still running immediately after the dump write."
+      : L" Helper는 덤프 직후 게임이 아직 실행 중이었다고 기록했습니다.";
+  }
+  if (r.dump_thread_count <= 1u) {
+    e.details += en ? L" There is also very little information about other threads."
+                    : L" 다른 스레드 정보도 거의 없습니다.";
+  }
+  r.evidence.push_back(std::move(e));
+}
+
+}  // namespace
 
 void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
@@ -25,6 +63,7 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
          L"(상태=" + Utf8ToWide(r.clean_exit_dump_state) + L", 사이드카=" +
          r.clean_exit_evidence_filename + L").");
     r.evidence.push_back(std::move(e));
+    AppendDumpCompletenessEvidence(r, lang, en);
     return;
   }
 
@@ -68,6 +107,7 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
         r.fault_module_filename + (en ? L"." : L"입니다.");
     }
     r.evidence.push_back(std::move(item));
+    AppendDumpCompletenessEvidence(r, lang, en);
     return;
   }
 
@@ -88,6 +128,8 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
          L"통계에서 빼고, 아래 분석은 그때 무엇이 돌고 있었는지 보여 줍니다.");
     r.evidence.push_back(std::move(e));
   }
+
+  AppendDumpCompletenessEvidence(r, lang, en);
 
   if (r.earlier_exception.detected && ctx.isCrashLike) {
     // ADR-0039: seen directly on the crashing thread's stack; which of the two

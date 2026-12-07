@@ -171,6 +171,10 @@ nlohmann::json BuildSummaryJson(
     { "is_slow_shutdown", r.quit_before_freeze.detected },
     { "crash_logger_later_crash", r.crash_logger_later_crash },
   };
+  if (r.dump_missing_exception_thread) {
+    summary["analysis"]["dump_missing_exception_thread"] = true;
+    summary["analysis"]["dump_thread_count"] = r.dump_thread_count;
+  }
   if (r.is_second_fault_capture) {
     summary["analysis"]["is_second_fault_capture"] = true;
   }
