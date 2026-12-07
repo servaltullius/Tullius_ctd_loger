@@ -3,11 +3,9 @@
 #include <Windows.h>
 
 #include <ShlObj.h>
-#include <TlHelp32.h>
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <climits>
 #include <cstring>
 #include <cwctype>
@@ -18,15 +16,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "SkyrimDiagQSettings.h"
 #include "SkyrimDiagStringUtil.h"
-#include "ModuleSnapshot.h"
+#include "PluginScannerInternal.h"
 #include "HelperCommon.h"
 
 namespace skydiag::helper {
-namespace {
-
-using skydiag::WideLower;
+namespace internal {
 
 void StripUtf8BomInPlace(std::string& s)
 {
@@ -69,106 +64,6 @@ bool ExistsNoThrow(const std::filesystem::path& path)
 {
   std::error_code ec;
   return std::filesystem::exists(path, ec);
-}
-
-bool HasModule(const std::vector<std::wstring>& modules, const wchar_t* moduleName)
-{
-  const std::wstring target = WideLower(moduleName ? moduleName : L"");
-  if (target.empty()) {
-    return false;
-  }
-  for (const auto& mod : modules) {
-    if (WideLower(mod) == target) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool EndsWithAsciiInsensitive(std::string_view value, std::string_view suffix)
-{
-  if (value.size() < suffix.size()) {
-    return false;
-  }
-  return internal::LowerAscii(value.substr(value.size() - suffix.size())) == internal::LowerAscii(suffix);
-}
-
-// ModOrganizer.ini's selected_profile, as QSettings wrote it (DecodeQSettingsIniValue).
-std::string ParseSelectedProfileValue(std::string raw)
-{
-  return skydiag::DecodeQSettingsIniValue(std::move(raw));
-}
-
-std::filesystem::path ResolveGameExePathFromDir(const std::filesystem::path& gameExeDir)
-{
-  for (const wchar_t* name : { L"SkyrimSE.exe", L"SkyrimVR.exe", L"Skyrim.exe" }) {
-    const auto candidate = gameExeDir / name;
-    if (ExistsNoThrow(candidate)) {
-      return candidate;
-    }
-  }
-  return {};
-}
-
-std::filesystem::path ResolveMo2IniFromModulePath(const std::filesystem::path& modulePath)
-{
-  if (modulePath.empty()) {
-    return {};
-  }
-
-  const std::wstring moduleLower = WideLower(modulePath.filename().wstring());
-  if (moduleLower != L"usvfs_x64.dll" && moduleLower != L"uvsfs64.dll") {
-    return {};
-  }
-
-  std::vector<std::filesystem::path> candidates;
-  if (modulePath.has_parent_path()) {
-    candidates.push_back(modulePath.parent_path() / "ModOrganizer.ini");
-    if (modulePath.parent_path().has_parent_path()) {
-      candidates.push_back(modulePath.parent_path().parent_path() / "ModOrganizer.ini");
-    }
-  }
-
-  for (const auto& candidate : candidates) {
-    if (ExistsNoThrow(candidate)) {
-      return candidate;
-    }
-  }
-  return {};
-}
-
-// Portable ModOrganizer.ini files that may belong to the running MO2: next to
-// or above the game folder, then next to the loaded usvfs DLL. Existing files
-// only, in that order, without duplicates.
-std::vector<Mo2InstanceCandidate> CollectPortableMo2Inis(
-  const std::filesystem::path& gameExeDir,
-  const std::vector<std::wstring>* modulePaths)
-{
-  std::vector<Mo2InstanceCandidate> out;
-  std::unordered_set<std::wstring> seenInis;
-  const auto add = [&](const std::filesystem::path& ini) {
-    if (ini.empty() || !ExistsNoThrow(ini)) {
-      return;
-    }
-    const auto normalized = ini.lexically_normal();
-    if (!seenInis.insert(WideLower(normalized.wstring())).second) {
-      return;
-    }
-    // MO2 always runs the portable instance of an install holding portable.txt.
-    out.push_back(Mo2InstanceCandidate{ normalized, ExistsNoThrow(normalized.parent_path() / L"portable.txt") });
-  };
-  add(gameExeDir / "ModOrganizer.ini");
-  add(gameExeDir.parent_path() / "ModOrganizer.ini");
-  if (modulePaths) {
-    std::unordered_set<std::wstring> seenModules;
-    for (const auto& rawPath : *modulePaths) {
-      if (rawPath.empty() || !seenModules.insert(WideLower(rawPath)).second) {
-        continue;
-      }
-      add(ResolveMo2IniFromModulePath(std::filesystem::path(rawPath)));
-    }
-  }
-  return out;
 }
 
 // The game and SKSE read and write plugin and DLL names through the ANSI
@@ -233,6 +128,52 @@ std::filesystem::path Utf8ToPath(const std::string& utf8)
   return std::filesystem::path(std::move(wide));
 }
 
+}  // namespace internal
+namespace {
+
+using skydiag::WideLower;
+using internal::AnsiToUtf8IfNeeded;
+using internal::CollectPortableMo2Inis;
+using internal::ExistsNoThrow;
+using internal::FindGlobalMo2InstanceIni;
+using internal::PathToUtf8;
+using internal::StripUtf8BomInPlace;
+using internal::TrimAsciiInPlace;
+using internal::Utf8ToPath;
+
+bool HasModule(const std::vector<std::wstring>& modules, const wchar_t* moduleName)
+{
+  const std::wstring target = WideLower(moduleName ? moduleName : L"");
+  if (target.empty()) {
+    return false;
+  }
+  for (const auto& mod : modules) {
+    if (WideLower(mod) == target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool EndsWithAsciiInsensitive(std::string_view value, std::string_view suffix)
+{
+  if (value.size() < suffix.size()) {
+    return false;
+  }
+  return internal::LowerAscii(value.substr(value.size() - suffix.size())) == internal::LowerAscii(suffix);
+}
+
+std::filesystem::path ResolveGameExePathFromDir(const std::filesystem::path& gameExeDir)
+{
+  for (const wchar_t* name : { L"SkyrimSE.exe", L"SkyrimVR.exe", L"Skyrim.exe" }) {
+    const auto candidate = gameExeDir / name;
+    if (ExistsNoThrow(candidate)) {
+      return candidate;
+    }
+  }
+  return {};
+}
+
 // The TES4 record (24-byte header plus its data) at the start of a plugin.
 // The master list of a plugin with ~90 or more masters runs past 4 KB, which
 // is all that used to be read (review M12); the record's own size says how
@@ -274,149 +215,7 @@ bool ReadWholeFile(const std::filesystem::path& path, std::string* out)
   return true;
 }
 
-// A global (non-portable) MO2 instance keeps its ModOrganizer.ini under
-// %LOCALAPPDATA%\ModOrganizer\<instance>, not next to ModOrganizer.exe; MO2
-// records the instance it runs as CurrentInstance (empty for portable).
-std::filesystem::path FindGlobalMo2InstanceIni()
-{
-  wchar_t name[512]{};
-  DWORD bytes = sizeof(name);
-  if (RegGetValueW(
-        HKEY_CURRENT_USER, L"Software\\Mod Organizer Team\\Mod Organizer", L"CurrentInstance", RRF_RT_REG_SZ, nullptr,
-        name, &bytes) != ERROR_SUCCESS ||
-      name[0] == L'\0') {
-    return {};
-  }
-  wchar_t* localAppData = nullptr;
-  std::filesystem::path ini;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData)) && localAppData) {
-    ini = std::filesystem::path(localAppData) / L"ModOrganizer" / name / L"ModOrganizer.ini";
-  }
-  CoTaskMemFree(localAppData);
-  std::error_code ec;
-  return (!ini.empty() && std::filesystem::is_regular_file(ini, ec)) ? ini : std::filesystem::path{};
-}
-
 }  // namespace
-
-Mo2InstanceChoice ChooseMo2InstanceIni(
-  const std::vector<Mo2InstanceCandidate>& portableInis,
-  const std::filesystem::path& globalInstanceIni)
-{
-  Mo2InstanceChoice choice{};
-  for (const auto& candidate : portableInis) {
-    if (candidate.portableLocked) {
-      choice.ini = candidate.ini;
-      choice.source = "portable_locked";
-      return choice;
-    }
-  }
-  if (!globalInstanceIni.empty()) {
-    choice.ini = globalInstanceIni;
-    choice.source = "global";
-    // A portable ModOrganizer.ini is around too. MO2 would pick the global
-    // instance, but one started with an explicit instance argument may not.
-    choice.ambiguous = !portableInis.empty();
-    return choice;
-  }
-  if (!portableInis.empty()) {
-    choice.ini = portableInis.front().ini;
-    choice.source = "portable";
-  }
-  return choice;
-}
-
-Mo2IniSettings ParseMo2Ini(const std::string& content)
-{
-  Mo2IniSettings settings{};
-  std::istringstream in(content);
-  std::string line;
-  std::string section;
-  bool firstLine = true;
-  while (std::getline(in, line)) {
-    if (firstLine) {
-      StripUtf8BomInPlace(line);
-      firstLine = false;
-    }
-    TrimAsciiInPlace(line);
-    if (line.empty() || line[0] == '#' || line[0] == ';') {
-      continue;
-    }
-    if (line.front() == '[' && line.back() == ']') {
-      section = internal::LowerAscii(line.substr(1, line.size() - 2));
-      continue;
-    }
-    const auto eq = line.find('=');
-    if (eq == std::string::npos) {
-      continue;
-    }
-    std::string key = line.substr(0, eq);
-    TrimAsciiInPlace(key);
-    key = internal::LowerAscii(key);
-    const std::string value = ParseSelectedProfileValue(line.substr(eq + 1));
-    if (section == "general" && key == "selected_profile") {
-      settings.selected_profile = value;
-    } else if (section == "settings") {
-      if (key == "base_directory") {
-        settings.base_directory = value;
-      } else if (key == "mod_directory") {
-        settings.mod_directory = value;
-      } else if (key == "profiles_directory") {
-        settings.profiles_directory = value;
-      } else if (key == "overwrite_directory") {
-        settings.overwrite_directory = value;
-      }
-    }
-  }
-  return settings;
-}
-
-std::filesystem::path ResolveMo2Directory(
-  const std::string& configured,
-  const std::filesystem::path& baseDir,
-  const wchar_t* defaultLeaf)
-{
-  if (configured.empty()) {
-    return (baseDir / defaultLeaf).lexically_normal();
-  }
-  std::string value = configured;
-  constexpr std::string_view kBaseDir = "%base_dir%";
-  if (const auto pos = internal::LowerAscii(value).find(kBaseDir); pos != std::string::npos) {
-    value = value.substr(0, pos) + PathToUtf8(baseDir) + value.substr(pos + kBaseDir.size());
-  }
-  std::filesystem::path path = Utf8ToPath(value);
-  if (path.is_relative()) {
-    path = baseDir / path;
-  }
-  return path.lexically_normal();
-}
-
-std::vector<std::string> ParseMo2EnabledModsWinnerFirst(const std::string& modlistContent)
-{
-  // MO2 writes modlist.txt highest priority first (Profile::doWriteModlist):
-  // "+Name" enabled, "-Name" disabled, "*Name" unmanaged (DLC, Creation Club).
-  std::vector<std::string> mods;
-  std::unordered_set<std::string> seen;
-  std::istringstream in(modlistContent);
-  std::string line;
-  bool firstLine = true;
-  while (std::getline(in, line)) {
-    if (firstLine) {
-      StripUtf8BomInPlace(line);
-      firstLine = false;
-    }
-    TrimAsciiInPlace(line);
-    if (line.size() < 2 || line[0] != '+') {
-      continue;
-    }
-    std::string name = line.substr(1);
-    TrimAsciiInPlace(name);
-    if (!name.empty() && seen.insert(internal::LowerAscii(name)).second) {
-      mods.push_back(std::move(name));
-    }
-  }
-  return mods;
-}
 
 bool ParseTes4Header(const std::uint8_t* data, std::size_t size, PluginMeta& out)
 {
@@ -543,228 +342,6 @@ std::vector<std::string> ParseCreationClubContentList(const std::string& content
     plugins.push_back(std::move(line));
   }
   return plugins;
-}
-
-std::optional<FileVersionNumbers> QueryFileVersion(const std::filesystem::path& filePath)
-{
-  if (filePath.empty()) {
-    return std::nullopt;
-  }
-  DWORD handle = 0;
-  const DWORD size = GetFileVersionInfoSizeW(filePath.c_str(), &handle);
-  if (size == 0) {
-    return std::nullopt;
-  }
-
-  std::vector<std::uint8_t> buffer(size);
-  if (!GetFileVersionInfoW(filePath.c_str(), handle, size, buffer.data())) {
-    return std::nullopt;
-  }
-
-  VS_FIXEDFILEINFO* ffi = nullptr;
-  UINT ffiSize = 0;
-  if (!VerQueryValueW(buffer.data(), L"\\", reinterpret_cast<LPVOID*>(&ffi), &ffiSize) ||
-      !ffi ||
-      ffiSize < sizeof(VS_FIXEDFILEINFO)) {
-    return std::nullopt;
-  }
-
-  FileVersionNumbers version{};
-  version.major = HIWORD(ffi->dwFileVersionMS);
-  version.minor = LOWORD(ffi->dwFileVersionMS);
-  version.build = HIWORD(ffi->dwFileVersionLS);
-  version.revision = LOWORD(ffi->dwFileVersionLS);
-  return version;
-}
-
-std::string QueryFileVersionString(const std::filesystem::path& filePath)
-{
-  const auto version = QueryFileVersion(filePath);
-  if (!version) {
-    return {};
-  }
-  return std::to_string(version->major) + "."
-       + std::to_string(version->minor) + "."
-       + std::to_string(version->build) + "."
-       + std::to_string(version->revision);
-}
-
-bool TryResolveProcessImagePath(HANDLE processHandle, std::filesystem::path& outPath)
-{
-  if (!processHandle) {
-    return false;
-  }
-
-  DWORD size = 32768;
-  std::wstring buf(size, L'\0');
-  if (!QueryFullProcessImageNameW(processHandle, 0, buf.data(), &size) || size == 0) {
-    return false;
-  }
-  buf.resize(size);
-  outPath = std::filesystem::path(buf);
-  return true;
-}
-
-bool TryResolveGameExeDir(HANDLE processHandle, std::filesystem::path& outDir)
-{
-  std::filesystem::path exePath;
-  if (!TryResolveProcessImagePath(processHandle, exePath) || !exePath.has_parent_path()) {
-    return false;
-  }
-
-  outDir = exePath.parent_path();
-  return true;
-}
-
-ProcessModuleSnapshot CollectProcessModulesSnapshotBestEffort(std::uint32_t pid)
-{
-  ProcessModuleSnapshot out{};
-  if (pid == 0) {
-    return out;
-  }
-
-  HANDLE snap = internal::SnapModulesWithRetry(pid);
-  if (snap == INVALID_HANDLE_VALUE) {
-    return out;
-  }
-
-  MODULEENTRY32W me{};
-  me.dwSize = sizeof(me);
-  std::unordered_set<std::wstring> seenNames;
-  std::unordered_set<std::wstring> seenPaths;
-  bool first = true;
-  for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
-    if (first) {
-      // The first module of a snapshot is the process executable.
-      out.main_module_base = reinterpret_cast<std::uint64_t>(me.modBaseAddr);
-      first = false;
-    }
-    if (me.szModule[0] != L'\0') {
-      std::wstring name = me.szModule;
-      const std::wstring lower = WideLower(name);
-      if (seenNames.insert(lower).second) {
-        out.filenames.push_back(std::move(name));
-      }
-    }
-    if (me.szExePath[0] != L'\0') {
-      std::wstring path = me.szExePath;
-      const std::wstring lower = WideLower(path);
-      if (seenPaths.insert(lower).second) {
-        out.paths.push_back(std::move(path));
-      }
-    }
-  }
-
-  CloseHandle(snap);
-  return out;
-}
-
-std::optional<std::filesystem::file_time_type> QueryProcessStartTimeBestEffort(HANDLE process)
-{
-  FILETIME created{}, exited{}, kernel{}, user{};
-  if (!process || !GetProcessTimes(process, &created, &exited, &kernel, &user)) {
-    return std::nullopt;
-  }
-  // MSVC's file_clock counts 100 ns ticks from 1601-01-01, as FILETIME does.
-  const auto ticks = (static_cast<std::int64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-  if (ticks == 0) {
-    return std::nullopt;
-  }
-  return std::filesystem::file_time_type(std::filesystem::file_time_type::duration(ticks));
-}
-
-SkseLogScan CollectSkseLogBestEffort(
-  std::uint64_t gameImageBase,
-  std::optional<std::filesystem::file_time_type> processStart)
-{
-  // SKSE writes to Documents\My Games\<game folder>\SKSE\skse64.log. The game
-  // folder name differs by store ("Skyrim Special Edition", "... GOG", ...).
-  std::vector<std::filesystem::path> logPaths;
-  std::filesystem::path myGames;
-  if (gameImageBase != 0) {
-    wchar_t* documents = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)) && documents) {
-      myGames = std::filesystem::path(documents) / L"My Games";
-    }
-    CoTaskMemFree(documents);  // required even when the call fails
-  }
-  if (!myGames.empty()) {
-    // increment(ec), not a range-for: its operator++ throws on an iteration
-    // error, which would throw away the finished plugin scan with it.
-    std::error_code iterEc;
-    for (std::filesystem::directory_iterator it(myGames, iterEc), end; !iterEc && it != end; it.increment(iterEc)) {
-      const auto& entry = *it;
-      std::error_code ec;
-      if (!entry.is_directory(ec)) {
-        continue;
-      }
-      if (WideLower(entry.path().filename().wstring()).rfind(L"skyrim special edition", 0) != 0) {
-        continue;
-      }
-      auto logPath = entry.path() / L"SKSE" / L"skse64.log";
-      if (std::filesystem::is_regular_file(logPath, ec)) {
-        logPaths.push_back(std::move(logPath));
-      }
-    }
-  }
-  return MatchSkseLogFiles(logPaths, gameImageBase, processStart);
-}
-
-SkseLogScan MatchSkseLogFiles(
-  const std::vector<std::filesystem::path>& logPaths,
-  std::uint64_t gameImageBase,
-  std::optional<std::filesystem::file_time_type> processStart)
-{
-  SkseLogScan scan{};
-  if (gameImageBase == 0) {
-    scan.status = "no_image_base";
-    return scan;
-  }
-  if (logPaths.empty()) {
-    scan.status = "not_found";
-    return scan;
-  }
-
-  constexpr std::uintmax_t kMaxLogBytes = 32ull * 1024ull * 1024ull;
-  // An executable can map at the same address again within one boot, so when
-  // logs of several store folders match, the most recently written one wins.
-  std::filesystem::file_time_type newestMatch{};
-  for (const auto& logPath : logPaths) {
-    std::error_code ec;
-    const auto size = std::filesystem::file_size(logPath, ec);
-    if (ec || size == 0 || size > kMaxLogBytes) {
-      continue;
-    }
-    const auto writeTime = std::filesystem::last_write_time(logPath, ec);
-    if (ec || (scan.status == "matched" && writeTime <= newestMatch)) {
-      continue;
-    }
-    // SKSE writes this log from inside the game process, so a log last written
-    // before the process started belongs to an earlier launch whatever its
-    // image base. The margin covers file time granularity.
-    constexpr auto kStartMargin = std::chrono::seconds(2);
-    if (processStart && writeTime + kStartMargin < *processStart) {
-      continue;
-    }
-    std::ifstream in(logPath, std::ios::binary);
-    if (!in.is_open()) {
-      continue;
-    }
-    std::string text(static_cast<std::size_t>(size), '\0');
-    in.read(text.data(), static_cast<std::streamsize>(text.size()));
-    text.resize(static_cast<std::size_t>(in.gcount()));
-    auto summary = ParseSkseLog(AnsiToUtf8IfNeeded(text));
-    if (summary.recognized && summary.image_base == gameImageBase) {
-      scan.status = "matched";
-      scan.summary = std::move(summary);
-      scan.time_checked = processStart.has_value();
-      newestMatch = writeTime;
-    }
-  }
-  if (scan.status.empty()) {
-    scan.status = "no_matching_log";
-  }
-  return scan;
 }
 
 PluginScanResult ScanPlugins(

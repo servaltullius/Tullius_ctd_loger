@@ -165,6 +165,18 @@ void PumpManualCaptureInputs(
   const std::filesystem::path& outBase,
   LoadStats* loadStats,
   std::uint32_t adaptiveLoadingThresholdSec);
+struct HeartbeatAtExit
+{
+  bool known = false;
+  bool stalled = false;
+  double secondsSince = 0.0;
+};
+
+HeartbeatAtExit ReadHeartbeatAtExit(
+  const HelperConfig& cfg,
+  const AttachedProcess& proc,
+  std::optional<std::uint32_t> adaptiveLoadingThresholdSec);
+
 // After the process exited: true when a committed crash that the helper did
 // not release as handled is on record (captured, or recorded here as
 // metadata). A crash released earlier is not reported again.

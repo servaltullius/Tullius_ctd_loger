@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -15,137 +14,14 @@
 #include <unordered_set>
 #include <vector>
 
+#include "SkyrimDiagHelper/LogRotation.h"
+#include "SkyrimDiagHelper/RetentionFiles.h"
+#include "SkyrimDiagHelper/RetentionLimits.h"
 #include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagSecondFault.h"
 #include "SkyrimDiagCrashArtifactNames.h"
 
 namespace skydiag::helper {
-
-// path::string() converts through the ANSI code page: it substitutes '?' for
-// characters it cannot represent and can throw when that code page is UTF-8.
-// path::u8string() throws on an unpaired UTF-16 surrogate, which an NTFS name
-// can hold. The output folder can hold any file a user drops there, so encode
-// UTF-8 by hand with U+FFFD for a broken surrogate; this never throws. The
-// names retention manages are all ASCII.
-inline std::string PathPartUtf8(const std::filesystem::path& part)
-{
-  const auto& native = part.native();
-  std::string out;
-  out.reserve(native.size());
-  if constexpr (sizeof(std::filesystem::path::value_type) == 1) {
-    for (const auto c : native) {
-      out.push_back(static_cast<char>(c));
-    }
-  } else {
-    for (std::size_t i = 0; i < native.size(); ++i) {
-      std::uint32_t cp = static_cast<std::uint16_t>(native[i]);
-      if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1u < native.size()) {
-        const std::uint32_t low = static_cast<std::uint16_t>(native[i + 1u]);
-        if (low >= 0xDC00u && low <= 0xDFFFu) {
-          cp = 0x10000u + ((cp - 0xD800u) << 10u) + (low - 0xDC00u);
-          ++i;
-        } else {
-          cp = 0xFFFDu;
-        }
-      } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
-        cp = 0xFFFDu;
-      }
-      if (cp < 0x80u) {
-        out.push_back(static_cast<char>(cp));
-      } else if (cp < 0x800u) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6u)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-      } else if (cp < 0x10000u) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12u)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-      } else {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18u)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12u) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-      }
-    }
-  }
-  return out;
-}
-
-struct RetentionLimits {
-  // 0 = unlimited (no cleanup).
-  std::uint32_t maxCrashDumps = 20;
-  // Of the crash dumps, those written for an error while the game was being
-  // closed (ADR-0022; IsForcedCloseCrashManifest). They are no CTDs and one
-  // can come with every quit, so they have a small limit of their own
-  // instead of the places of real crashes: 18 of them in one night left no
-  // dump of that day's nine crashes (2026-11-10). maxCrashDumps counts the
-  // other crash dumps.
-  std::uint32_t maxForcedCloseCrashDumps = 3;
-  std::uint32_t maxHangDumps = 20;
-  std::uint32_t maxManualDumps = 20;
-  std::uint32_t maxSecondFaultDumps = second_fault::kDefaultMaxDumps;
-  std::uint32_t maxEtwTraces = 5;
-  // All managed dumps together, in GiB.
-  std::uint32_t maxTotalDumpGB = 5;
-};
-
-inline bool StartsWith(std::string_view s, std::string_view prefix)
-{
-  return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
-}
-
-inline bool EndsWith(std::string_view s, std::string_view suffix)
-{
-  return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
-}
-
-inline std::optional<std::string> TryExtractTimestampToken(std::string_view s)
-{
-  // Search for pattern: YYYYMMDD_HHMMSS (15 chars)
-  // Optional precision suffix is supported: YYYYMMDD_HHMMSS_<digits>
-  // (e.g., milliseconds as YYYYMMDD_HHMMSS_123).
-  auto is_digits = [](std::string_view v) {
-    for (const char c : v) {
-      const unsigned char uc = static_cast<unsigned char>(c);
-      if (!std::isdigit(uc)) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  std::optional<std::string> best;
-  for (std::size_t i = 0; i + 15 <= s.size(); i++) {
-    const std::string_view date = s.substr(i, 8);
-    if (!is_digits(date)) {
-      continue;
-    }
-    if (s[i + 8] != '_') {
-      continue;
-    }
-    const std::string_view time = s.substr(i + 9, 6);
-    if (!is_digits(time)) {
-      continue;
-    }
-    std::size_t tokenLen = 15;
-    const std::size_t suffixSep = i + tokenLen;
-    if (suffixSep < s.size() && s[suffixSep] == '_') {
-      std::size_t suffixEnd = suffixSep + 1;
-      while (suffixEnd < s.size()) {
-        const unsigned char uc = static_cast<unsigned char>(s[suffixEnd]);
-        if (!std::isdigit(uc)) {
-          break;
-        }
-        suffixEnd++;
-      }
-      if (suffixEnd > suffixSep + 1) {
-        tokenLen = suffixEnd - i;
-      }
-    }
-
-    best = std::string(s.substr(i, tokenLen));
-  }
-  return best;
-}
 
 inline void DeleteAssociatedDumpToolArtifacts(const std::filesystem::path& dir, const std::string& stem)
 {
@@ -184,67 +60,6 @@ inline void DeleteAssociatedDumpToolArtifacts(const std::vector<std::filesystem:
       std::filesystem::remove(PathForIo(file), ec);
     }
   }
-}
-
-struct DatedFile {
-  std::filesystem::path path;
-  std::string ts;
-};
-
-inline std::vector<std::filesystem::path> CollectRegularFiles(const std::filesystem::path& dir)
-{
-  std::vector<std::filesystem::path> files;
-  std::error_code iterEc;
-  for (const auto& entry : ListDirectoryForIo(dir, iterEc)) {
-    if (entry.directory) {
-      continue;
-    }
-    files.push_back(entry.path);
-  }
-  return files;
-}
-
-inline std::string_view IncidentKindForDumpPrefix(std::string_view dumpPrefix)
-{
-  if (dumpPrefix == kCrashDumpPrefixAscii) {
-    return "Crash";
-  }
-  if (dumpPrefix == "SkyrimDiag_Hang_") {
-    return "Hang";
-  }
-  if (dumpPrefix == "SkyrimDiag_Manual_") {
-    return "Manual";
-  }
-  return {};
-}
-
-inline std::vector<DatedFile> CollectFilesByPrefixAndExt(
-  const std::vector<std::filesystem::path>& files,
-  std::string_view prefix,
-  std::string_view ext)
-{
-  std::vector<DatedFile> out;
-  for (const auto& p : files) {
-    const auto name = PathPartUtf8(p.filename());
-    if (!StartsWith(name, prefix) || !EndsWith(name, ext)) {
-      continue;
-    }
-
-    const std::string stem = PathPartUtf8(p.stem());
-    auto tsOpt = TryExtractTimestampToken(stem);
-    if (!tsOpt) {
-      continue;
-    }
-    out.push_back(DatedFile{ p, *tsOpt });
-  }
-
-  std::sort(out.begin(), out.end(), [](const DatedFile& a, const DatedFile& b) {
-    if (a.ts != b.ts) {
-      return a.ts > b.ts;
-    }
-    return PathPartUtf8(a.path.filename()) < PathPartUtf8(b.path.filename());
-  });
-  return out;
 }
 
 inline std::unordered_map<std::string, std::uint32_t> BuildTimestampRefCounts(const std::vector<DatedFile>& dumps)
@@ -839,62 +654,6 @@ inline void ApplyRetentionToOutputDir(const std::filesystem::path& outBase, cons
 
   PruneHelperLeftovers(remaining);
   PruneOrphanedAnalysisCaches(outBase);
-}
-
-inline void RotateLogFileIfNeeded(const std::filesystem::path& path, std::uint64_t maxBytes, std::uint32_t maxFiles)
-{
-  if (maxBytes == 0 || maxFiles == 0) {
-    return;
-  }
-
-  // Reserve space for ".rotating" / ".<n>" suffixes so extended-length paths
-  // stay consistent across exists, size, remove and rename.
-  const auto ioPath = PathForIo(path, 16);
-  std::error_code ec;
-  if (!ExistsForIo(ioPath, ec) || ec) {
-    return;
-  }
-
-  const auto sz = FileSizeForIo(ioPath, ec);
-  if (ec || sz <= maxBytes) {
-    return;
-  }
-
-  // Take the current log out of the way first. That is the step that fails
-  // while another program holds the log open, and failing after the archives
-  // had moved lost one generation of them at every log line.
-  auto pending = ioPath;
-  pending += ".rotating";
-  std::filesystem::remove(pending, ec);
-  std::filesystem::rename(ioPath, pending, ec);
-  if (ec) {
-    return;  // the log goes on growing; the next line tries again
-  }
-
-  // Delete oldest archive.
-  {
-    auto oldest = ioPath;
-    oldest += "." + std::to_string(maxFiles);
-    std::filesystem::remove(oldest, ec);
-  }
-
-  // Shift: .(n-1) -> .n
-  for (std::uint32_t i = maxFiles; i > 1; i--) {
-    auto src = ioPath;
-    src += "." + std::to_string(i - 1);
-    auto dst = ioPath;
-    dst += "." + std::to_string(i);
-    if (ExistsForIo(src, ec) && !ec) {
-      std::filesystem::remove(dst, ec);
-      std::filesystem::rename(src, dst, ec);
-    }
-  }
-
-  // Current -> .1
-  auto dst = ioPath;
-  dst += ".1";
-  std::filesystem::remove(dst, ec);
-  std::filesystem::rename(pending, dst, ec);
 }
 
 }  // namespace skydiag::helper

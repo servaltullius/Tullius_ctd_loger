@@ -11,6 +11,7 @@ using skydiag::tests::source_guard::AssertContains;
 using skydiag::tests::source_guard::AssertOrdered;
 using skydiag::tests::source_guard::ExtractFunctionBody;
 using skydiag::tests::source_guard::ReadAllText;
+using skydiag::tests::source_guard::ReadSplitAwareText;
 
 int main()
 {
@@ -233,7 +234,7 @@ int main()
 
   const std::string heartbeat = ReadAllText(heartbeatPath);
   const std::string resourceHooks = ReadAllText(resourceHooksPath);
-  const std::string pluginMain = ReadAllText(pluginMainPath);
+  const std::string pluginMain = ReadSplitAwareText(pluginMainPath);
   {
     const std::string loadConfigBody = ExtractFunctionBody(pluginMain, "PluginConfig LoadConfig()");
     AssertContains(loadConfigBody, "skydiag::plugin::ResolveCrashHookMode(modeText, consentText)",
@@ -1062,6 +1063,10 @@ int main()
     "StartHeartbeatScheduler(",
     "Plugin must pin its module before starting a worker that executes DLL code.");
 
+  AssertContains(
+    pluginMain,
+    "StartHelperWatchdogIfConfigured(g_cfg, g_watchdogThread, g_watchdogStarted);",
+    "The watchdog must be started with its own thread slot and started flag.");
   const std::string watchdogBody = ExtractFunctionBody(
     pluginMain,
     "void StartHelperWatchdogIfConfigured(");

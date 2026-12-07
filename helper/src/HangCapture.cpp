@@ -19,28 +19,19 @@
 
 namespace skydiag::helper::internal {
 
-HangTickResult HandleHangTick(
+namespace {
+
+void RecordLoadingSample(
   const skydiag::helper::HelperConfig& cfg,
   const skydiag::helper::AttachedProcess& proc,
   const std::filesystem::path& outBase,
   skydiag::helper::LoadStats* loadStats,
   const std::filesystem::path& loadStatsPath,
   std::uint32_t* adaptiveLoadingThresholdSec,
-  std::uint64_t attachNowQpc,
-  std::wstring* pendingHangViewerDumpPath,
+  const LARGE_INTEGER& now,
+  std::uint32_t stateFlags,
   HangCaptureState* state)
 {
-
-  if (!state || !adaptiveLoadingThresholdSec || !loadStats) {
-    // Helper should always have these; keep behavior safe if wiring is wrong.
-    return HangTickResult::kContinue;
-  }
-
-  LARGE_INTEGER now{};
-  QueryPerformanceCounter(&now);
-
-  const auto stateFlags = proc.shm->header.state_flags;
-
   if (cfg.enableAdaptiveLoadingThreshold) {
     const bool isLoading = (stateFlags & skydiag::kState_Loading) != 0u;
     if (!state->wasLoading && isLoading) {
@@ -71,25 +62,62 @@ HangTickResult HandleHangTick(
     }
     state->wasLoading = isLoading;
   }
+}
 
-  // Check plugin heartbeat initialization: if last_heartbeat_qpc is still 0,
-  // the plugin hasn't started its heartbeat scheduler yet.  Auto hang capture
-  // is unreliable without a working heartbeat, so skip until it initializes.
-  //
+void WarnHeartbeatNotInitializedOnce(
+  const skydiag::helper::AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const LARGE_INTEGER& now,
+  std::uint64_t attachNowQpc,
+  HangCaptureState* state)
+{
   // Warn after kHeartbeatInitWarnDelaySec so that the plugin has enough time
   // to register its SKSE task-queue callback and send the first heartbeat.
   // 10s is generous; typical init is < 3s even with heavy mod lists.
   constexpr double kHeartbeatInitWarnDelaySec = 10.0;
-  if (proc.shm->header.last_heartbeat_qpc == 0) {
-    if (!state->warnedHeartbeatNotInitialized && proc.shm->header.qpc_freq != 0) {
-      const std::uint64_t deltaQpc = static_cast<std::uint64_t>(now.QuadPart) - attachNowQpc;
-      const double secondsSinceAttach = static_cast<double>(deltaQpc) / static_cast<double>(proc.shm->header.qpc_freq);
-      if (secondsSinceAttach >= kHeartbeatInitWarnDelaySec) {
-        state->warnedHeartbeatNotInitialized = true;
-        AppendLogLine(outBase, L"Warning: plugin heartbeat not initialized (last_heartbeat_qpc=0); "
-          L"auto hang capture unavailable until heartbeat starts.");
-      }
+  if (!state->warnedHeartbeatNotInitialized && proc.shm->header.qpc_freq != 0) {
+    const std::uint64_t deltaQpc = static_cast<std::uint64_t>(now.QuadPart) - attachNowQpc;
+    const double secondsSinceAttach = static_cast<double>(deltaQpc) / static_cast<double>(proc.shm->header.qpc_freq);
+    if (secondsSinceAttach >= kHeartbeatInitWarnDelaySec) {
+      state->warnedHeartbeatNotInitialized = true;
+      AppendLogLine(outBase, L"Warning: plugin heartbeat not initialized (last_heartbeat_qpc=0); "
+        L"auto hang capture unavailable until heartbeat starts.");
     }
+  }
+}
+
+}  // namespace
+
+HangTickResult HandleHangTick(
+  const skydiag::helper::HelperConfig& cfg,
+  const skydiag::helper::AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  skydiag::helper::LoadStats* loadStats,
+  const std::filesystem::path& loadStatsPath,
+  std::uint32_t* adaptiveLoadingThresholdSec,
+  std::uint64_t attachNowQpc,
+  std::wstring* pendingHangViewerDumpPath,
+  HangCaptureState* state)
+{
+
+  if (!state || !adaptiveLoadingThresholdSec || !loadStats) {
+    // Helper should always have these; keep behavior safe if wiring is wrong.
+    return HangTickResult::kContinue;
+  }
+
+  LARGE_INTEGER now{};
+  QueryPerformanceCounter(&now);
+
+  const auto stateFlags = proc.shm->header.state_flags;
+
+  RecordLoadingSample(
+    cfg, proc, outBase, loadStats, loadStatsPath, adaptiveLoadingThresholdSec, now, stateFlags, state);
+
+  // Check plugin heartbeat initialization: if last_heartbeat_qpc is still 0,
+  // the plugin hasn't started its heartbeat scheduler yet.  Auto hang capture
+  // is unreliable without a working heartbeat, so skip until it initializes.
+  if (proc.shm->header.last_heartbeat_qpc == 0) {
+    WarnHeartbeatNotInitializedOnce(proc, outBase, now, attachNowQpc, state);
     return HangTickResult::kContinue;
   }
 

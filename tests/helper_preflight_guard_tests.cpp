@@ -1,9 +1,13 @@
 #include <cassert>
+#include <cstddef>
 #include <filesystem>
+#include <iterator>
 #include <string>
 
 #include "SourceGuardTestUtils.h"
 
+using skydiag::tests::source_guard::AssertOrdered;
+using skydiag::tests::source_guard::ExtractFunctionBody;
 using skydiag::tests::source_guard::ReadAllText;
 using skydiag::tests::source_guard::ReadSplitAwareText;
 
@@ -50,6 +54,23 @@ int main()
 
   const auto preflightCppText = ReadAllText(preflightCpp);
   Test_BinaryVersionCheckLooksForThePackagedNativeDll(preflightCppText);
+  {
+    // The checks are built by helpers defined in the same file, so their IDs
+    // stay in the source even if a call drops out: pin the call sequence too.
+    const auto runBody = ExtractFunctionBody(preflightCppText, "void RunPreflightChecks(");
+    const char* const sequence[] = {
+      "AppendCrashLoggerHotkeyCheck(pluginsDir, cfg, checks);",
+      "AppendSymbolChecks(symbolHealth, cfg, checks);",
+      "AppendSlotLimitCheck(pluginScan, checks);",
+      "AppendIncompatibleModCheck(moduleNames, checks);",
+      "AppendBinaryVersionCheck(pluginsDir, checks);",
+      "AppendAddressLibraryCheck(proc, checks);",
+      "WritePreflightJson(",
+    };
+    for (std::size_t i = 0; i + 1 < std::size(sequence); ++i) {
+      AssertOrdered(runBody, sequence[i], sequence[i + 1], "RunPreflightChecks must run every check, then write the JSON, in order.");
+    }
+  }
   const auto helperMainText = ReadSplitAwareText(helperMain);
   const auto helperIniText = ReadAllText(helperIni);
   const auto wctCaptureText = ReadAllText(wctCapture);
