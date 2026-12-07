@@ -25,6 +25,7 @@
 #include "SourceGuardTestUtils.h"
 
 using skydiag::tests::source_guard::ReadAllText;
+using skydiag::tests::source_guard::ReadSplitAwareText;
 
 using skydiag::dump_tool::AddressResolver;
 using skydiag::dump_tool::CrashHistory;
@@ -2092,7 +2093,7 @@ void TestCrashLoggerFrameFixture_ExeVictimFirstProbableDllRuntimeContracts()
   const auto summaryCpp = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderSummary.cpp");
   const auto recommendationCpp = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderRecommendations.cpp");
   // The frame wording the summary and the recommendations share.
-  const auto frameWordingCpp = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderUtil.cpp");
+  const auto frameWordingCpp = ReadSplitAwareText(root / "dump_tool" / "src" / "EvidenceBuilderUtil.cpp");
 
   AssertContains(log, "SkyrimSE.exe+0x00ABCDEF",
                  "exe_victim_first_probable_dll.log.txt: fixture must keep the EXE victim direct-fault token.");

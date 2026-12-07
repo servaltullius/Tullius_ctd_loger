@@ -24,6 +24,9 @@ endfunction()
 add_executable(fuzz_crashlogger_parser
   fuzz_crashlogger_parser.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseCore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFiles.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFrames.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseObjects.cpp"
 )
 
 target_include_directories(fuzz_crashlogger_parser PRIVATE
