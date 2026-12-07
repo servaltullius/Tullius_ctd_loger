@@ -1,9 +1,9 @@
-using System.Linq;
 using System.Text.Json;
+using static SkyrimDiagDumpToolWinUI.ViewerJson;
 
 namespace SkyrimDiagDumpToolWinUI;
 
-internal sealed class AnalysisSummary
+internal sealed partial class AnalysisSummary
 {
     // A saved summary is shown again only when the analyzer that wrote it is
     // not older than this viewer (major.minor.patch). Older ones, and those
@@ -54,15 +54,11 @@ internal sealed class AnalysisSummary
     public required bool IsCrashLike { get; init; }
     public required bool IsHangLike { get; init; }
     public required bool IsSnapshotLike { get; init; }
-    public required bool IsManualCapture { get; init; }
     public DumpIdentityContract DumpIdentity { get; init; } = DumpIdentityContract.Invalid;
     public bool IsFilteredCleanExit { get; init; }
-    public string CleanExitDumpState { get; init; } = string.Empty;
-    public string CleanExitEvidenceFilename { get; init; } = string.Empty;
     // ADR-0022: a crash right after the player asked the game to close: an
     // error during a forced close, not a CTD. The analysis is still shown.
     public bool IsForcedClose { get; init; }
-    public string ForcedCloseKind { get; init; } = string.Empty;
     // ADR-0035: a freeze after the game's quit flag: its shutdown took long,
     // not a freeze in play. The analysis is still shown.
     public bool IsSlowShutdown { get; init; }
@@ -119,7 +115,6 @@ internal sealed class AnalysisSummary
     public bool CrashLoggerProbableStreakEligible { get; init; }
     public int CrashLoggerFrameSignalStrength { get; init; }
     public IReadOnlyList<string> Diagnostics { get; init; } = Array.Empty<string>();
-    public string FreezeStateId { get; init; } = string.Empty;
     public bool ModalDialogWaitDetected { get; init; }
     public string ModalDialogTitle { get; init; } = string.Empty;
 
@@ -144,18 +139,7 @@ internal sealed class AnalysisSummary
             ? modalNode
             : default;
 
-        var suspects = ParseObjectArray(root, "suspects", item =>
-        {
-            var filename = ReadString(item, "module_filename");
-            var path = ReadString(item, "module_path");
-            return new SuspectItem(
-                ReadString(item, "confidence"),
-                FirstNonEmpty(filename, path, ReadString(item, "inferred_mod_name")),
-                ReadString(item, "reason"))
-            {
-                ModuleFilename = FirstNonEmpty(filename, Path.GetFileName(path.Replace('\\', '/'))),
-            };
-        });
+        var suspects = ParseSuspects(root);
 
         var crashLoggerNode = root.TryGetProperty("crash_logger", out var clNode) ? clNode : default;
         var hasCrashLoggerFrameEligibilityMetadata =
@@ -187,34 +171,9 @@ internal sealed class AnalysisSummary
             ReadString(item, "title"),
             ReadString(item, "details")));
 
-        var actionableCandidates = ParseObjectArray(root, "actionable_candidates", item => new ActionableCandidateItem(
-            ReadString(item, "status_id"),
-            ReadString(item, "confidence"),
-            ReadString(item, "display_name"),
-            ReadString(item, "primary_identifier"),
-            ReadString(item, "secondary_label"),
-            ReadString(item, "plugin_name"),
-            ReadString(item, "mod_name"),
-            ReadString(item, "module_filename"),
-            ReadString(item, "explanation"),
-            ReadInt32(item, "family_count"),
-            ReadInt32(item, "score"),
-            ReadBool(item, "cross_validated"),
-            ReadBool(item, "has_conflict"),
-            ReadBool(item, "standalone_callstack"),
-            ParseStringArray(item, "supporting_families"),
-            ParseStringArray(item, "conflicting_families")));
+        var actionableCandidates = ParseActionableCandidates(root);
 
-        var resourceItems = ParseObjectArray(root, "resources", item =>
-        {
-            var providers = ParseStringArray(item, "providers");
-            var kind = ReadString(item, "kind");
-            return new ResourceViewItem(
-                string.IsNullOrWhiteSpace(kind) ? "resource" : kind,
-                ReadString(item, "path"),
-                providers.Count == 0 ? "-" : string.Join(", ", providers),
-                ReadBool(item, "is_conflict") ? "conflict" : "");
-        });
+        var resourceItems = ParseResources(root);
 
         var tsElement = root.TryGetProperty("troubleshooting_steps", out var tsTemp)
             && tsTemp.ValueKind == JsonValueKind.Object ? tsTemp : default;
@@ -229,22 +188,7 @@ internal sealed class AnalysisSummary
             && incidentElement.TryGetProperty("second_fault", out var secondFaultTemp)
             && secondFaultTemp.ValueKind == JsonValueKind.Object ? secondFaultTemp : default;
 
-        var quickAnswerElement = root.TryGetProperty("quick_answer", out var quickAnswerTemp)
-            && quickAnswerTemp.ValueKind == JsonValueKind.Object ? quickAnswerTemp : default;
-        var quickAnswer = quickAnswerElement.ValueKind == JsonValueKind.Object &&
-                          !string.IsNullOrWhiteSpace(ReadString(quickAnswerElement, "headline"))
-            ? new QuickAnswerItem(
-                ReadString(quickAnswerElement, "kind"),
-                ReadString(quickAnswerElement, "case"),
-                ReadString(quickAnswerElement, "suspect_mod"),
-                ReadString(quickAnswerElement, "suspect_file"),
-                ReadString(quickAnswerElement, "likelihood"),
-                ReadString(quickAnswerElement, "likelihood_text"),
-                ReadString(quickAnswerElement, "headline"),
-                ReadString(quickAnswerElement, "action"),
-                ReadString(quickAnswerElement, "why_not_certain"),
-                ReadString(quickAnswerElement, "how_it_crashed"))
-            : null;
+        var quickAnswer = ParseQuickAnswer(root);
 
         var isCrashLike = ReadBool(analysis, "is_crash_like");
         var isHangLike = ReadBool(analysis, "is_hang_like");
@@ -266,21 +210,14 @@ internal sealed class AnalysisSummary
             IsCrashLike = isCrashLike,
             IsHangLike = isHangLike,
             IsSnapshotLike = ReadBool(analysis, "is_snapshot_like"),
-            IsManualCapture = ReadBool(analysis, "is_manual_capture"),
             DumpIdentity = DumpIdentityContract.FromJson(root),
             SaveLoadHistoryFingerprint = root.TryGetProperty("save_load", out var saveLoadNode)
                 ? ReadString(saveLoadNode, "history_fingerprint")
                 : string.Empty,
             IsFilteredCleanExit = ReadBool(analysis, "is_filtered_clean_exit") &&
                                   ReadBool(cleanExitEvidence, "validated"),
-            CleanExitDumpState = ReadString(cleanExitEvidence, "dump_state"),
-            CleanExitEvidenceFilename = ReadString(cleanExitEvidence, "sidecar_filename"),
             IsForcedClose = ReadBool(analysis, "is_forced_close"),
             IsProcessExitCrash = ReadBool(analysis, "is_process_exit_crash"),
-            ForcedCloseKind = root.TryGetProperty("forced_close", out var forcedCloseNode) &&
-                              forcedCloseNode.ValueKind == JsonValueKind.Object
-                ? ReadString(forcedCloseNode, "kind")
-                : string.Empty,
             IsSlowShutdown = isSlowShutdown,
             Suspects = suspects,
             Recommendations = recommendations,
@@ -324,7 +261,6 @@ internal sealed class AnalysisSummary
             RecaptureEscalationLevel = ReadInt32(recaptureElement, "escalation_level"),
             RecaptureReasons = ParseStringArray(root, "incident.recapture_evaluation.reasons"),
             Diagnostics = ParseStringArray(root, "diagnostics"),
-            FreezeStateId = ReadString(freezeAnalysis, "state_id"),
             ModalDialogWaitDetected = ReadBool(modalDialogWait, "detected"),
             ModalDialogTitle = ReadString(modalDialogWait, "dialog_title"),
         };
@@ -421,19 +357,6 @@ internal sealed class AnalysisSummary
         return result;
     }
 
-    private static string ReadString(JsonElement node, string name)
-    {
-        // TryGetProperty throws on anything but an object (an array entry that is
-        // a string, a field copied from another version's sidecar).
-        if (node.ValueKind != JsonValueKind.Object ||
-            !node.TryGetProperty(name, out var child))
-        {
-            return string.Empty;
-        }
-
-        return child.ValueKind == JsonValueKind.String ? child.GetString() ?? string.Empty : string.Empty;
-    }
-
     private static bool ReadBool(JsonElement node, string name)
     {
         // TryGetProperty throws on anything but an object (an array entry that is
@@ -458,7 +381,7 @@ internal sealed class AnalysisSummary
         return child.ValueKind == JsonValueKind.Number && child.TryGetInt32(out var n) ? n : 0;
     }
 
-    private static string FirstNonEmpty(params string[] values)
+    internal static string FirstNonEmpty(params string[] values)
     {
         foreach (var value in values)
         {
@@ -515,7 +438,6 @@ public sealed record ActionableCandidateItem(
     string ModuleFilename,
     string Explanation,
     int FamilyCount,
-    int Score,
     bool CrossValidated,
     bool HasConflict,
     // The analyzer's CandidateHasStandaloneCallstackSupport; false in summaries
