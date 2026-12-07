@@ -33,8 +33,6 @@ using skydiag::helper::HelperConfig;
 using skydiag::helper::internal::ClearLog;
 using skydiag::helper::internal::CleanupCrashArtifactsAfterZeroExit;
 using skydiag::helper::internal::CleanExitDumpState;
-using skydiag::helper::internal::EtwFinalizeStatus;
-using skydiag::helper::internal::FinalizeEtwCaptureWithCleanup;
 using skydiag::helper::internal::CrashCaptureState;
 using skydiag::helper::internal::HandleCrashEventTick;
 using skydiag::helper::internal::HandleProcessExitTick;
@@ -1984,17 +1982,6 @@ void TestEtwStopFailureRetriesThenConfirmsCancellation()
   Require(!pending.active, "Confirmed wpr -cancel must clear the active crash ETW state");
   Require(!pending.cleanupPending, "Confirmed wpr -cancel must clear cleanup-pending state");
   Require(pending.stopAttempts == 3u, "Crash ETW cleanup must exhaust its bounded stop retries");
-
-  std::wstring finalizeErr;
-  const auto hangFinalize = FinalizeEtwCaptureWithCleanup(
-    cfg,
-    outBase,
-    outBase / "synthetic-hang.etl",
-    /*maxStopAttempts=*/3u,
-    &finalizeErr);
-  Require(
-    hangFinalize == EtwFinalizeStatus::kCancelledAfterStopFailure,
-    "Synchronous hang ETW cleanup must confirm cancellation after bounded stop failures");
 
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
   AssertContains(

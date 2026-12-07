@@ -9,19 +9,10 @@
 #include "ProcessUtil.h"
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagLongPath.h"
+#include "HelperExePath.h"
 
 namespace skydiag::helper::internal {
 namespace {
-
-std::filesystem::path ResolveHelperExeDir()
-{
-  std::vector<wchar_t> buf(32768, L'\0');
-  const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-  if (n == 0 || n >= buf.size()) {
-    return {};
-  }
-  return std::filesystem::path(std::wstring_view(buf.data(), n)).parent_path();
-}
 
 std::filesystem::path ResolveEtwWprExecutablePath(const skydiag::helper::HelperConfig& cfg)
 {
@@ -45,7 +36,7 @@ std::filesystem::path ResolveEtwWprExecutablePath(const skydiag::helper::HelperC
   }
 
   if (configured.is_relative()) {
-    const auto baseDir = ResolveHelperExeDir();
+    const auto baseDir = HelperExeDir();
     if (!baseDir.empty()) {
       configured = baseDir / configured;
     }
@@ -327,46 +318,6 @@ bool CancelEtwCapture(
   const std::wstring wprExe = ResolveEtwWprExecutablePath(cfg).wstring();
   std::wstring cmd = QuoteArg(wprExe) + L" -cancel";
   return RunHiddenProcessAndWait(wprExe, std::move(cmd), outBase, EtwTimeoutMs(cfg), err);
-}
-
-EtwFinalizeStatus FinalizeEtwCaptureWithCleanup(
-  const skydiag::helper::HelperConfig& cfg,
-  const std::filesystem::path& outBase,
-  const std::filesystem::path& etlPath,
-  std::uint32_t maxStopAttempts,
-  std::wstring* err)
-{
-  maxStopAttempts = std::clamp<std::uint32_t>(maxStopAttempts, 1u, 5u);
-  std::wstring stopErrors;
-  for (std::uint32_t attempt = 0; attempt < maxStopAttempts; ++attempt) {
-    std::wstring stopErr;
-    if (StopEtwCaptureToPath(cfg, outBase, etlPath, &stopErr)) {
-      if (err) {
-        err->clear();
-      }
-      return EtwFinalizeStatus::kWritten;
-    }
-    if (!stopErrors.empty()) {
-      stopErrors += L"; ";
-    }
-    stopErrors +=
-      L"stop attempt "
-      + std::to_wstring(attempt + 1u)
-      + L": "
-      + stopErr;
-  }
-
-  std::wstring cancelErr;
-  if (CancelEtwCapture(cfg, outBase, &cancelErr)) {
-    if (err) {
-      *err = stopErrors;
-    }
-    return EtwFinalizeStatus::kCancelledAfterStopFailure;
-  }
-  if (err) {
-    *err = stopErrors + L"; cancel: " + cancelErr;
-  }
-  return EtwFinalizeStatus::kCleanupUnconfirmed;
 }
 
 }  // namespace skydiag::helper::internal

@@ -11,7 +11,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <filesystem>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -24,8 +23,11 @@
 #include "SkyrimDiag/Blackbox.h"
 #include "SkyrimDiag/CloseRequestHooks.h"
 #include "SkyrimDiag/EventSinks.h"
-#include "SkyrimDiag/Hash.h"
+#include "SkyrimDiagHash.h"
 #include "SkyrimDiag/SharedMemory.h"
+#include "SkyrimDiag/PerformanceCounter.h"
+#include "SkyrimDiag/OwnedJThread.h"
+#include "SkyrimDiagHandle.h"
 
 namespace skydiag::plugin {
 namespace {
@@ -68,9 +70,7 @@ inline void HeartbeatTaskOnMainThread() noexcept
   RefreshInMenuFlag();
   PollGameQuitRequest();
 
-  LARGE_INTEGER li{};
-  QueryPerformanceCounter(&li);
-  const std::uint64_t now = static_cast<std::uint64_t>(li.QuadPart);
+  const std::uint64_t now = QpcNow();
   shm->header.last_heartbeat_qpc = now;
 
   // A Heartbeat event now and then names the main thread for the helper and
@@ -120,13 +120,6 @@ inline void HeartbeatTaskOnMainThread() noexcept
   g_taskPending.store(false);
 }
 
-std::uint64_t QpcNow() noexcept
-{
-  LARGE_INTEGER li{};
-  QueryPerformanceCounter(&li);
-  return static_cast<std::uint64_t>(li.QuadPart);
-}
-
 std::string WideToUtf8BestEffort(std::wstring_view text)
 {
   if (text.empty()) {
@@ -161,24 +154,6 @@ std::string WideToUtf8BestEffort(std::wstring_view text)
   }
   out.resize(static_cast<std::size_t>(written));
   return out;
-}
-
-constexpr char ToLowerAscii(char ch) noexcept
-{
-  if (ch >= 'A' && ch <= 'Z') {
-    return static_cast<char>(ch + ('a' - 'A'));
-  }
-  return ch;
-}
-
-std::uint64_t HashModuleName(std::string_view moduleNameUtf8)
-{
-  char lower[128]{};
-  const std::size_t copyLen = std::min<std::size_t>(moduleNameUtf8.size(), sizeof(lower) - 1);
-  for (std::size_t i = 0; i < copyLen; ++i) {
-    lower[i] = ToLowerAscii(moduleNameUtf8[i]);
-  }
-  return skydiag::hash::Fnv1a64(std::string_view(lower, copyLen));
 }
 
 bool CaptureLoadedModules(std::unordered_map<std::uint64_t, std::string>& out)
@@ -239,7 +214,7 @@ bool CaptureLoadedModules(std::unordered_map<std::uint64_t, std::string>& out)
       continue;
     }
 
-    out.emplace(HashModuleName(moduleNameUtf8), moduleNameUtf8);
+    out.emplace(skydiag::hash::Fnv1a64LowerAscii(std::string_view(moduleNameUtf8).substr(0, 127)), moduleNameUtf8);
   }
 
   return true;
@@ -249,25 +224,14 @@ bool CaptureThreadIds(std::unordered_set<std::uint32_t>& out)
 {
   out.clear();
 
-  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) {
+  const skydiag::UniqueHandle snapshot{ CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+  if (snapshot.get() == INVALID_HANDLE_VALUE) {
     return false;
   }
 
-  struct SnapshotGuard
-  {
-    HANDLE handle;
-    ~SnapshotGuard() noexcept
-    {
-      if (handle != INVALID_HANDLE_VALUE) {
-        CloseHandle(handle);
-      }
-    }
-  } guard{ snapshot };
-
   THREADENTRY32 entry{};
   entry.dwSize = sizeof(entry);
-  if (!Thread32First(snapshot, &entry)) {
+  if (!Thread32First(snapshot.get(), &entry)) {
     return false;
   }
 
@@ -277,7 +241,7 @@ bool CaptureThreadIds(std::unordered_set<std::uint32_t>& out)
       out.insert(entry.th32ThreadID);
     }
     entry.dwSize = sizeof(entry);
-  } while (Thread32Next(snapshot, &entry));
+  } while (Thread32Next(snapshot.get(), &entry));
 
   return true;
 }
@@ -391,9 +355,7 @@ void QueueHeartbeatTask() noexcept
     return;  // already queued
   }
 
-  LARGE_INTEGER li{};
-  QueryPerformanceCounter(&li);
-  g_taskEnqueueQpc.store(static_cast<std::uint64_t>(li.QuadPart));
+  g_taskEnqueueQpc.store(QpcNow());
 
   if (auto* ti = SKSE::GetTaskInterface()) {
     // Must run on the game/UI thread so a frozen main thread stops heartbeats.
@@ -478,33 +440,10 @@ bool StartHeartbeatScheduler(const HeartbeatConfig& cfg)
 void StopHeartbeatScheduler() noexcept
 {
   g_running.store(false);
-  auto* scheduler = g_scheduler;
-  g_scheduler = nullptr;
-  if (scheduler) {
-    try {
-      scheduler->request_stop();
-      if (scheduler->joinable()) {
-        if (scheduler->get_id() == std::this_thread::get_id()) {
-          scheduler->detach();
-        } else {
-          scheduler->join();
-        }
-      }
-    } catch (...) {
-      OutputDebugStringW(
-        L"SkyrimDiag: heartbeat worker shutdown failed; pinned module will retain it.\n");
-    }
-    if (!scheduler->joinable()) {
-      delete scheduler;
-    }
-  }
+  StopOwnedJThread(
+    g_scheduler, L"SkyrimDiag: heartbeat worker shutdown failed; pinned module will retain it.\n");
   g_schedulerStarted.store(false);
   g_taskPending.store(false);
-}
-
-void HeartbeatOnInputLoaded() noexcept
-{
-  // Heartbeat is scheduled via SKSE tasks; nothing to do.
 }
 
 }  // namespace skydiag::plugin

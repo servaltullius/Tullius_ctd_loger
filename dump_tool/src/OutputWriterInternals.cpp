@@ -2,6 +2,7 @@
 #include "DumpIdentity.h"
 #include "SkyrimDiagLongPath.h"
 #include "Utf.h"
+#include "SkyrimDiagPathRedaction.h"
 
 #include <Windows.h>
 
@@ -56,21 +57,6 @@ nlohmann::json DefaultTriageFields()
     { "reviewed_at_utc", "" },
     { "notes", "" },
   };
-}
-
-bool LooksLikeAbsolutePath(std::wstring_view path)
-{
-  if (path.size() >= 3 &&
-      ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
-      path[1] == L':' &&
-      (path[2] == L'\\' || path[2] == L'/')) {
-    return true;
-  }
-  if (path.size() >= 2 &&
-      ((path[0] == L'\\' && path[1] == L'\\') || (path[0] == L'/' && path[1] == L'/'))) {
-    return true;
-  }
-  return false;
 }
 
 std::wstring RedactPathValue(std::wstring_view path)
@@ -593,7 +579,7 @@ bool IsUnknownModuleField(std::wstring_view modulePlusOffset)
 
 std::wstring MaybeRedactPath(std::wstring_view path, bool redactPaths)
 {
-  if (!redactPaths || path.empty() || !LooksLikeAbsolutePath(path)) {
+  if (!redactPaths || path.empty() || !skydiag::LooksLikeAbsolutePathForRedaction(path)) {
     return std::wstring(path);
   }
   return RedactPathValue(path);

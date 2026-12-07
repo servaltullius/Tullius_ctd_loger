@@ -52,5 +52,20 @@ HangThresholds ComputeHangThresholds(
   return t;
 }
 
+HangHeartbeatEvaluation EvaluateHangHeartbeat(
+  const HelperConfig& cfg,
+  const skydiag::SharedHeader& header,
+  std::uint64_t nowQpc,
+  std::uint32_t stateFlags,
+  bool haveLoadingSamples,
+  std::uint32_t adaptiveLoadingThresholdSec) noexcept
+{
+  const auto thresholds = ComputeHangThresholds(cfg, stateFlags, haveLoadingSamples, adaptiveLoadingThresholdSec);
+  const auto heartbeatQpc = header.last_heartbeat_qpc;
+  const auto decision = EvaluateHang(
+    nowQpc, heartbeatQpc, header.qpc_freq, stateFlags, thresholds.inGameSec, thresholds.loadingSec);
+  return { decision, heartbeatQpc };
+}
+
 }  // namespace skydiag::helper
 

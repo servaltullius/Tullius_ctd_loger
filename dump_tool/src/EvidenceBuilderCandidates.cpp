@@ -9,6 +9,7 @@
 #include "MainThreadWait.h"
 #include "MinidumpUtil.h"
 #include "Utf.h"
+#include "SkyrimDiagStringUtil.h"
 
 namespace skydiag::dump_tool::internal {
 namespace {
@@ -32,28 +33,18 @@ std::uint32_t CrashLoggerWeight(const AnalysisResult::CrashLoggerModReference& r
   return 3u;
 }
 
-std::wstring WideLowerLocal(std::wstring_view value)
-{
-  std::wstring out;
-  out.reserve(value.size());
-  for (const wchar_t ch : value) {
-    out.push_back(static_cast<wchar_t>(towlower(ch)));
-  }
-  return out;
-}
-
 void PopulateFrameSignalCandidate(const AnalysisResult& r, std::wstring_view module, CandidateSignal* signal)
 {
   if (!signal) {
     return;
   }
 
-  const std::wstring moduleLower = WideLowerLocal(module);
+  const std::wstring moduleLower = skydiag::WideLower(module);
   for (const auto& suspect : r.suspects) {
     if (!IsActionableSuspect(suspect)) {
       continue;
     }
-    if (WideLowerLocal(suspect.module_filename) != moduleLower) {
+    if (skydiag::WideLower(suspect.module_filename) != moduleLower) {
       continue;
     }
 
@@ -258,7 +249,7 @@ void AddStackSignals(const AnalysisResult& r, const EvidenceBuildContext& ctx, s
     // call path gets only the weak stack signal, even if it has several frames.
     const bool outerWaitCaller = ctx.mainThreadWaiter && r.suspects_from_main_thread &&
       std::ranges::any_of(r.main_thread_wait.path_modules, [&](const std::wstring& file) {
-        return WideLowerLocal(file) == WideLowerLocal(suspect.module_filename);
+        return skydiag::WideLower(file) == skydiag::WideLower(suspect.module_filename);
       });
     const bool suspectAtLeastMedium = !outerWaitCaller &&
       (suspect.confidence_level == i18n::ConfidenceLevel::kHigh ||
@@ -408,7 +399,7 @@ void AddHangThreadGroupSignal(const AnalysisResult& r, bool en, std::vector<Cand
   signal.display_name = consensus.module_filename;
   signal.module_filename = consensus.module_filename;
   for (const auto& suspect : r.suspects) {
-    if (WideLowerLocal(suspect.module_filename) == WideLowerLocal(consensus.module_filename)) {
+    if (skydiag::WideLower(suspect.module_filename) == skydiag::WideLower(consensus.module_filename)) {
       signal.candidate_key = CanonicalCandidateKey(
         !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename);
       signal.display_name = !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename;

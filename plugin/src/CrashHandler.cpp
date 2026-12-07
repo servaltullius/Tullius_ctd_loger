@@ -18,6 +18,7 @@
 #include "SkyrimDiagCrashCodes.h"
 #include "SkyrimDiagSecondFault.h"
 #include "SkyrimDiagShared.h"
+#include "SkyrimDiag/PerformanceCounter.h"
 
 namespace skydiag::plugin {
 namespace {
@@ -148,7 +149,8 @@ std::atomic<std::uint32_t> g_publishedFaultSeqs[kUnrecordedFaultThreadSlotCount]
 std::atomic<std::uint32_t> g_publishedFaultFallbackSlot{ 0 };
 
 // ADR-0036: the fatal exceptions that lost Frozen, by thread (CandidateTable).
-static_assert(second_fault::CandidateTable::kCount == kSecondFaultCandidateSlotCount);
+// The ADR fixes the table at eight slots.
+static_assert(second_fault::CandidateTable::kCount == 8);
 second_fault::CandidateTable g_secondFaultCandidates{};
 
 using AbortSignalHandlerFn = void(__cdecl*)(int);
@@ -212,13 +214,6 @@ bool IsCrashCaptureFrozen(const skydiag::SharedLayout* shm) noexcept
   return (value & skydiag::kState_Frozen) != 0u;
 }
 
-std::uint64_t QpcNow() noexcept
-{
-  LARGE_INTEGER li{};
-  QueryPerformanceCounter(&li);
-  return static_cast<std::uint64_t>(li.QuadPart);
-}
-
 // A still holds Frozen at the generation a B candidate lost to.
 bool OwnsSecondFaultGeneration(const skydiag::SharedLayout* shm, std::uint32_t seq) noexcept
 {
@@ -267,10 +262,15 @@ std::uint64_t HashFirstChanceSignature(
   return signature;
 }
 
+inline std::uint64_t QpcFreqOrDefault(const skydiag::SharedLayout* shm) noexcept
+{
+  return (shm && shm->header.qpc_freq != 0u) ? shm->header.qpc_freq : 10000000ull;
+}
+
 bool ConsumeFirstChanceTelemetryBudget(std::uint64_t signature, std::uint64_t nowQpc) noexcept
 {
   auto* shm = GetShared();
-  const std::uint64_t qpcFreq = (shm && shm->header.qpc_freq != 0u) ? shm->header.qpc_freq : 10000000ull;
+  const std::uint64_t qpcFreq = QpcFreqOrDefault(shm);
   const std::uint64_t dedupeWindowQpc = std::max<std::uint64_t>(1ull, qpcFreq / 2ull);
 
   const auto lastSignature = g_lastFirstChanceSignature.load(std::memory_order_relaxed);
@@ -320,8 +320,8 @@ bool IsFatalExceptionCode(DWORD code) noexcept
     case EXCEPTION_INT_OVERFLOW:
     case EXCEPTION_NONCONTINUABLE_EXCEPTION:
     case EXCEPTION_INVALID_DISPOSITION:
-    case 0xC0000374:  // STATUS_HEAP_CORRUPTION
-    case 0xC0000409:  // STATUS_STACK_BUFFER_OVERRUN
+    case skydiag::kStatusHeapCorruption:
+    case skydiag::kStatusStackBufferOverrun:
       return true;
     default:
       return false;
@@ -432,7 +432,7 @@ bool TryPublishCrashRecord(
 
 std::uint64_t KeptExceptionMaxAgeQpc(const skydiag::SharedLayout* shm) noexcept
 {
-  const std::uint64_t qpcFreq = (shm && shm->header.qpc_freq != 0u) ? shm->header.qpc_freq : 10000000ull;
+  const std::uint64_t qpcFreq = QpcFreqOrDefault(shm);
   return kKeptExceptionMaxAgeSeconds * qpcFreq;
 }
 
@@ -808,6 +808,26 @@ LONG CALLBACK VectoredHandler(EXCEPTION_POINTERS* ep) noexcept
   return HandleVectoredException(ep);
 }
 
+struct CrashRecordSnapshot
+{
+  std::uint32_t recordThreadId;
+  std::uint32_t recordCode;
+  std::uint64_t recordAddress;
+  std::uint32_t sequenceAfter;
+  bool frozen;
+};
+
+__forceinline CrashRecordSnapshot ReadCrashRecordSnapshot(const skydiag::SharedLayout* shm) noexcept
+{
+  const std::uint32_t recordThreadId = shm->header.crash.faulting_tid;
+  const std::uint32_t recordCode = shm->header.crash.exception_code;
+  const std::uint64_t recordAddress = shm->header.crash.exception_addr;
+  MemoryBarrier();
+  const std::uint32_t sequenceAfter = shm->header.crash_seq;
+  const bool frozen = IsCrashCaptureFrozen(shm);
+  return { recordThreadId, recordCode, recordAddress, sequenceAfter, frozen };
+}
+
 // ADR-0037: stands at the front of the vectored exception chain so a late-loaded
 // third-party VEH cannot exhaust the remaining overflow stack before SkyrimDiag
 // records the crash and holds until the helper settles the dump.
@@ -829,19 +849,14 @@ LONG CALLBACK StackOverflowFrontGuard(EXCEPTION_POINTERS* ep) noexcept
   if (sequenceBefore == seqBeforeCall) {
     return result;
   }
-  const std::uint32_t recordThreadId = shm->header.crash.faulting_tid;
-  const std::uint32_t recordCode = shm->header.crash.exception_code;
-  const std::uint64_t recordAddress = shm->header.crash.exception_addr;
-  MemoryBarrier();
-  const std::uint32_t sequenceAfter = shm->header.crash_seq;
-  const bool frozen = IsCrashCaptureFrozen(shm);
+  const auto snapshot = ReadCrashRecordSnapshot(shm);
   const bool wroteRecord = IsCrashRecordOfException(
-    frozen,
+    snapshot.frozen,
     sequenceBefore,
-    sequenceAfter,
-    recordThreadId,
-    recordCode,
-    recordAddress,
+    snapshot.sequenceAfter,
+    snapshot.recordThreadId,
+    snapshot.recordCode,
+    snapshot.recordAddress,
     GetCurrentThreadId(),
     ep->ExceptionRecord->ExceptionCode,
     reinterpret_cast<std::uint64_t>(ep->ExceptionRecord->ExceptionAddress));
@@ -904,19 +919,14 @@ StackOverflowGuardMoveResult MoveStackOverflowGuardToFrontImpl(bool ignoreActive
 bool SignalUnhandledAndHold(const skydiag::SharedLayout* shm, const EXCEPTION_RECORD* record) noexcept
 {
   const std::uint32_t sequenceBefore = shm->header.crash_seq;
-  const std::uint32_t recordThreadId = shm->header.crash.faulting_tid;
-  const std::uint32_t recordCode = shm->header.crash.exception_code;
-  const std::uint64_t recordAddress = shm->header.crash.exception_addr;
-  MemoryBarrier();
-  const std::uint32_t sequenceAfter = shm->header.crash_seq;
-  const bool frozen = IsCrashCaptureFrozen(shm);
+  const auto snapshot = ReadCrashRecordSnapshot(shm);
   const bool matchedFrozen = IsCrashRecordOfException(
-    frozen,
+    snapshot.frozen,
     sequenceBefore,
-    sequenceAfter,
-    recordThreadId,
-    recordCode,
-    recordAddress,
+    snapshot.sequenceAfter,
+    snapshot.recordThreadId,
+    snapshot.recordCode,
+    snapshot.recordAddress,
     GetCurrentThreadId(),
     record->ExceptionCode,
     reinterpret_cast<std::uint64_t>(record->ExceptionAddress));
@@ -924,15 +934,15 @@ bool SignalUnhandledAndHold(const skydiag::SharedLayout* shm, const EXCEPTION_RE
   // (e.g. during a Crash Logger thread-dump window) before it reached the
   // top-level filter, still signal unhandledEvent without waiting on settled
   // so the helper can report the released crash.
-  const bool matchedReleased = !matchedFrozen && !frozen &&
+  const bool matchedReleased = !matchedFrozen && !snapshot.frozen &&
     IsThisThreadsPublishedFault(record, sequenceBefore) &&
     IsCrashRecordOfException(
       /*incidentClaimed=*/true,
       sequenceBefore,
-      sequenceAfter,
-      recordThreadId,
-      recordCode,
-      recordAddress,
+      snapshot.sequenceAfter,
+      snapshot.recordThreadId,
+      snapshot.recordCode,
+      snapshot.recordAddress,
       GetCurrentThreadId(),
       record->ExceptionCode,
       reinterpret_cast<std::uint64_t>(record->ExceptionAddress));
@@ -1197,7 +1207,7 @@ namespace {
 void __cdecl AbortSignalHandler(int signalNumber) noexcept
 {
   if (auto* shm = GetShared(); shm && g_crashHookMode == 1) {
-    const std::uint64_t qpcFreq = shm->header.qpc_freq != 0u ? shm->header.qpc_freq : 10000000ull;
+    const std::uint64_t qpcFreq = QpcFreqOrDefault(shm);
     // Arithmetic only: this runs as a signal handler.
     const std::uint64_t maxAgeQpc = kAbortKeptExceptionMaxAgeMs * qpcFreq / 1000u;
     DWORD code = 0;

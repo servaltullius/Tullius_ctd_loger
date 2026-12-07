@@ -11,19 +11,10 @@
 #include <vector>
 
 #include "SkyrimDiagProtocol.h"
+#include "SkyrimDiagStringUtil.h"
 
 namespace skydiag::helper {
 namespace {
-
-std::wstring MakeKernelName(std::uint32_t pid, const wchar_t* suffix)
-{
-  std::wstring name;
-  name.reserve(64);
-  name.append(skydiag::protocol::kKernelObjectPrefix);
-  name.append(std::to_wstring(pid));
-  name.append(suffix);
-  return name;
-}
 
 void DetachSecondFault(AttachedProcess& proc) noexcept
 {
@@ -52,7 +43,7 @@ void AttachSecondFault(AttachedProcess& proc) noexcept
   namespace fault = skydiag::second_fault;
   try {
     proc.secondFaultMapping = OpenFileMappingW(
-      FILE_MAP_READ | FILE_MAP_WRITE, FALSE, MakeKernelName(proc.pid, fault::kMappingSuffix).c_str());
+      FILE_MAP_READ | FILE_MAP_WRITE, FALSE, skydiag::protocol::MakeKernelName(proc.pid, fault::kMappingSuffix).c_str());
     if (!proc.secondFaultMapping) {
       proc.secondFaultAttachError = GetLastError();
       return;
@@ -65,7 +56,7 @@ void AttachSecondFault(AttachedProcess& proc) noexcept
                proc.secondFault->size != sizeof(fault::Slot)) {
       proc.secondFaultAttachError = ERROR_REVISION_MISMATCH;
     } else {
-      proc.secondFaultPosted = OpenEventW(SYNCHRONIZE, FALSE, MakeKernelName(proc.pid, fault::kPostedSuffix).c_str());
+      proc.secondFaultPosted = OpenEventW(SYNCHRONIZE, FALSE, skydiag::protocol::MakeKernelName(proc.pid, fault::kPostedSuffix).c_str());
       proc.secondFaultAttachError = proc.secondFaultPosted ? ERROR_SUCCESS : GetLastError();
     }
   } catch (...) {
@@ -78,19 +69,7 @@ void AttachSecondFault(AttachedProcess& proc) noexcept
 
 bool IEquals(const std::wstring& a, const wchar_t* b)
 {
-  if (!b) {
-    return false;
-  }
-  const std::size_t blen = std::wcslen(b);
-  if (a.size() != blen) {
-    return false;
-  }
-  for (std::size_t i = 0; i < blen; ++i) {
-    if (std::towlower(a[i]) != std::towlower(b[i])) {
-      return false;
-    }
-  }
-  return true;
+  return b && skydiag::EqualsIgnoreCase(a, b);
 }
 
 std::vector<std::uint32_t> EnumerateCandidatePids()
@@ -121,7 +100,7 @@ bool AttachByPid(std::uint32_t pid, AttachedProcess& out, std::wstring* err)
 {
   Detach(out);
 
-  const std::wstring shmName = MakeKernelName(pid, skydiag::protocol::kKernelObjectSuffix_SharedMemory);
+  const std::wstring shmName = skydiag::protocol::MakeKernelName(pid, skydiag::protocol::kKernelObjectSuffix_SharedMemory);
   // Include SYNCHRONIZE so the helper can detect process exit via WaitForSingleObject.
   // Include PROCESS_DUP_HANDLE for MiniDumpWithHandleData compatibility.
   out.process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, pid);
@@ -198,7 +177,7 @@ bool TryAttachCrashEvent(AttachedProcess& proc, std::wstring* err)
     return false;
   }
 
-  const std::wstring crashEventName = MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_CrashEvent);
+  const std::wstring crashEventName = skydiag::protocol::MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_CrashEvent);
   proc.crashEvent = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, crashEventName.c_str());
   if (!proc.crashEvent) {
     proc.crashEventOpenError = GetLastError();
@@ -228,12 +207,12 @@ bool TryAttachUnhandledSignal(AttachedProcess& proc)
     proc.unhandledEvent = OpenEventW(
       EVENT_MODIFY_STATE | SYNCHRONIZE,
       FALSE,
-      MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledEvent).c_str());
+      skydiag::protocol::MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledEvent).c_str());
     proc.unhandledEventOpenError = proc.unhandledEvent ? ERROR_SUCCESS : GetLastError();
   }
   if (proc.unhandledEvent && !proc.unhandledHold) {
     proc.unhandledHold = OpenEventW(SYNCHRONIZE, FALSE,
-      MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledHold).c_str());
+      skydiag::protocol::MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_UnhandledHold).c_str());
     proc.unhandledHoldOpenError = proc.unhandledHold ? ERROR_SUCCESS : GetLastError();
   }
   if (proc.unhandledEvent && !proc.dumpSettledEvent) {
@@ -241,7 +220,7 @@ bool TryAttachUnhandledSignal(AttachedProcess& proc)
       nullptr,
       /*bManualReset=*/TRUE,
       /*bInitialState=*/FALSE,
-      MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_DumpSettledEvent).c_str());
+      skydiag::protocol::MakeKernelName(proc.pid, skydiag::protocol::kKernelObjectSuffix_DumpSettledEvent).c_str());
     proc.dumpSettledEventCreateError = proc.dumpSettledEvent ? ERROR_SUCCESS : GetLastError();
   }
   return proc.unhandledEvent && proc.dumpSettledEvent;
@@ -266,7 +245,7 @@ bool StartSecondFaultSignal(AttachedProcess& proc, const std::filesystem::path& 
   try {
     proc.secondFaultOutputBase = outBase;
     proc.secondFaultSettled = CreateEventW(
-      nullptr, FALSE, FALSE, MakeKernelName(proc.pid, skydiag::second_fault::kSettledSuffix).c_str());
+      nullptr, FALSE, FALSE, skydiag::protocol::MakeKernelName(proc.pid, skydiag::second_fault::kSettledSuffix).c_str());
     if (!proc.secondFaultSettled) {
       proc.secondFaultAttachError = GetLastError();
     }

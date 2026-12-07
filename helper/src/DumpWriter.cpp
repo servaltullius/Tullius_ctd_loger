@@ -64,7 +64,6 @@ std::atomic<std::uint64_t> g_tracedDumpWrites{ 0 };
 std::atomic<std::uint64_t> g_xstateSizedContexts{ 0 };
 std::atomic<std::uint64_t> g_crashObjectMemoryBytes{ 0 };
 std::atomic<std::uint64_t> g_hangObjectMemoryBytes{ 0 };
-std::atomic<std::uint64_t> g_moduleUnwindMemoryBytes{ 0 };
 
 std::uint64_t TotalBytes(const std::vector<internal::ExtraDumpMemory>& ranges)
 {
@@ -476,8 +475,16 @@ BOOL CALLBACK MiniDumpCallback(
     }
     return TRUE;
   }
-  (void)callbackType;
   return TRUE;
+}
+
+inline MINIDUMP_USER_STREAM MakeTextStream(ULONG type, std::string_view text) noexcept
+{
+  MINIDUMP_USER_STREAM stream{};
+  stream.Type = type;
+  stream.BufferSize = static_cast<ULONG>(text.size());
+  stream.Buffer = const_cast<char*>(text.data());
+  return stream;
 }
 
 }  // namespace
@@ -546,41 +553,25 @@ bool WriteDumpWithStreams(
   s1.Buffer = blackboxBytes.empty() ? nullptr : blackboxBytes.data();
   streams.push_back(s1);
 
-  MINIDUMP_USER_STREAM s2{};
   if (!wctJsonUtf8.empty()) {
-    s2.Type = skydiag::protocol::kMinidumpUserStream_WctJson;
-    s2.BufferSize = static_cast<ULONG>(wctJsonUtf8.size());
-    s2.Buffer = const_cast<char*>(wctJsonUtf8.data());
-    streams.push_back(s2);
+    streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_WctJson, wctJsonUtf8));
   }
 
-  MINIDUMP_USER_STREAM s3{};
   if (!pluginScanJson.empty()) {
-    s3.Type = skydiag::protocol::kMinidumpUserStream_PluginInfo;
-    s3.BufferSize = static_cast<ULONG>(pluginScanJson.size());
-    s3.Buffer = const_cast<char*>(pluginScanJson.data());
-    streams.push_back(s3);
+    streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_PluginInfo, pluginScanJson));
   }
 
   // RAM and commit come with the dump itself (SystemMemoryInfo and
   // ProcessVmCounters streams); the game's VRAM use does not.
   const std::string gpuMemoryJson = internal::GpuMemoryJson(internal::QueryProcessGpuMemory(pid));
-  MINIDUMP_USER_STREAM s4{};
   if (!gpuMemoryJson.empty()) {
-    s4.Type = skydiag::protocol::kMinidumpUserStream_GpuMemory;
-    s4.BufferSize = static_cast<ULONG>(gpuMemoryJson.size());
-    s4.Buffer = const_cast<char*>(gpuMemoryJson.data());
-    streams.push_back(s4);
+    streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_GpuMemory, gpuMemoryJson));
   }
 
   // ADR-0024: a jump into freed code finds here whose hook stub it was.
   const std::string hookPagesJson = internal::HookPages().ToJson(GetTickCount64());
-  MINIDUMP_USER_STREAM s5{};
   if (!hookPagesJson.empty()) {
-    s5.Type = skydiag::protocol::kMinidumpUserStream_HookPages;
-    s5.BufferSize = static_cast<ULONG>(hookPagesJson.size());
-    s5.Buffer = const_cast<char*>(hookPagesJson.data());
-    streams.push_back(s5);
+    streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_HookPages, hookPagesJson));
   }
 
   // ADR-0026: a freeze can be the GPU: a driver fault or reset leaves the game
@@ -593,23 +584,15 @@ bool WriteDumpWithStreams(
     gpuDriverEventsJson =
       internal::GpuDriverEventsJson(internal::QueryGpuDriverEvents(internal::ProcessStartUnix(pid), now));
   }
-  MINIDUMP_USER_STREAM s6{};
   if (!gpuDriverEventsJson.empty()) {
-    s6.Type = skydiag::protocol::kMinidumpUserStream_GpuDriverEvents;
-    s6.BufferSize = static_cast<ULONG>(gpuDriverEventsJson.size());
-    s6.Buffer = const_cast<char*>(gpuDriverEventsJson.data());
-    streams.push_back(s6);
+    streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_GpuDriverEvents, gpuDriverEventsJson));
   }
 
   // ADR-0027: the game version's Address Library file, so the analyzer can
   // label game frames with Address Library IDs (read once, at attach).
   const std::string_view addressLibrary = internal::GameAddressLibraryBytes(pid);
-  MINIDUMP_USER_STREAM s7{};
   if (!addressLibrary.empty()) {
-    s7.Type = skydiag::protocol::kMinidumpUserStream_AddressLibrary;
-    s7.BufferSize = static_cast<ULONG>(addressLibrary.size());
-    s7.Buffer = const_cast<char*>(addressLibrary.data());
-    streams.push_back(s7);
+    streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_AddressLibrary, addressLibrary));
   }
   if (secondFault) {
     MINIDUMP_USER_STREAM stream{};
@@ -688,7 +671,6 @@ bool WriteDumpWithStreams(
   std::vector<internal::ExtraDumpMemory> moduleUnwindMemory;
   if (!isProcessSnapshot) {
     moduleUnwindMemory = internal::CollectModuleUnwindMemory(process);
-    g_moduleUnwindMemoryBytes.fetch_add(TotalBytes(moduleUnwindMemory), std::memory_order_relaxed);
   }
   crashObjectMemory.insert(crashObjectMemory.end(), moduleUnwindMemory.begin(), moduleUnwindMemory.end());
   callbackContext.extraMemory = internal::MergeExtraDumpMemory(std::move(crashObjectMemory));
@@ -867,11 +849,6 @@ bool WriteDumpWithStreams(
   return internal::WriteDumpWithStreams(
     process, pid, dumpPath, shmSnapshot, shmSnapshotBytes, wctJsonUtf8, pluginScanJson, isCrash,
     dumpProfile, isProcessSnapshot, err, objectMemory, secondFault, nullptr);
-}
-
-std::uint64_t ModuleUnwindMemoryBytes() noexcept
-{
-  return g_moduleUnwindMemoryBytes.load(std::memory_order_relaxed);
 }
 
 std::uint64_t CrashObjectMemoryBytes() noexcept

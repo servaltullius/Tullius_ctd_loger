@@ -81,13 +81,7 @@ void ShutdownSecondFault() noexcept
 
 std::wstring MakeKernelName(const wchar_t* suffix)
 {
-  const auto pid = GetCurrentProcessId();
-  std::wstring name;
-  name.reserve(64);
-  name.append(skydiag::protocol::kKernelObjectPrefix);
-  name.append(std::to_wstring(pid));
-  name.append(suffix);
-  return name;
+  return skydiag::protocol::MakeKernelName(GetCurrentProcessId(), suffix);
 }
 
 bool InitSharedMemory(std::uint32_t crashHookMode, std::uint32_t heartbeatIntervalMs)

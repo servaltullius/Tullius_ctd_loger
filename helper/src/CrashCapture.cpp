@@ -32,7 +32,7 @@
 #include "HelperLog.h"
 #include "IncidentManifest.h"
 #include "PendingCrashAnalysis.h"
-#include "PluginScanner.h"
+#include "SkyrimDiagHelper/PluginScanner.h"
 #include "SeqlockCopy.h"
 #include "HexFormat.h"
 #include "SkyrimDiagHelper/Config.h"
@@ -42,6 +42,8 @@
 #include "SkyrimDiagShared.h"
 
 namespace skydiag::helper::internal {
+static_assert(kStateInMenu == skydiag::kState_InMenu);
+
 bool WriteWerFallbackHint(const std::filesystem::path& outBase, WerFallbackReason reason, DWORD exitCode)
 {
   // Nothing removes the file, so it says when it was written.
@@ -87,7 +89,6 @@ std::uint64_t SecondFaultClock() noexcept
 }
 
 struct FileRemovalObservation {
-  bool existedBefore = false;
   bool existsAfter = false;
   std::error_code error;
 };
@@ -98,7 +99,7 @@ FileRemovalObservation RemoveFileAndObserve(const std::filesystem::path& path) n
   try {
     std::error_code ec;
     // ExistsForIo: under MO2 a dump past MAX_PATH read as already gone.
-    result.existedBefore = ExistsForIo(path, ec);
+    (void)ExistsForIo(path, ec);
     if (ec) {
       result.error = ec;
       result.existsAfter = true;
@@ -158,42 +159,45 @@ bool TryCaptureDumpIdentity(
   return true;
 }
 
-const char* CleanExitDumpStateId(CleanExitDumpState state) noexcept
+struct CleanExitDumpStateName
 {
-  switch (state) {
-    case CleanExitDumpState::kPendingDelete:
-      return "pending_delete";
-    case CleanExitDumpState::kDiscarded:
-      return "discarded";
-    case CleanExitDumpState::kPreserved:
-      return "preserved";
-    case CleanExitDumpState::kDeleteFailed:
-      return "delete_failed";
-    case CleanExitDumpState::kNotCaptured:
-      return "not_captured";
-    case CleanExitDumpState::kNotWrittenBeforeExit:
-      return "not_written_before_exit";
-  }
-  return "not_captured";
-}
+  const char* narrow;
+  wchar_t wide[sizeof("not_written_before_exit")]{};
 
-const wchar_t* CleanExitDumpStateWideId(CleanExitDumpState state) noexcept
+  template <std::size_t N>
+  consteval explicit CleanExitDumpStateName(const char (&text)[N]) noexcept : narrow(text)
+  {
+    static_assert(N <= sizeof(wide) / sizeof(wide[0]));
+    for (std::size_t i = 0; i < N; ++i) {
+      wide[i] = static_cast<wchar_t>(text[i]);
+    }
+  }
+};
+
+inline const CleanExitDumpStateName& CleanExitDumpStateId(CleanExitDumpState state) noexcept
 {
+  static constexpr CleanExitDumpStateName pendingDelete("pending_delete");
+  static constexpr CleanExitDumpStateName discarded("discarded");
+  static constexpr CleanExitDumpStateName preserved("preserved");
+  static constexpr CleanExitDumpStateName deleteFailed("delete_failed");
+  static constexpr CleanExitDumpStateName notCaptured("not_captured");
+  static constexpr CleanExitDumpStateName notWrittenBeforeExit("not_written_before_exit");
+
   switch (state) {
     case CleanExitDumpState::kPendingDelete:
-      return L"pending_delete";
+      return pendingDelete;
     case CleanExitDumpState::kDiscarded:
-      return L"discarded";
+      return discarded;
     case CleanExitDumpState::kPreserved:
-      return L"preserved";
+      return preserved;
     case CleanExitDumpState::kDeleteFailed:
-      return L"delete_failed";
+      return deleteFailed;
     case CleanExitDumpState::kNotCaptured:
-      return L"not_captured";
+      return notCaptured;
     case CleanExitDumpState::kNotWrittenBeforeExit:
-      return L"not_written_before_exit";
+      return notWrittenBeforeExit;
   }
-  return L"not_captured";
+  return notCaptured;
 }
 
 bool IsFinalCleanExitDumpState(CleanExitDumpState state) noexcept
@@ -221,7 +225,7 @@ bool WriteCleanExitEvidenceRecord(
   const std::string why = context == L"late_recovery"
     ? "strong_fault_published_but_game_kept_running"
     : "strong_fault_published_but_process_exited_zero";
-  j["dump_state"] = CleanExitDumpStateId(dumpState);
+  j["dump_state"] = CleanExitDumpStateId(dumpState).narrow;
   switch (dumpState) {
     case CleanExitDumpState::kPendingDelete:
       j["reason"] = why + "_dump_delete_pending";
@@ -314,7 +318,7 @@ bool WriteCleanExitEvidenceRecord(
   AppendLogLine(
     recordPath.parent_path(),
     L"Zero-exit filter wrote evidence metadata (dump_state="
-      + std::wstring(CleanExitDumpStateWideId(dumpState))
+      + std::wstring(CleanExitDumpStateId(dumpState).wide)
       + L"): "
       + recordPath.wstring());
   return true;
@@ -762,6 +766,12 @@ struct CrashFilterWait
   bool restart;
 };
 
+inline DWORD RemainingWaitMs(ULONGLONG deadline) noexcept
+{
+  const auto now = GetTickCount64();
+  return now < deadline ? static_cast<DWORD>(deadline - now) : 0u;
+}
+
 CrashFilterWait WaitWithSecondFault(
   HANDLE crashEvent,
   HANDLE unhandledEvent,
@@ -771,10 +781,6 @@ CrashFilterWait WaitWithSecondFault(
   bool heartbeatCheck) noexcept
 {
   const ULONGLONG deadline = GetTickCount64() + waitMs;
-  const auto remainingMs = [deadline] {
-    const auto now = GetTickCount64();
-    return now < deadline ? static_cast<DWORD>(deadline - now) : 0u;
-  };
   // The original ordering makes a pending crash, process exit or unhandled
   // signal take priority over B. A is still responsible for its own verdict.
   const HANDLE handles[] = { crashEvent, process, unhandledEvent ? unhandledEvent : filter.proc.secondFaultPosted,
@@ -782,10 +788,10 @@ CrashFilterWait WaitWithSecondFault(
   const DWORD count = unhandledEvent ? 4u : 3u;
   for (;;) {
     const bool pending = fault::ReadState(*filter.proc.secondFault) == fault::kPosted;
-    const DWORD result = WaitForMultipleObjects(count, handles, FALSE, pending ? 0u : remainingMs());
+    const DWORD result = WaitForMultipleObjects(count, handles, FALSE, pending ? 0u : RemainingWaitMs(deadline));
     if (result == WAIT_FAILED) {
       // Continue the original wait if the optional handle could not be used.
-      return {WaitForCrashUnhandledOrProcess(crashEvent, unhandledEvent, process, remainingMs()), false};
+      return {WaitForCrashUnhandledOrProcess(crashEvent, unhandledEvent, process, RemainingWaitMs(deadline)), false};
     }
     if (result != WAIT_OBJECT_0 + count - 1u && !(result == WAIT_TIMEOUT && pending)) {
       return {result, false};
@@ -803,7 +809,7 @@ CrashFilterWait WaitWithSecondFault(
       filter.incident);
     if (outcome == SecondFaultOutcome::kHeld) {
       // A newer A's B: that A comes first. Wait as before, without B.
-      return {WaitForCrashUnhandledOrProcess(crashEvent, unhandledEvent, process, remainingMs()), false};
+      return {WaitForCrashUnhandledOrProcess(crashEvent, unhandledEvent, process, RemainingWaitMs(deadline)), false};
     }
     // Only a check that B's dump suspended the game is started over (its hb0
     // is read again); a record alone lets the check go on.
@@ -826,25 +832,21 @@ DWORD WaitForExitRecordingSecondFault(
     return WaitForSingleObject(proc.process, waitMs);
   }
   const ULONGLONG deadline = GetTickCount64() + waitMs;
-  const auto remainingMs = [deadline] {
-    const auto now = GetTickCount64();
-    return now < deadline ? static_cast<DWORD>(deadline - now) : 0u;
-  };
   const HANDLE handles[] = { proc.process, proc.secondFaultPosted };
   for (;;) {
     const bool pending = fault::ReadState(*proc.secondFault) == fault::kPosted;
-    const DWORD result = WaitForMultipleObjects(2u, handles, FALSE, pending ? 0u : remainingMs());
+    const DWORD result = WaitForMultipleObjects(2u, handles, FALSE, pending ? 0u : RemainingWaitMs(deadline));
     if (result == WAIT_OBJECT_0) {
       return result;
     }
     if (result == WAIT_FAILED) {
-      return WaitForSingleObject(proc.process, remainingMs());
+      return WaitForSingleObject(proc.process, RemainingWaitMs(deadline));
     }
     if (result == WAIT_TIMEOUT && !pending) {
       return WAIT_TIMEOUT;
     }
     if (ProcessSecondFault(proc, outBase, info, "a_already_captured") == SecondFaultOutcome::kHeld) {
-      return WaitForSingleObject(proc.process, remainingMs());
+      return WaitForSingleObject(proc.process, RemainingWaitMs(deadline));
     }
   }
 }
@@ -1007,9 +1009,6 @@ FilterVerdict FilterShutdownException(
     return ClassifyExitCodeVerdictWithContext(
       cfg, exitCode, unhandledEvent, info, outBase, L"shutdown", -1, crashState);
   }
-  if (pw == WAIT_TIMEOUT) {
-    return FilterVerdict::kKeepDump;
-  }
   return FilterVerdict::kKeepDump;
 }
 
@@ -1115,7 +1114,7 @@ void ProcessValidCrashDump(
   PendingCrashAnalysis* pendingCrashAnalysis,
   std::wstring* pendingCrashViewerDumpPath)
 {
-  const auto etwPath = outBase / (L"SkyrimDiag_Crash_" + ts + L".etl");
+  const auto etwPath = outBase / (kCrashDumpPrefix.data() + ts + L".etl");
   const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Crash_" + ts + L".json");
   const std::filesystem::path dumpFs(dumpPath);
 
@@ -1148,7 +1147,6 @@ void ProcessValidCrashDump(
       pendingCrashEtw->manifestPath = cfg.enableIncidentManifest ? manifestPath : std::filesystem::path{};
       pendingCrashEtw->startedAtTick64 = GetTickCount64();
       pendingCrashEtw->captureSeconds = cfg.etwCrashCaptureSeconds;
-      pendingCrashEtw->profileUsed = effectiveProfile;
       pendingCrashEtw->cleanupPending = false;
       pendingCrashEtw->stopAttempts = 0;
       pendingCrashEtw->nextCleanupAttemptTick64 = 0;
@@ -1339,12 +1337,7 @@ void DiscardReleasedCrashDump(
       (removal.existsAfter ? L"Released crash dump could not be removed; " : L"Released crash dump deleted; ")
         + std::wstring(reason) + L": " + filename);
   }
-  crashState->releasedDumpPath.clear();
-  crashState->releasedDumpExceptionCode = 0;
-  crashState->releasedDumpExceptionAddr = 0;
-  crashState->releasedDumpPreserve = false;
-  crashState->releasedDumpRecovery = LateRecoveryState{};
-  crashState->releasedDumpContext.reset();
+  ClearReleasedDump(*crashState);
 }
 
 bool IsCleanExitEvidenceRequired(
@@ -1826,13 +1819,11 @@ ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow(
         ThawCrashCapture(proc, info.crashSeq);
       if (crashState) {
         crashState->latched = false;
-        crashState->releasedCrashSeq = info.crashSeq;
-        crashState->releasedByAbandonedRearm = false;
-        crashState->releasedCrashTick64 = GetTickCount64();
         // As weak as the release after a dump (ShouldReportReleasedCrashAtExit),
         // and a non-zero exit also needs Crash Logger's crash log to record it.
-        crashState->releasedOnBriefHeartbeat = early == FilterVerdict::kDeleteRecovered;
-        crashState->releasedInThreadDumpWindow = true;
+        NoteReleasedCrash(
+          *crashState, info.crashSeq, /*byAbandonedRearm=*/false,
+          /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, /*inThreadDumpWindow=*/true);
         crashState->releasedForcedClose = forcedClose;
         crashState->releasedCrashEventFileTimeUtc =
           (static_cast<std::uint64_t>(eventTime.dwHighDateTime) << 32) | eventTime.dwLowDateTime;
@@ -1971,14 +1962,12 @@ RecoveryCheckOutcome CheckRecoveryBeforeDump(
     const bool thawed = early == FilterVerdict::kDeleteRecovered && proc.shmWritable &&
       ThawCrashCapture(proc, info.crashSeq);
     crashState->latched = false;
-    crashState->releasedCrashSeq = info.crashSeq;
-    crashState->releasedByAbandonedRearm = false;
-    crashState->releasedCrashTick64 = GetTickCount64();
     // Keep ShouldReportReleasedCrashAtExit active for a worker-thread crash
     // whose main loop kept ticking briefly, without requiring Crash Logger's
     // crash log (releasedInThreadDumpWindow stays false).
-    crashState->releasedOnBriefHeartbeat = early == FilterVerdict::kDeleteRecovered;
-    crashState->releasedInThreadDumpWindow = false;
+    NoteReleasedCrash(
+      *crashState, info.crashSeq, /*byAbandonedRearm=*/false,
+      /*onBriefHeartbeat=*/early == FilterVerdict::kDeleteRecovered, /*inThreadDumpWindow=*/false);
     crashState->releasedForcedClose = forcedClose;
     if (early == FilterVerdict::kDeleteRecovered) {
       NoteRecoveredFault(&crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr);
@@ -2414,11 +2403,9 @@ void ReleaseFilteredCrashDump(
   if (crashState) {
     crashState->latched = false;
     if (verdict != FilterVerdict::kRetryNewerCrash) {
-      crashState->releasedCrashSeq = info.crashSeq;
-      crashState->releasedByAbandonedRearm = false;
-      crashState->releasedCrashTick64 = GetTickCount64();
-      crashState->releasedOnBriefHeartbeat = verdict == FilterVerdict::kDeleteRecovered;
-      crashState->releasedInThreadDumpWindow = false;
+      NoteReleasedCrash(
+        *crashState, info.crashSeq, /*byAbandonedRearm=*/false,
+        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered, /*inThreadDumpWindow=*/false);
       crashState->releasedForcedClose = forcedClose;
     }
     if (holdReleasedDump) {
@@ -2530,10 +2517,7 @@ bool HandleCrashEventTick(
   }
   if (crashState) {
     crashState->capturedInfo = info;
-    crashState->cleanExitEvidenceWritten = false;
-    crashState->cleanExitEvidenceFinalized = false;
-    crashState->cleanExitEvidencePath.clear();
-    crashState->cleanExitDumpIdentity = CleanExitDumpIdentity{};
+    ResetCleanExitEvidence(*crashState);
     crashState->cleanExitFilterContext.clear();
     crashState->cleanExitUnhandledSignalLeftSet = false;
     // An earlier released exception's held dump is not needed once this
@@ -2615,7 +2599,7 @@ bool HandleCrashEventTick(
   }
 
   const auto ts = Timestamp();
-  const auto dumpPath = (outBase / (L"SkyrimDiag_Crash_" + ts + L".dmp")).wstring();
+  const auto dumpPath = (outBase / (kCrashDumpPrefix.data() + ts + L".dmp")).wstring();
   const auto dumpProfile = skydiag::helper::ResolveDumpProfile(
     cfg.dumpMode,
     skydiag::helper::CaptureKind::Crash,

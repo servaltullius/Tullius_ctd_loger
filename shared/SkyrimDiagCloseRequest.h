@@ -246,6 +246,11 @@ struct QuitFlagDecision
   QuitFlagReason reason = QuitFlagReason::kNoMenuNoKeys;
 };
 
+constexpr bool IsRecentTimestamp(std::uint64_t then, std::uint64_t now, std::uint64_t window) noexcept
+{
+  return then != 0u && now >= then && now - then <= window;
+}
+
 // altF4HeldNow: both keys down when the flag was seen. altF4SeenMs /
 // quitMenuClosedMs: GetTickCount64 of the last time (0: never).
 constexpr QuitFlagDecision QuitFlagCloseRequestKind(
@@ -255,16 +260,13 @@ constexpr QuitFlagDecision QuitFlagCloseRequestKind(
   std::uint64_t quitMenuClosedMs,
   std::uint64_t nowMs) noexcept
 {
-  const auto recent = [nowMs](std::uint64_t thenMs, std::uint64_t windowMs) {
-    return thenMs != 0u && nowMs >= thenMs && nowMs - thenMs <= windowMs;
-  };
-  if (altF4HeldNow || recent(altF4SeenMs, kQuitFlagAltF4RecentMs)) {
+  if (altF4HeldNow || IsRecentTimestamp(altF4SeenMs, nowMs, kQuitFlagAltF4RecentMs)) {
     return { CloseRequestKind::kAltF4, QuitFlagReason::kAltF4Held };
   }
   if (quitMenuOpen) {
     return { CloseRequestKind::kGameQuit, QuitFlagReason::kMenuOpen };
   }
-  if (recent(quitMenuClosedMs, kQuitFlagMenuRecentMs)) {
+  if (IsRecentTimestamp(quitMenuClosedMs, nowMs, kQuitFlagMenuRecentMs)) {
     return { CloseRequestKind::kGameQuit, QuitFlagReason::kMenuClosed };
   }
   return { CloseRequestKind::kForcedQuit, QuitFlagReason::kNoMenuNoKeys };
@@ -298,7 +300,7 @@ constexpr bool ObserveAltF4Keys(AltF4KeySampler* sampler, bool altDown, bool f4D
 // crash, which come later in the same press).
 constexpr bool IsAltF4AlreadyRecorded(std::uint64_t recordedMs, std::uint64_t nowMs, std::uint64_t windowMs) noexcept
 {
-  return recordedMs != 0u && nowMs >= recordedMs && nowMs - recordedMs <= windowMs;
+  return IsRecentTimestamp(recordedMs, nowMs, windowMs);
 }
 
 // A crash this soon after an Alt+F4 seen by the keys, a window close or a

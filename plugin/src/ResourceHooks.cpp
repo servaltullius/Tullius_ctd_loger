@@ -44,29 +44,9 @@ bool IsSlash(char c) noexcept
   return c == '\\' || c == '/';
 }
 
-constexpr char ToLowerAscii(char c) noexcept
-{
-  if (c >= 'A' && c <= 'Z') {
-    return static_cast<char>(c + ('a' - 'A'));
-  }
-  return c;
-}
-
 bool IsInterestingResourceName(const char* fileName) noexcept
 {
-  if (!fileName) {
-    return false;
-  }
-  const std::size_t len = std::strlen(fileName);
-  if (len < 4u || fileName[len - 4u] != '.') {
-    return false;
-  }
-  const char c1 = ToLowerAscii(fileName[len - 3u]);
-  const char c2 = ToLowerAscii(fileName[len - 2u]);
-  const char c3 = ToLowerAscii(fileName[len - 1u]);
-  return (c1 == 'n' && c2 == 'i' && c3 == 'f') ||
-         (c1 == 'h' && c2 == 'k' && c3 == 'x') ||
-         (c1 == 't' && c2 == 'r' && c3 == 'i');
+  return fileName && IsInterestingResourcePath(fileName);
 }
 
 std::size_t AppendPathPart(char* dst, std::size_t cap, std::size_t pos, const char* part) noexcept

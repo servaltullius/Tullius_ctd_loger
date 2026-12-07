@@ -1,11 +1,12 @@
 #include "ModuleUnwindMemory.h"
+#include "SkyrimDiagStringUtil.h"
+#include "ModuleSnapshot.h"
 
 #include <Psapi.h>
 #include <TlHelp32.h>
 
 #include <algorithm>
 #include <cstring>
-#include <cwctype>
 #include <string>
 #include <unordered_set>
 
@@ -25,12 +26,6 @@ bool ReadExact(HANDLE process, std::uint64_t address, void* destination, std::si
     ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address), destination, size, &got) && got == size;
 }
 
-std::wstring Lower(std::wstring text)
-{
-  std::transform(text.begin(), text.end(), text.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-  return text;
-}
-
 }  // namespace
 
 std::wstring WindowsDirectoryPrefix()
@@ -40,7 +35,7 @@ std::wstring WindowsDirectoryPrefix()
   if (length == 0 || length >= MAX_PATH) {
     return {};
   }
-  std::wstring prefix = Lower(std::wstring(buffer, length));
+  std::wstring prefix = skydiag::WideLower(std::wstring_view(buffer, length));
   if (prefix.back() != L'\\') {
     prefix.push_back(L'\\');
   }
@@ -221,14 +216,7 @@ std::vector<ExtraDumpMemory> CollectModuleUnwindMemory(HANDLE process)
   // size) over per-module PSAPI GetModuleFileNameExW + GetModuleInformation.
   const DWORD pid = GetProcessId(process);
   if (pid != 0) {
-    HANDLE snap = INVALID_HANDLE_VALUE;
-    for (int attempt = 0;; ++attempt) {
-      snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
-      if (snap != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH || attempt >= 4) {
-        break;
-      }
-      Sleep(20);
-    }
+    const HANDLE snap = SnapModulesWithRetry(pid);
     if (snap != INVALID_HANDLE_VALUE) {
       MODULEENTRY32W me{};
       me.dwSize = sizeof(me);
@@ -237,7 +225,7 @@ std::vector<ExtraDumpMemory> CollectModuleUnwindMemory(HANDLE process)
         if (me.szExePath[0] == L'\0' || me.modBaseSize == 0) {
           continue;
         }
-        if (Lower(me.szExePath).rfind(windowsPrefix, 0) != 0) {
+        if (skydiag::WideLower(me.szExePath).rfind(windowsPrefix, 0) != 0) {
           continue;  // game, SKSE and mod files do not change under a Windows update
         }
         collectOne(reinterpret_cast<std::uint64_t>(me.modBaseAddr), static_cast<std::uint32_t>(me.modBaseSize));
@@ -270,7 +258,7 @@ std::vector<ExtraDumpMemory> CollectModuleUnwindMemory(HANDLE process)
     if (GetModuleFileNameExW(process, module, path, MAX_PATH) == 0) {
       continue;
     }
-    if (Lower(path).rfind(windowsPrefix, 0) != 0) {
+    if (skydiag::WideLower(path).rfind(windowsPrefix, 0) != 0) {
       continue;  // game, SKSE and mod files do not change under a Windows update
     }
     MODULEINFO info{};

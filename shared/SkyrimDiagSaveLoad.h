@@ -27,7 +27,7 @@ constexpr std::string_view SaveNameForEvent(std::string_view name) noexcept
     const auto tail = name.substr(name.size() - kExtension.size());
     for (std::size_t i = 0; i < kExtension.size(); ++i) {
       const char c = tail[i];
-      if (((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c) != kExtension[i]) {
+      if (ToLowerAscii(c) != kExtension[i]) {
         extension = false;
         break;
       }
@@ -48,10 +48,7 @@ constexpr std::uint64_t SaveNameKey(std::string_view name) noexcept
   if (save.empty()) {
     return 0u;
   }
-  std::uint64_t hash = hash::kFnv1a64Offset;
-  for (const char ch : save) {
-    hash = hash::Fnv1a64Byte(hash, static_cast<unsigned char>((ch >= 'A' && ch <= 'Z') ? ch - 'A' + 'a' : ch));
-  }
+  const auto hash = hash::Fnv1a64LowerAscii(save);
   return hash != 0u ? hash : 1u;
 }
 

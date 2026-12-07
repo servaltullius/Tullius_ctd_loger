@@ -5,24 +5,14 @@
 #include <string>
 #include <string_view>
 
+#include "SkyrimDiagPathRedaction.h"
+
 namespace skydiag::helper {
 
 // The masking the dump tool applies to its redacted summaries
 // (OutputWriterInternals.cpp MaybeRedactPath / RedactSymbolSearchPath), for
 // files the helper writes that users attach to reports: an absolute path
 // keeps only its last element, so user and folder names stay out.
-
-inline bool LooksLikeAbsolutePathForRedaction(std::wstring_view path)
-{
-  if (path.size() >= 3 &&
-      ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
-      path[1] == L':' &&
-      (path[2] == L'\\' || path[2] == L'/')) {
-    return true;
-  }
-  return path.size() >= 2 &&
-    ((path[0] == L'\\' && path[1] == L'\\') || (path[0] == L'/' && path[1] == L'/'));
-}
 
 // "C:\Users\A\Symbols" -> "<redacted>\Symbols"; the profile folder itself
 // ("C:\Users\A") -> "<redacted>\<user>"; anything that is not an absolute
