@@ -1157,6 +1157,268 @@ void IntegrateCrashLoggerLog(
   }
 }
 
+namespace {
+
+void DowngradeSuspectsToLow(std::vector<SuspectItem>& suspects, i18n::Language language, const auto& reasonSuffix)
+{
+  for (auto& suspect : suspects) {
+    suspect.confidence_level = i18n::ConfidenceLevel::kLow;
+    suspect.confidence = i18n::ConfidenceText(language, suspect.confidence_level);
+    suspect.reason += reasonSuffix();
+  }
+}
+
+void ApplyStackScanFallback(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& allModules,
+  const std::optional<CONTEXT>& excCtx, const std::vector<std::uint32_t>& tids,
+  const std::optional<std::uint32_t>& mainTid, bool hangLike, const AnalyzeOptions& opt, AnalysisResult& out)
+{
+  const auto scanChoice = internal::ChooseStackScan(out, hangLike);
+  if (scanChoice == internal::StackScanChoice::kSkipThreadEntryHooksOnly) {
+    out.diagnostics.push_back(
+      L"[Stackwalk] complete walk; its only plugin frames wrap the thread entry, so no stack scan");
+  } else if (scanChoice == internal::StackScanChoice::kSkipCompleteWalk) {
+    out.diagnostics.push_back(L"[Stackwalk] complete walk through game and system code only, so no stack scan");
+  } else if (!out.suspects_from_stackwalk) {
+    // The helper treats the "failed" diagnostic as degraded capture quality,
+    // so keep it for walks that produced no caller frames at all.
+    out.diagnostics.push_back(out.stackwalk_total_frames >= 2u
+      ? L"[Stackwalk] formal stackwalk found no actionable module, falling back to stack scan"
+      : L"[Stackwalk] DbgHelp stackwalk failed, falling back to stack scan");
+    const std::vector<std::uint32_t> scanTids =
+      (hangLike && mainTid.has_value()) ? std::vector<std::uint32_t>{ *mainTid } : tids;
+    out.suspects = internal::ComputeStackScanSuspects(
+      dumpBase,
+      dumpSize,
+      allModules,
+      scanTids,
+      out.exc_tid,
+      opt.language,
+      excCtx ? &*excCtx : nullptr);
+    // The walk or Crash Logger already showed these only wrap the thread's
+    // entry; a raw stack slot holding their return address says no more.
+    std::erase_if(out.suspects, [&](const SuspectItem& suspect) {
+      return std::any_of(out.thread_entry_hook_modules.begin(), out.thread_entry_hook_modules.end(),
+        [&](const std::wstring& hook) { return _wcsicmp(hook.c_str(), suspect.module_filename.c_str()) == 0; });
+    });
+    if (hangLike) {
+      DowngradeSuspectsToLow(out.suspects, opt.language, [&opt] {
+        return opt.language == i18n::Language::kEnglish
+          ? L" (main-thread pointer scan only; weak freeze clue)"
+          : L" (메인 스레드 포인터 스캔만 사용한 약한 프리징 단서)";
+      });
+    }
+  }
+}
+
+void ProbeFreezeModalWait(
+  std::uint32_t modalProbeTid, const std::vector<ModalStackFrame>& mainThreadFrames,
+  const std::vector<ModuleInfo>& allModules, AnalysisResult& out)
+{
+  if (modalProbeTid != 0u) {
+    const auto wctSummary = internal::TryParseWctFreezeSummary(out.wct_json_utf8);
+    ModalDialogWaitInput modalInput{};
+    modalInput.main_thread_id = modalProbeTid;
+    modalInput.wct = wctSummary ? &*wctSummary : nullptr;
+    modalInput.main_thread_frames = &mainThreadFrames;
+    std::vector<ModalLoadedModule> loadedModules;
+    loadedModules.reserve(allModules.size());
+    for (const auto& m : allModules) {
+      loadedModules.push_back(ModalLoadedModule{ m.filename, m.inferred_mod_name, m.is_systemish, m.is_game_exe });
+    }
+    modalInput.loaded_modules = &loadedModules;
+    out.modal_dialog_wait = ResolveModalDialogWait(modalInput);
+  }
+}
+
+void AnalyzeMainThreadWait(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& allModules,
+  const std::vector<minidump::ThreadRecord>& threads, std::uint32_t modalProbeTid,
+  const std::vector<ModalStackFrame>& mainThreadFrames, const std::vector<ModalStackFrame>& lockOwnerFrames,
+  const std::optional<internal::WctLockOwner>& lockOwner, std::uint32_t lockOwnerTid,
+  const std::vector<std::uint32_t>& gameThreadTids,
+  const std::unordered_map<std::uint32_t, std::uint64_t>& gameThreadStarts,
+  std::vector<ThreadTopFrames>& gameThreadFrames,
+  const std::shared_ptr<internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory, AnalysisResult& out)
+{
+  if (modalProbeTid != 0u) {
+    // WCT can name a thread the dump does not hold (one in another process,
+    // or one that exited between the WCT pass and the dump): no owner then.
+    const bool ownerInDump = std::any_of(threads.begin(), threads.end(),
+      [&](const auto& tr) { return tr.tid == lockOwnerTid; });
+    const bool hasLockOwner =
+      lockOwner.has_value() && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && ownerInDump;
+    out.main_thread_wait = ClassifyMainThreadWait(mainThreadFrames);
+    if (!gameThreadFrames.empty()) {
+      // Pool membership reads every game-started thread: a running pool peer
+      // can be missing from the side walk.
+      const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameThreadTids);
+      SetGameThreadWctActivity(gameThreadFrames, gameThreadStarts, activeTids);
+    }
+    FindBlockedGameThread(out.main_thread_wait, gameThreadFrames, hasLockOwner ? lockOwnerTid : 0u);
+    // The pointer-scan fallback reads only the main thread for freezes.
+    out.suspects_from_main_thread =
+      !out.suspects_from_stackwalk || out.stackwalk_primary_tid == modalProbeTid;
+
+    if (hasLockOwner) {
+      auto& owner = out.main_thread_lock_owner;
+      owner.tid = lockOwnerTid;
+      owner.lock_type =
+        lockOwner->object_type == internal::kWctObjectTypeMutex ? "mutex" : "critical_section";
+      owner.confirmed = lockOwner->confirmed;
+      owner.blocked_without_wait_object = lockOwner->owner_blocked_without_wait_object;
+      owner.context_switches_stable = lockOwner->owner_context_switches_stable;
+      owner.thread_name = minidump::ThreadNameForDisplay(minidump::FindThreadName(dumpBase, dumpSize, lockOwnerTid));
+      DescribeLockOwnerFrames(owner, lockOwnerFrames);
+
+      const auto probe =
+        internal::ProbeCrashLoggerThreadDump(
+          dumpBase, dumpSize, allModules, threads, modalProbeTid, lockOwnerTid, sharedDumpMemory.get());
+      owner.ip_state = probe.owner_ip_state;
+      CrashLoggerThreadDumpSignals signals{};
+      signals.crash_logger_tid = probe.crash_logger_tid;
+      signals.crash_logger_module = probe.crash_logger_module;
+      signals.is_thread_dump_log = out.crash_logger_is_thread_dump;
+      signals.thread_dump_records = out.crash_logger_thread_dump_records;
+      signals.thread_dump_total_threads = out.crash_logger_thread_dump_total_threads;
+      signals.thread_dump_has_current_thread = out.crash_logger_thread_dump_has_current_thread;
+      signals.log_before_dump = out.crash_logger_pairing_log_before_dump;
+      if (const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8); wct && wct->has_capture) {
+        signals.freeze_started_after_thread_dump = FreezeStartedAfterThreadDump(
+          out.crash_logger_pairing_dump_time, wct->secondsSinceHeartbeat, out.crash_logger_log_name_time);
+      }
+      signals.log_stopped_before_capture =
+        ThreadDumpLogStoppedBeforeCapture(out.crash_logger_log_last_write_time, out.crash_logger_pairing_dump_time);
+      out.crash_logger_thread_dump_deadlock = EvaluateCrashLoggerThreadDumpDeadlock(owner, signals);
+    }
+  }
+}
+
+void ApplyEngineFreezeVerdicts(const AnalyzeOptions& opt, AnalysisResult& out)
+{
+  if (out.engine_lock_deadlock.detected) {
+    // The game's own threads deadlocked on engine locks: no plugin on the
+    // stacks leads, and the game thread the main thread waited for is one of
+    // them or waits behind them.
+    ApplyEngineLockDeadlockVerdict(out.main_thread_wait);
+    const auto& deadlock = out.engine_lock_deadlock;
+    std::wstring tids;
+    if (!deadlock.cycle.empty()) {
+      for (const auto& link : deadlock.cycle) {
+        tids += (tids.empty() ? L"" : L",") + std::to_wstring(link.tid);
+      }
+    } else {
+      for (const auto tid : deadlock.pattern_tids) {
+        tids += (tids.empty() ? L"" : L",") + std::to_wstring(tid);
+      }
+    }
+    out.diagnostics.push_back(L"[Freeze] engine_lock_deadlock: threads=" + tids +
+      (deadlock.known_pattern.empty() ? std::wstring{} : (L" pattern=" + Utf8ToWide(deadlock.known_pattern))) +
+      L"; stack-module suspects kept as call path only");
+    DowngradeSuspectsToLow(out.suspects, opt.language, [&opt] {
+      return opt.language == i18n::Language::kEnglish
+        ? L" (game threads were deadlocked on the engine's own locks; modules on the stacks are on the call path, "
+          L"not shown to be the freeze cause)"
+        : L" (게임 스레드들이 엔진 자체 잠금에서 서로를 기다리며 멈췄으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 "
+          L"확인된 것이 아님)";
+    });
+  }
+  if (out.engine_spin.nan_detected) {
+    // The engine looped on a NaN value: no plugin on the stacks leads, and the
+    // game thread the main thread waited for keeps only its call path.
+    ApplyEngineSpinNanVerdict(out.main_thread_wait, out.engine_spin);
+    const auto& spin = out.engine_spin;
+    out.diagnostics.push_back(L"[Freeze] engine_spin_nan: tid=" + std::to_wstring(spin.tid) + L" rip=" +
+      EngineSpinLocation(spin) + L" " + Utf8ToWide(spin.nan_register) +
+      L"=NaN; stack-module suspects kept as call path only");
+    DowngradeSuspectsToLow(out.suspects, opt.language, [&opt] {
+      return opt.language == i18n::Language::kEnglish
+        ? L" (the game engine was looping on a NaN value; modules on the stacks are on the call path, not shown to "
+          L"be the freeze cause)"
+        : L" (게임 엔진이 NaN 값으로 같은 계산을 반복하고 있었으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 확인된 것이 "
+          L"아님)";
+    });
+  }
+}
+
+void UpdateFreezeSuspects(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& allModules,
+  bool hangLike, const std::optional<std::uint32_t>& mainTid, const AnalyzeOptions& opt, AnalysisResult& out)
+{
+  if (IsBystanderWait(out.main_thread_wait) && out.suspects_from_main_thread && !out.engine_spin.nan_detected &&
+      !out.engine_lock_deadlock.detected) {
+    // The main thread was sitting in a wait it did not get from these
+    // modules: the engine's own sleep/wait or the graphics driver. Plugins on
+    // its stack were only on the call path (ADR-0009).
+    DowngradeSuspectsToLow(out.suspects, opt.language, [&opt, &out] {
+      return opt.language == i18n::Language::kEnglish
+        ? L" (main thread was waiting in " + out.main_thread_wait.waiting_module +
+            L"; modules on its stack are on the call path, not shown to be the freeze cause)"
+        : L" (메인 스레드가 " + out.main_thread_wait.waiting_module +
+            L" 안에서 대기 중이었으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 확인된 것이 아님)";
+    });
+  }
+
+  if (HasBlockedGameThread(out.main_thread_wait)) {
+    // The main thread waited for a game thread that was inside this plugin's
+    // code; that plugin, not the main thread's call path, is the lead.
+    const auto& wait = out.main_thread_wait;
+    const bool en = opt.language == i18n::Language::kEnglish;
+    SuspectItem lead{};
+    lead.confidence_level = IsBlockedGameThreadActivelyRunning(wait)
+      ? i18n::ConfidenceLevel::kLow
+      : i18n::ConfidenceLevel::kMedium;
+    lead.confidence = i18n::ConfidenceText(opt.language, lead.confidence_level);
+    lead.module_filename = wait.blocked_module;
+    lead.module_path = wait.blocked_module_path;
+    lead.inferred_mod_name = wait.blocked_mod_name;
+    lead.score = out.suspects.empty() ? 1u : out.suspects.front().score + 1u;
+    lead.reason = en
+      ? (L"The main thread was waiting for game thread " + std::to_wstring(wait.blocked_thread_tid) +
+          L", which was inside this plugin's code (top: " + wait.blocked_top + L")")
+      : (L"메인 스레드가 기다린 게임 스레드(tid " + std::to_wstring(wait.blocked_thread_tid) +
+          L")가 이 플러그인 코드 안에 있었음(맨 위: " + wait.blocked_top + L")");
+    std::erase_if(out.suspects, [&](const SuspectItem& s) {
+      return _wcsicmp(s.module_filename.c_str(), wait.blocked_module.c_str()) == 0;
+    });
+    out.suspects.insert(out.suspects.begin(), std::move(lead));
+  }
+
+  if (hangLike && mainTid.has_value() && !out.suspects.empty() && !out.engine_spin.nan_detected &&
+      !out.engine_lock_deadlock.detected) {
+    constexpr std::size_t kNearStackSlots = 32u;
+    constexpr std::size_t kMinimumThreadGroup = 4u;
+    const auto matchingTids = internal::FindThreadsWithNearStackModule(
+      dumpBase,
+      dumpSize,
+      allModules,
+      out.suspects[0].module_filename,
+      kNearStackSlots,
+      out.suspects[0].module_path);
+    const std::uint32_t stableCount = internal::CountWctThreadsWithStableContextSwitches(
+      out.wct_json_utf8,
+      matchingTids);
+    const bool includesMainThread =
+      std::find(matchingTids.begin(), matchingTids.end(), *mainTid) != matchingTids.end();
+    if (includesMainThread && matchingTids.size() >= kMinimumThreadGroup &&
+        static_cast<std::size_t>(stableCount) == matchingTids.size()) {
+      out.hang_thread_module_consensus.has_consensus = true;
+      out.hang_thread_module_consensus.main_thread_id = *mainTid;
+      out.hang_thread_module_consensus.module_filename = out.suspects[0].module_filename;
+      out.hang_thread_module_consensus.matching_thread_count = static_cast<std::uint32_t>(matchingTids.size());
+      out.hang_thread_module_consensus.stable_thread_count = stableCount;
+      out.hang_thread_module_consensus.os_lock_cycle_proven = false;
+      out.suspects[0].reason += opt.language == i18n::Language::kEnglish
+        ? (L" (same module appeared near the active stack of " + std::to_wstring(matchingTids.size()) +
+            L" threads; all had zero context-switch delta across WCT passes)")
+        : (L" (동일 모듈이 " + std::to_wstring(matchingTids.size()) +
+            L"개 스레드의 현재 스택 상단에 반복되고 모두 WCT 간 context-switch 변화가 없음)");
+    }
+  }
+}
+
+}  // namespace
+
 void ComputeSuspects(
   void* dumpBase,
   std::uint64_t dumpSize,
@@ -1312,124 +1574,24 @@ void ComputeSuspects(
       }
     }
   }
-  const auto scanChoice = internal::ChooseStackScan(out, hangLike);
-  if (scanChoice == internal::StackScanChoice::kSkipThreadEntryHooksOnly) {
-    out.diagnostics.push_back(
-      L"[Stackwalk] complete walk; its only plugin frames wrap the thread entry, so no stack scan");
-  } else if (scanChoice == internal::StackScanChoice::kSkipCompleteWalk) {
-    out.diagnostics.push_back(L"[Stackwalk] complete walk through game and system code only, so no stack scan");
-  } else if (!out.suspects_from_stackwalk) {
-    // The helper treats the "failed" diagnostic as degraded capture quality,
-    // so keep it for walks that produced no caller frames at all.
-    out.diagnostics.push_back(out.stackwalk_total_frames >= 2u
-      ? L"[Stackwalk] formal stackwalk found no actionable module, falling back to stack scan"
-      : L"[Stackwalk] DbgHelp stackwalk failed, falling back to stack scan");
-    const std::vector<std::uint32_t> scanTids =
-      (hangLike && mainTid.has_value()) ? std::vector<std::uint32_t>{ *mainTid } : tids;
-    out.suspects = internal::ComputeStackScanSuspects(
-      dumpBase,
-      dumpSize,
-      allModules,
-      scanTids,
-      out.exc_tid,
-      opt.language,
-      excCtx ? &*excCtx : nullptr);
-    // The walk or Crash Logger already showed these only wrap the thread's
-    // entry; a raw stack slot holding their return address says no more.
-    std::erase_if(out.suspects, [&](const SuspectItem& suspect) {
-      return std::any_of(out.thread_entry_hook_modules.begin(), out.thread_entry_hook_modules.end(),
-        [&](const std::wstring& hook) { return _wcsicmp(hook.c_str(), suspect.module_filename.c_str()) == 0; });
-    });
-    if (hangLike) {
-      for (auto& suspect : out.suspects) {
-        suspect.confidence_level = i18n::ConfidenceLevel::kLow;
-        suspect.confidence = i18n::ConfidenceText(opt.language, suspect.confidence_level);
-        suspect.reason += opt.language == i18n::Language::kEnglish
-          ? L" (main-thread pointer scan only; weak freeze clue)"
-          : L" (메인 스레드 포인터 스캔만 사용한 약한 프리징 단서)";
-      }
-    }
-  }
+  ApplyStackScanFallback(dumpBase, dumpSize, allModules, excCtx, tids, mainTid, hangLike, opt, out);
 
-  if (modalProbeTid != 0u) {
-    const auto wctSummary = internal::TryParseWctFreezeSummary(out.wct_json_utf8);
-    ModalDialogWaitInput modalInput{};
-    modalInput.main_thread_id = modalProbeTid;
-    modalInput.wct = wctSummary ? &*wctSummary : nullptr;
-    modalInput.main_thread_frames = &mainThreadFrames;
-    std::vector<ModalLoadedModule> loadedModules;
-    loadedModules.reserve(allModules.size());
-    for (const auto& m : allModules) {
-      loadedModules.push_back(ModalLoadedModule{ m.filename, m.inferred_mod_name, m.is_systemish, m.is_game_exe });
-    }
-    modalInput.loaded_modules = &loadedModules;
-    out.modal_dialog_wait = ResolveModalDialogWait(modalInput);
-  }
+  ProbeFreezeModalWait(modalProbeTid, mainThreadFrames, allModules, out);
 
   if (out.modal_dialog_wait.detected) {
     // The heartbeat stopped because the main thread is pumping a dialog.
     // Modules on that stack (or left over in its memory) are bystanders.
-    for (auto& suspect : out.suspects) {
-      suspect.confidence_level = i18n::ConfidenceLevel::kLow;
-      suspect.confidence = i18n::ConfidenceText(opt.language, suspect.confidence_level);
-      suspect.reason += opt.language == i18n::Language::kEnglish
+    DowngradeSuspectsToLow(out.suspects, opt.language, [&opt] {
+      return opt.language == i18n::Language::kEnglish
         ? L" (main thread is waiting in a modal dialog; stack modules are not the hang cause)"
         : L" (메인 스레드가 modal 대화상자에서 대기 중이므로 스택 모듈은 프리징 원인이 아님)";
-    }
+    });
     return;
   }
 
-  if (modalProbeTid != 0u) {
-    // WCT can name a thread the dump does not hold (one in another process,
-    // or one that exited between the WCT pass and the dump): no owner then.
-    const bool ownerInDump = std::any_of(threads.begin(), threads.end(),
-      [&](const auto& tr) { return tr.tid == lockOwnerTid; });
-    const bool hasLockOwner =
-      lockOwner.has_value() && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && ownerInDump;
-    out.main_thread_wait = ClassifyMainThreadWait(mainThreadFrames);
-    if (!gameThreadFrames.empty()) {
-      // Pool membership reads every game-started thread: a running pool peer
-      // can be missing from the side walk.
-      const auto activeTids = internal::FindWctActivelyRunningThreads(out.wct_json_utf8, gameThreadTids);
-      SetGameThreadWctActivity(gameThreadFrames, gameThreadStarts, activeTids);
-    }
-    FindBlockedGameThread(out.main_thread_wait, gameThreadFrames, hasLockOwner ? lockOwnerTid : 0u);
-    // The pointer-scan fallback reads only the main thread for freezes.
-    out.suspects_from_main_thread =
-      !out.suspects_from_stackwalk || out.stackwalk_primary_tid == modalProbeTid;
-
-    if (hasLockOwner) {
-      auto& owner = out.main_thread_lock_owner;
-      owner.tid = lockOwnerTid;
-      owner.lock_type =
-        lockOwner->object_type == internal::kWctObjectTypeMutex ? "mutex" : "critical_section";
-      owner.confirmed = lockOwner->confirmed;
-      owner.blocked_without_wait_object = lockOwner->owner_blocked_without_wait_object;
-      owner.context_switches_stable = lockOwner->owner_context_switches_stable;
-      owner.thread_name = minidump::ThreadNameForDisplay(minidump::FindThreadName(dumpBase, dumpSize, lockOwnerTid));
-      DescribeLockOwnerFrames(owner, lockOwnerFrames);
-
-      const auto probe =
-        internal::ProbeCrashLoggerThreadDump(
-          dumpBase, dumpSize, allModules, threads, modalProbeTid, lockOwnerTid, sharedDumpMemory.get());
-      owner.ip_state = probe.owner_ip_state;
-      CrashLoggerThreadDumpSignals signals{};
-      signals.crash_logger_tid = probe.crash_logger_tid;
-      signals.crash_logger_module = probe.crash_logger_module;
-      signals.is_thread_dump_log = out.crash_logger_is_thread_dump;
-      signals.thread_dump_records = out.crash_logger_thread_dump_records;
-      signals.thread_dump_total_threads = out.crash_logger_thread_dump_total_threads;
-      signals.thread_dump_has_current_thread = out.crash_logger_thread_dump_has_current_thread;
-      signals.log_before_dump = out.crash_logger_pairing_log_before_dump;
-      if (const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8); wct && wct->has_capture) {
-        signals.freeze_started_after_thread_dump = FreezeStartedAfterThreadDump(
-          out.crash_logger_pairing_dump_time, wct->secondsSinceHeartbeat, out.crash_logger_log_name_time);
-      }
-      signals.log_stopped_before_capture =
-        ThreadDumpLogStoppedBeforeCapture(out.crash_logger_log_last_write_time, out.crash_logger_pairing_dump_time);
-      out.crash_logger_thread_dump_deadlock = EvaluateCrashLoggerThreadDumpDeadlock(owner, signals);
-    }
-  }
+  AnalyzeMainThreadWait(
+    dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, lockOwnerFrames, lockOwner,
+    lockOwnerTid, gameThreadTids, gameThreadStarts, gameThreadFrames, sharedDumpMemory, out);
   if (out.crash_logger_thread_dump_deadlock.detected) {
     // Crash Logger's thread dump stopped the lock owner; the plugins on the
     // main thread's stack were only on its call path.
@@ -1447,129 +1609,12 @@ void ComputeSuspects(
       dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames, opt, out,
       sharedDumpMemory, sharedSigDb);
   }
-  if (out.engine_lock_deadlock.detected) {
-    // The game's own threads deadlocked on engine locks: no plugin on the
-    // stacks leads, and the game thread the main thread waited for is one of
-    // them or waits behind them.
-    ApplyEngineLockDeadlockVerdict(out.main_thread_wait);
-    const auto& deadlock = out.engine_lock_deadlock;
-    std::wstring tids;
-    if (!deadlock.cycle.empty()) {
-      for (const auto& link : deadlock.cycle) {
-        tids += (tids.empty() ? L"" : L",") + std::to_wstring(link.tid);
-      }
-    } else {
-      for (const auto tid : deadlock.pattern_tids) {
-        tids += (tids.empty() ? L"" : L",") + std::to_wstring(tid);
-      }
-    }
-    out.diagnostics.push_back(L"[Freeze] engine_lock_deadlock: threads=" + tids +
-      (deadlock.known_pattern.empty() ? std::wstring{} : (L" pattern=" + Utf8ToWide(deadlock.known_pattern))) +
-      L"; stack-module suspects kept as call path only");
-    for (auto& suspect : out.suspects) {
-      suspect.confidence_level = i18n::ConfidenceLevel::kLow;
-      suspect.confidence = i18n::ConfidenceText(opt.language, suspect.confidence_level);
-      suspect.reason += opt.language == i18n::Language::kEnglish
-        ? L" (game threads were deadlocked on the engine's own locks; modules on the stacks are on the call path, "
-          L"not shown to be the freeze cause)"
-        : L" (게임 스레드들이 엔진 자체 잠금에서 서로를 기다리며 멈췄으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 "
-          L"확인된 것이 아님)";
-    }
-  }
-  if (out.engine_spin.nan_detected) {
-    // The engine looped on a NaN value: no plugin on the stacks leads, and the
-    // game thread the main thread waited for keeps only its call path.
-    ApplyEngineSpinNanVerdict(out.main_thread_wait, out.engine_spin);
-    const auto& spin = out.engine_spin;
-    out.diagnostics.push_back(L"[Freeze] engine_spin_nan: tid=" + std::to_wstring(spin.tid) + L" rip=" +
-      EngineSpinLocation(spin) + L" " + Utf8ToWide(spin.nan_register) +
-      L"=NaN; stack-module suspects kept as call path only");
-    for (auto& suspect : out.suspects) {
-      suspect.confidence_level = i18n::ConfidenceLevel::kLow;
-      suspect.confidence = i18n::ConfidenceText(opt.language, suspect.confidence_level);
-      suspect.reason += opt.language == i18n::Language::kEnglish
-        ? L" (the game engine was looping on a NaN value; modules on the stacks are on the call path, not shown to "
-          L"be the freeze cause)"
-        : L" (게임 엔진이 NaN 값으로 같은 계산을 반복하고 있었으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 확인된 것이 "
-          L"아님)";
-    }
-  }
+  ApplyEngineFreezeVerdicts(opt, out);
   if (hangLike && out.exc_tid == 0u) {
     ReadFreezeThreadObjects(
       dumpBase, dumpSize, allModules, threads, modalProbeTid, gameThreadTids, out, sharedDumpMemory.get());
   }
-  if (IsBystanderWait(out.main_thread_wait) && out.suspects_from_main_thread && !out.engine_spin.nan_detected &&
-      !out.engine_lock_deadlock.detected) {
-    // The main thread was sitting in a wait it did not get from these
-    // modules: the engine's own sleep/wait or the graphics driver. Plugins on
-    // its stack were only on the call path (ADR-0009).
-    for (auto& suspect : out.suspects) {
-      suspect.confidence_level = i18n::ConfidenceLevel::kLow;
-      suspect.confidence = i18n::ConfidenceText(opt.language, suspect.confidence_level);
-      suspect.reason += opt.language == i18n::Language::kEnglish
-        ? L" (main thread was waiting in " + out.main_thread_wait.waiting_module +
-            L"; modules on its stack are on the call path, not shown to be the freeze cause)"
-        : L" (메인 스레드가 " + out.main_thread_wait.waiting_module +
-            L" 안에서 대기 중이었으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 확인된 것이 아님)";
-    }
-  }
-
-  if (HasBlockedGameThread(out.main_thread_wait)) {
-    // The main thread waited for a game thread that was inside this plugin's
-    // code; that plugin, not the main thread's call path, is the lead.
-    const auto& wait = out.main_thread_wait;
-    const bool en = opt.language == i18n::Language::kEnglish;
-    SuspectItem lead{};
-    lead.confidence_level = IsBlockedGameThreadActivelyRunning(wait)
-      ? i18n::ConfidenceLevel::kLow
-      : i18n::ConfidenceLevel::kMedium;
-    lead.confidence = i18n::ConfidenceText(opt.language, lead.confidence_level);
-    lead.module_filename = wait.blocked_module;
-    lead.module_path = wait.blocked_module_path;
-    lead.inferred_mod_name = wait.blocked_mod_name;
-    lead.score = out.suspects.empty() ? 1u : out.suspects.front().score + 1u;
-    lead.reason = en
-      ? (L"The main thread was waiting for game thread " + std::to_wstring(wait.blocked_thread_tid) +
-          L", which was inside this plugin's code (top: " + wait.blocked_top + L")")
-      : (L"메인 스레드가 기다린 게임 스레드(tid " + std::to_wstring(wait.blocked_thread_tid) +
-          L")가 이 플러그인 코드 안에 있었음(맨 위: " + wait.blocked_top + L")");
-    std::erase_if(out.suspects, [&](const SuspectItem& s) {
-      return _wcsicmp(s.module_filename.c_str(), wait.blocked_module.c_str()) == 0;
-    });
-    out.suspects.insert(out.suspects.begin(), std::move(lead));
-  }
-
-  if (hangLike && mainTid.has_value() && !out.suspects.empty() && !out.engine_spin.nan_detected &&
-      !out.engine_lock_deadlock.detected) {
-    constexpr std::size_t kNearStackSlots = 32u;
-    constexpr std::size_t kMinimumThreadGroup = 4u;
-    const auto matchingTids = internal::FindThreadsWithNearStackModule(
-      dumpBase,
-      dumpSize,
-      allModules,
-      out.suspects[0].module_filename,
-      kNearStackSlots,
-      out.suspects[0].module_path);
-    const std::uint32_t stableCount = internal::CountWctThreadsWithStableContextSwitches(
-      out.wct_json_utf8,
-      matchingTids);
-    const bool includesMainThread =
-      std::find(matchingTids.begin(), matchingTids.end(), *mainTid) != matchingTids.end();
-    if (includesMainThread && matchingTids.size() >= kMinimumThreadGroup &&
-        static_cast<std::size_t>(stableCount) == matchingTids.size()) {
-      out.hang_thread_module_consensus.has_consensus = true;
-      out.hang_thread_module_consensus.main_thread_id = *mainTid;
-      out.hang_thread_module_consensus.module_filename = out.suspects[0].module_filename;
-      out.hang_thread_module_consensus.matching_thread_count = static_cast<std::uint32_t>(matchingTids.size());
-      out.hang_thread_module_consensus.stable_thread_count = stableCount;
-      out.hang_thread_module_consensus.os_lock_cycle_proven = false;
-      out.suspects[0].reason += opt.language == i18n::Language::kEnglish
-        ? (L" (same module appeared near the active stack of " + std::to_wstring(matchingTids.size()) +
-            L" threads; all had zero context-switch delta across WCT passes)")
-        : (L" (동일 모듈이 " + std::to_wstring(matchingTids.size()) +
-            L"개 스레드의 현재 스택 상단에 반복되고 모두 WCT 간 context-switch 변화가 없음)");
-    }
-  }
+  UpdateFreezeSuspects(dumpBase, dumpSize, allModules, hangLike, mainTid, opt, out);
 }
 
 }  // namespace skydiag::dump_tool

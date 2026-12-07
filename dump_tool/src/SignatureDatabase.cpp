@@ -261,6 +261,10 @@ struct SignatureDatabase::Signature
   std::wstring fix_module;  // as written, e.g. "TMS_AIPathingFreezeFix.dll"
   std::vector<std::wstring> recommendations_fix_loaded_ko;
   std::vector<std::wstring> recommendations_fix_loaded_en;
+
+  static void ParseGameLockMatch(const nlohmann::json& m, Signature& sig, bool& valid, bool& hasMatchConstraint);
+  static bool ParseMatch(const nlohmann::json& m, Signature& sig);
+  static bool ParseDiagnosis(const nlohmann::json& d, Signature& sig);
 };
 
 SignatureDatabase::SignatureDatabase() = default;
@@ -271,6 +275,405 @@ SignatureDatabase& SignatureDatabase::operator=(SignatureDatabase&&) noexcept = 
 std::size_t SignatureDatabase::Size() const
 {
   return m_signatures.size();
+}
+
+void SignatureDatabase::Signature::ParseGameLockMatch(
+  const nlohmann::json& m, Signature& sig, bool& valid, bool& hasMatchConstraint)
+{
+  if (m.contains("game_lock_threads")) {
+    const auto& v = m["game_lock_threads"];
+    constexpr std::size_t kMaxGameLockThreads = 4;
+    if (!v.is_array() || v.empty() || v.size() > kMaxGameLockThreads) {
+      valid = false;
+    } else {
+      for (const auto& thread : v) {
+        const auto frames = thread.is_object() ? thread.find("frames") : thread.end();
+        if (!thread.is_object() || thread.size() != 1u || frames == thread.end() || !frames->is_array() ||
+            frames->empty()) {
+          valid = false;
+          break;
+        }
+        std::vector<GameFrame> anchors;
+        for (const auto& frame : *frames) {
+          GameFrame anchor;
+          if (!ParseGameFrame(frame, anchor)) {
+            valid = false;
+            break;
+          }
+          anchors.push_back(std::move(anchor));
+        }
+        sig.game_lock_threads.push_back(std::move(anchors));
+      }
+      hasMatchConstraint = true;
+    }
+  }
+  if (m.contains("game_locks")) {
+    const auto& v = m["game_locks"];
+    if (!v.is_array() || v.empty()) {
+      valid = false;
+    } else {
+      for (const auto& lock : v) {
+        if (!lock.is_object()) {
+          valid = false;
+          break;
+        }
+        for (auto it = lock.begin(); it != lock.end(); ++it) {
+          if (it.key() != "rva" && it.key() != "kind" && it.key() != "owner_thread" && it.key() != "state") {
+            valid = false;
+          }
+        }
+        GameLockConstraint parsed{};
+        const auto rva = lock.find("rva");
+        const auto kind = lock.find("kind");
+        const auto owner = lock.find("owner_thread");
+        const auto state = lock.find("state");
+        if (rva == lock.end() || !rva->is_string() || kind == lock.end() || !kind->is_string()) {
+          valid = false;
+          break;
+        }
+        try {
+          parsed.rva = ParseHexU64(rva->get<std::string>());
+        } catch (...) {
+          valid = false;
+          break;
+        }
+        const auto& kindText = kind->get_ref<const std::string&>();
+        parsed.rw = kindText == "rw";
+        if (kindText != "spin" && !parsed.rw) {
+          valid = false;
+          break;
+        }
+        const bool hasOwner = owner != lock.end();
+        const bool readHeld = state != lock.end();
+        if (hasOwner) {
+          if (!owner->is_number_unsigned() ||
+              owner->get<std::uint64_t>() >= static_cast<std::uint64_t>(sig.game_lock_threads.size())) {
+            valid = false;
+            break;
+          }
+          parsed.owner_thread = static_cast<int>(owner->get<std::uint64_t>());
+        }
+        // A spin lock is held by a thread; a read/write lock either by a
+        // writer thread or for read (which names no thread).
+        if (readHeld && (!parsed.rw || hasOwner || !state->is_string() || state->get<std::string>() != "read")) {
+          valid = false;
+          break;
+        }
+        if (!hasOwner && !readHeld) {
+          valid = false;
+          break;
+        }
+        sig.game_locks.push_back(parsed);
+      }
+      hasMatchConstraint = true;
+    }
+  }
+  if (m.contains("game_lock_cycle")) {
+    if (m["game_lock_cycle"].is_boolean() && m["game_lock_cycle"].get<bool>()) {
+      sig.game_lock_cycle = true;
+      hasMatchConstraint = true;
+    } else {
+      valid = false;
+    }
+  }
+  // Engine-lock facts describe threads of one freeze of one game version:
+  // locks and the cycle need the threads, and the threads need a freeze
+  // state and the version their anchors are RVAs of.
+  if ((!sig.game_locks.empty() || sig.game_lock_cycle) && sig.game_lock_threads.empty()) {
+    valid = false;
+  }
+  if (!sig.game_lock_threads.empty() && (sig.freeze_state.empty() || sig.game_version.empty())) {
+    valid = false;
+  }
+}
+
+bool SignatureDatabase::Signature::ParseMatch(const nlohmann::json& m, Signature& sig)
+{
+  bool valid = true;
+  bool hasMatchConstraint = false;
+
+  for (auto it = m.begin(); it != m.end(); ++it) {
+    const std::string& key = it.key();
+    if (key != "exc_code" &&
+        key != "game_version" &&
+        key != "fault_module" &&
+        key != "fault_offset" &&
+        key != "fault_offset_regex" &&
+        key != "fault_module_is_system" &&
+        key != "access_violation_address_near_zero" &&
+        key != "access_violation_address" &&
+        key != "exc_address_near_zero" &&
+        key != "callstack_contains" &&
+        key != "cpp_exception_info_contains" &&
+        key != "object_type_any" &&
+        key != "freeze_state" &&
+        key != "freeze_loop_module" &&
+        key != "freeze_loop_offset" &&
+        key != "game_lock_threads" &&
+        key != "game_locks" &&
+        key != "game_lock_cycle") {
+      // A typo or newer constraint must invalidate this entry rather than
+      // being ignored and broadening its match.
+      valid = false;
+    }
+  }
+
+  if (m.contains("exc_code")) {
+    if (m["exc_code"].is_string()) {
+      try {
+        sig.exc_code = ParseHexU32(m["exc_code"].get<std::string>());
+        sig.has_exc_code = true;
+        hasMatchConstraint = true;
+      } catch (...) {
+        valid = false;
+      }
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("game_version")) {
+    if (m["game_version"].is_string() && !m["game_version"].get_ref<const std::string&>().empty()) {
+      sig.game_version = m["game_version"].get<std::string>();
+      hasMatchConstraint = true;
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("fault_module")) {
+    if (m["fault_module"].is_string() && !m["fault_module"].get_ref<const std::string&>().empty()) {
+      sig.fault_module = WideLower(Utf8ToWidePortable(m["fault_module"].get<std::string>()));
+      if (sig.fault_module.empty()) {
+        valid = false;
+      } else {
+        hasMatchConstraint = true;
+      }
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("access_violation_address")) {
+    if (m["access_violation_address"].is_string()) {
+      try {
+        sig.access_violation_address = ParseHexU64(m["access_violation_address"].get<std::string>());
+        sig.has_access_violation_address = true;
+        hasMatchConstraint = true;
+      } catch (...) {
+        valid = false;
+      }
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("fault_offset")) {
+    if (m["fault_offset"].is_string()) {
+      try {
+        sig.fault_offset = ParseHexU64(m["fault_offset"].get<std::string>());
+        sig.has_fault_offset = true;
+        hasMatchConstraint = true;
+      } catch (...) {
+        valid = false;
+      }
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("fault_offset_regex")) {
+    if (m["fault_offset_regex"].is_string() && !m["fault_offset_regex"].get_ref<const std::string&>().empty()) {
+      sig.fault_offset_regex = m["fault_offset_regex"].get<std::string>();
+      try {
+        sig.fault_offset_re.emplace(sig.fault_offset_regex, std::regex::icase);
+        hasMatchConstraint = true;
+      } catch (...) {
+        valid = false;
+      }
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("fault_module_is_system")) {
+    if (m["fault_module_is_system"].is_boolean()) {
+      sig.fault_module_is_system = m["fault_module_is_system"].get<bool>();
+      sig.has_fault_module_is_system = true;
+      hasMatchConstraint = true;
+    } else {
+      valid = false;
+    }
+  }
+  const bool hasAccessViolationNearZero = m.contains("access_violation_address_near_zero");
+  const bool hasLegacyExceptionNearZero = m.contains("exc_address_near_zero");
+  if (hasAccessViolationNearZero || hasLegacyExceptionNearZero) {
+    if ((hasAccessViolationNearZero && !m["access_violation_address_near_zero"].is_boolean()) ||
+        (hasLegacyExceptionNearZero && !m["exc_address_near_zero"].is_boolean())) {
+      valid = false;
+    } else {
+      const bool nearZero = hasAccessViolationNearZero
+        ? m["access_violation_address_near_zero"].get<bool>()
+        : m["exc_address_near_zero"].get<bool>();
+      if (hasAccessViolationNearZero && hasLegacyExceptionNearZero &&
+          nearZero != m["exc_address_near_zero"].get<bool>()) {
+        valid = false;
+      } else {
+        // Schema v1 called this the exception address. Treat it as the AV
+        // target address so stale data cannot broaden into every AV.
+        sig.access_violation_address_near_zero = nearZero;
+        sig.has_access_violation_address_near_zero = true;
+        hasMatchConstraint = true;
+      }
+    }
+  }
+  if (m.contains("callstack_contains")) {
+    if (m["callstack_contains"].is_array()) {
+      for (const auto& v : m["callstack_contains"]) {
+        if (!v.is_string()) {
+          valid = false;
+          continue;
+        }
+        const std::wstring token = WideLower(Utf8ToWidePortable(v.get<std::string>()));
+        if (!token.empty()) {
+          sig.callstack_contains.push_back(token);
+        } else {
+          valid = false;
+        }
+      }
+      if (!sig.callstack_contains.empty()) {
+        hasMatchConstraint = true;
+      } else {
+        valid = false;
+      }
+    } else {
+      valid = false;
+    }
+  }
+
+  if (m.contains("cpp_exception_info_contains")) {
+    const auto& v = m["cpp_exception_info_contains"];
+    sig.cpp_exception_info_contains =
+      v.is_string() ? WideLower(Utf8ToWidePortable(v.get<std::string>())) : std::wstring{};
+    if (sig.cpp_exception_info_contains.empty()) {
+      valid = false;
+    } else {
+      hasMatchConstraint = true;
+    }
+  }
+  if (m.contains("object_type_any")) {
+    const auto& v = m["object_type_any"];
+    if (v.is_array()) {
+      for (const auto& type : v) {
+        const std::wstring token =
+          type.is_string() ? WideLower(Utf8ToWidePortable(type.get<std::string>())) : std::wstring{};
+        if (token.empty()) {
+          valid = false;
+        } else {
+          sig.object_type_any.push_back(token);
+        }
+      }
+    }
+    if (sig.object_type_any.empty()) {
+      valid = false;
+    } else {
+      hasMatchConstraint = true;
+    }
+  }
+  if (m.contains("freeze_state")) {
+    if (m["freeze_state"].is_string() && !m["freeze_state"].get_ref<const std::string&>().empty()) {
+      sig.freeze_state = m["freeze_state"].get<std::string>();
+      hasMatchConstraint = true;
+    } else {
+      valid = false;
+    }
+  }
+  if (m.contains("freeze_loop_module")) {
+    if (m["freeze_loop_module"].is_string()) {
+      sig.freeze_loop_module = WideLower(Utf8ToWidePortable(m["freeze_loop_module"].get<std::string>()));
+    }
+    if (sig.freeze_loop_module.empty()) {
+      valid = false;
+    }
+  }
+  if (m.contains("freeze_loop_offset")) {
+    if (m["freeze_loop_offset"].is_string()) {
+      try {
+        sig.freeze_loop_offset = ParseHexU64(m["freeze_loop_offset"].get<std::string>());
+        sig.has_freeze_loop_offset = true;
+      } catch (...) {
+        valid = false;
+      }
+    } else {
+      valid = false;
+    }
+  }
+  ParseGameLockMatch(m, sig, valid, hasMatchConstraint);
+
+  // The loop is an exact instruction of one module, and only a freeze has
+  // one: both parts, and a freeze state, or the entry is dropped.
+  if ((!sig.freeze_loop_module.empty() || sig.has_freeze_loop_offset) &&
+      (sig.freeze_loop_module.empty() || !sig.has_freeze_loop_offset || sig.freeze_state.empty())) {
+    valid = false;
+  }
+
+  if (!hasMatchConstraint) {
+    valid = false;
+  }
+
+  if (sig.id == "D6DDDA_1597_AV" &&
+      (!sig.has_exc_code || sig.exc_code != 0xC0000005u ||
+       sig.game_version != "1.5.97.0" ||
+       sig.fault_module != L"skyrimse.exe" ||
+       !sig.has_fault_offset || sig.fault_offset != 0xD6DDDAull)) {
+    // This high-confidence location match is version/address specific. Reject older
+    // broad variants instead of silently applying them to other runtimes.
+    valid = false;
+  }
+
+  return valid;
+}
+
+bool SignatureDatabase::Signature::ParseDiagnosis(const nlohmann::json& d, Signature& sig)
+{
+  if (d.contains("scope")) {
+    if (!d["scope"].is_string()) {
+      return false;
+    }
+    sig.scope = d["scope"].get<std::string>();
+  }
+  if (sig.scope != "mechanism" && sig.scope != "root_cause") {
+    return false;
+  }
+  sig.cause_ko = Utf8ToWidePortable(d.value("cause_ko", ""));
+  sig.cause_en = Utf8ToWidePortable(d.value("cause_en", ""));
+  sig.confidence_level = ParseConfidence(d.value("confidence", ""));
+
+  if (d.contains("recommendations_ko") && d["recommendations_ko"].is_array()) {
+    for (const auto& r : d["recommendations_ko"]) {
+      if (r.is_string()) {
+        sig.recommendations_ko.push_back(Utf8ToWidePortable(r.get<std::string>()));
+      }
+    }
+  }
+  if (d.contains("recommendations_en") && d["recommendations_en"].is_array()) {
+    for (const auto& r : d["recommendations_en"]) {
+      if (r.is_string()) {
+        sig.recommendations_en.push_back(Utf8ToWidePortable(r.get<std::string>()));
+      }
+    }
+  }
+  sig.headline_ko = Utf8ToWidePortable(d.value("headline_ko", ""));
+  sig.headline_en = Utf8ToWidePortable(d.value("headline_en", ""));
+  sig.why_not_certain_ko = Utf8ToWidePortable(d.value("why_not_certain_ko", ""));
+  sig.why_not_certain_en = Utf8ToWidePortable(d.value("why_not_certain_en", ""));
+  if (d.contains("fix_module")) {
+    // A fix that is already loaded must not be recommended again, so the
+    // entry needs the advice for that case.
+    sig.fix_module = d["fix_module"].is_string() ? Utf8ToWidePortable(d["fix_module"].get<std::string>())
+                                                 : std::wstring{};
+    sig.recommendations_fix_loaded_ko = ReadStringArray(d, "recommendations_fix_loaded_ko");
+    sig.recommendations_fix_loaded_en = ReadStringArray(d, "recommendations_fix_loaded_en");
+    if (sig.fix_module.empty() || sig.recommendations_fix_loaded_ko.empty() ||
+        sig.recommendations_fix_loaded_en.empty()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool SignatureDatabase::LoadFromJson(const std::filesystem::path& jsonPath)
@@ -314,394 +717,11 @@ bool SignatureDatabase::LoadFromJson(const std::filesystem::path& jsonPath)
           itDiagnosis == s.end() || !itDiagnosis->is_object()) {
         continue;
       }
-      const auto& m = *itMatch;
-      bool valid = true;
-      bool hasMatchConstraint = false;
-
-      for (auto it = m.begin(); it != m.end(); ++it) {
-        const std::string& key = it.key();
-        if (key != "exc_code" &&
-            key != "game_version" &&
-            key != "fault_module" &&
-            key != "fault_offset" &&
-            key != "fault_offset_regex" &&
-            key != "fault_module_is_system" &&
-            key != "access_violation_address_near_zero" &&
-            key != "access_violation_address" &&
-            key != "exc_address_near_zero" &&
-            key != "callstack_contains" &&
-            key != "cpp_exception_info_contains" &&
-            key != "object_type_any" &&
-            key != "freeze_state" &&
-            key != "freeze_loop_module" &&
-            key != "freeze_loop_offset" &&
-            key != "game_lock_threads" &&
-            key != "game_locks" &&
-            key != "game_lock_cycle") {
-          // A typo or newer constraint must invalidate this entry rather than
-          // being ignored and broadening its match.
-          valid = false;
-        }
-      }
-
-      if (m.contains("exc_code")) {
-        if (m["exc_code"].is_string()) {
-          try {
-            sig.exc_code = ParseHexU32(m["exc_code"].get<std::string>());
-            sig.has_exc_code = true;
-            hasMatchConstraint = true;
-          } catch (...) {
-            valid = false;
-          }
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("game_version")) {
-        if (m["game_version"].is_string() && !m["game_version"].get_ref<const std::string&>().empty()) {
-          sig.game_version = m["game_version"].get<std::string>();
-          hasMatchConstraint = true;
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("fault_module")) {
-        if (m["fault_module"].is_string() && !m["fault_module"].get_ref<const std::string&>().empty()) {
-          sig.fault_module = WideLower(Utf8ToWidePortable(m["fault_module"].get<std::string>()));
-          if (sig.fault_module.empty()) {
-            valid = false;
-          } else {
-            hasMatchConstraint = true;
-          }
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("access_violation_address")) {
-        if (m["access_violation_address"].is_string()) {
-          try {
-            sig.access_violation_address = ParseHexU64(m["access_violation_address"].get<std::string>());
-            sig.has_access_violation_address = true;
-            hasMatchConstraint = true;
-          } catch (...) {
-            valid = false;
-          }
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("fault_offset")) {
-        if (m["fault_offset"].is_string()) {
-          try {
-            sig.fault_offset = ParseHexU64(m["fault_offset"].get<std::string>());
-            sig.has_fault_offset = true;
-            hasMatchConstraint = true;
-          } catch (...) {
-            valid = false;
-          }
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("fault_offset_regex")) {
-        if (m["fault_offset_regex"].is_string() && !m["fault_offset_regex"].get_ref<const std::string&>().empty()) {
-          sig.fault_offset_regex = m["fault_offset_regex"].get<std::string>();
-          try {
-            sig.fault_offset_re.emplace(sig.fault_offset_regex, std::regex::icase);
-            hasMatchConstraint = true;
-          } catch (...) {
-            valid = false;
-          }
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("fault_module_is_system")) {
-        if (m["fault_module_is_system"].is_boolean()) {
-          sig.fault_module_is_system = m["fault_module_is_system"].get<bool>();
-          sig.has_fault_module_is_system = true;
-          hasMatchConstraint = true;
-        } else {
-          valid = false;
-        }
-      }
-      const bool hasAccessViolationNearZero = m.contains("access_violation_address_near_zero");
-      const bool hasLegacyExceptionNearZero = m.contains("exc_address_near_zero");
-      if (hasAccessViolationNearZero || hasLegacyExceptionNearZero) {
-        if ((hasAccessViolationNearZero && !m["access_violation_address_near_zero"].is_boolean()) ||
-            (hasLegacyExceptionNearZero && !m["exc_address_near_zero"].is_boolean())) {
-          valid = false;
-        } else {
-          const bool nearZero = hasAccessViolationNearZero
-            ? m["access_violation_address_near_zero"].get<bool>()
-            : m["exc_address_near_zero"].get<bool>();
-          if (hasAccessViolationNearZero && hasLegacyExceptionNearZero &&
-              nearZero != m["exc_address_near_zero"].get<bool>()) {
-            valid = false;
-          } else {
-            // Schema v1 called this the exception address. Treat it as the AV
-            // target address so stale data cannot broaden into every AV.
-            sig.access_violation_address_near_zero = nearZero;
-            sig.has_access_violation_address_near_zero = true;
-            hasMatchConstraint = true;
-          }
-        }
-      }
-      if (m.contains("callstack_contains")) {
-        if (m["callstack_contains"].is_array()) {
-          for (const auto& v : m["callstack_contains"]) {
-            if (!v.is_string()) {
-              valid = false;
-              continue;
-            }
-            const std::wstring token = WideLower(Utf8ToWidePortable(v.get<std::string>()));
-            if (!token.empty()) {
-              sig.callstack_contains.push_back(token);
-            } else {
-              valid = false;
-            }
-          }
-          if (!sig.callstack_contains.empty()) {
-            hasMatchConstraint = true;
-          } else {
-            valid = false;
-          }
-        } else {
-          valid = false;
-        }
-      }
-
-      if (m.contains("cpp_exception_info_contains")) {
-        const auto& v = m["cpp_exception_info_contains"];
-        sig.cpp_exception_info_contains =
-          v.is_string() ? WideLower(Utf8ToWidePortable(v.get<std::string>())) : std::wstring{};
-        if (sig.cpp_exception_info_contains.empty()) {
-          valid = false;
-        } else {
-          hasMatchConstraint = true;
-        }
-      }
-      if (m.contains("object_type_any")) {
-        const auto& v = m["object_type_any"];
-        if (v.is_array()) {
-          for (const auto& type : v) {
-            const std::wstring token =
-              type.is_string() ? WideLower(Utf8ToWidePortable(type.get<std::string>())) : std::wstring{};
-            if (token.empty()) {
-              valid = false;
-            } else {
-              sig.object_type_any.push_back(token);
-            }
-          }
-        }
-        if (sig.object_type_any.empty()) {
-          valid = false;
-        } else {
-          hasMatchConstraint = true;
-        }
-      }
-      if (m.contains("freeze_state")) {
-        if (m["freeze_state"].is_string() && !m["freeze_state"].get_ref<const std::string&>().empty()) {
-          sig.freeze_state = m["freeze_state"].get<std::string>();
-          hasMatchConstraint = true;
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("freeze_loop_module")) {
-        if (m["freeze_loop_module"].is_string()) {
-          sig.freeze_loop_module = WideLower(Utf8ToWidePortable(m["freeze_loop_module"].get<std::string>()));
-        }
-        if (sig.freeze_loop_module.empty()) {
-          valid = false;
-        }
-      }
-      if (m.contains("freeze_loop_offset")) {
-        if (m["freeze_loop_offset"].is_string()) {
-          try {
-            sig.freeze_loop_offset = ParseHexU64(m["freeze_loop_offset"].get<std::string>());
-            sig.has_freeze_loop_offset = true;
-          } catch (...) {
-            valid = false;
-          }
-        } else {
-          valid = false;
-        }
-      }
-      if (m.contains("game_lock_threads")) {
-        const auto& v = m["game_lock_threads"];
-        constexpr std::size_t kMaxGameLockThreads = 4;
-        if (!v.is_array() || v.empty() || v.size() > kMaxGameLockThreads) {
-          valid = false;
-        } else {
-          for (const auto& thread : v) {
-            const auto frames = thread.is_object() ? thread.find("frames") : thread.end();
-            if (!thread.is_object() || thread.size() != 1u || frames == thread.end() || !frames->is_array() ||
-                frames->empty()) {
-              valid = false;
-              break;
-            }
-            std::vector<GameFrame> anchors;
-            for (const auto& frame : *frames) {
-              GameFrame anchor;
-              if (!ParseGameFrame(frame, anchor)) {
-                valid = false;
-                break;
-              }
-              anchors.push_back(std::move(anchor));
-            }
-            sig.game_lock_threads.push_back(std::move(anchors));
-          }
-          hasMatchConstraint = true;
-        }
-      }
-      if (m.contains("game_locks")) {
-        const auto& v = m["game_locks"];
-        if (!v.is_array() || v.empty()) {
-          valid = false;
-        } else {
-          for (const auto& lock : v) {
-            if (!lock.is_object()) {
-              valid = false;
-              break;
-            }
-            for (auto it = lock.begin(); it != lock.end(); ++it) {
-              if (it.key() != "rva" && it.key() != "kind" && it.key() != "owner_thread" && it.key() != "state") {
-                valid = false;
-              }
-            }
-            GameLockConstraint parsed{};
-            const auto rva = lock.find("rva");
-            const auto kind = lock.find("kind");
-            const auto owner = lock.find("owner_thread");
-            const auto state = lock.find("state");
-            if (rva == lock.end() || !rva->is_string() || kind == lock.end() || !kind->is_string()) {
-              valid = false;
-              break;
-            }
-            try {
-              parsed.rva = ParseHexU64(rva->get<std::string>());
-            } catch (...) {
-              valid = false;
-              break;
-            }
-            const auto& kindText = kind->get_ref<const std::string&>();
-            parsed.rw = kindText == "rw";
-            if (kindText != "spin" && !parsed.rw) {
-              valid = false;
-              break;
-            }
-            const bool hasOwner = owner != lock.end();
-            const bool readHeld = state != lock.end();
-            if (hasOwner) {
-              if (!owner->is_number_unsigned() ||
-                  owner->get<std::uint64_t>() >= static_cast<std::uint64_t>(sig.game_lock_threads.size())) {
-                valid = false;
-                break;
-              }
-              parsed.owner_thread = static_cast<int>(owner->get<std::uint64_t>());
-            }
-            // A spin lock is held by a thread; a read/write lock either by a
-            // writer thread or for read (which names no thread).
-            if (readHeld && (!parsed.rw || hasOwner || !state->is_string() || state->get<std::string>() != "read")) {
-              valid = false;
-              break;
-            }
-            if (!hasOwner && !readHeld) {
-              valid = false;
-              break;
-            }
-            sig.game_locks.push_back(parsed);
-          }
-          hasMatchConstraint = true;
-        }
-      }
-      if (m.contains("game_lock_cycle")) {
-        if (m["game_lock_cycle"].is_boolean() && m["game_lock_cycle"].get<bool>()) {
-          sig.game_lock_cycle = true;
-          hasMatchConstraint = true;
-        } else {
-          valid = false;
-        }
-      }
-      // Engine-lock facts describe threads of one freeze of one game version:
-      // locks and the cycle need the threads, and the threads need a freeze
-      // state and the version their anchors are RVAs of.
-      if ((!sig.game_locks.empty() || sig.game_lock_cycle) && sig.game_lock_threads.empty()) {
-        valid = false;
-      }
-      if (!sig.game_lock_threads.empty() && (sig.freeze_state.empty() || sig.game_version.empty())) {
-        valid = false;
-      }
-
-      // The loop is an exact instruction of one module, and only a freeze has
-      // one: both parts, and a freeze state, or the entry is dropped.
-      if ((!sig.freeze_loop_module.empty() || sig.has_freeze_loop_offset) &&
-          (sig.freeze_loop_module.empty() || !sig.has_freeze_loop_offset || sig.freeze_state.empty())) {
-        valid = false;
-      }
-
-      if (!hasMatchConstraint) {
-        valid = false;
-      }
-
-      if (sig.id == "D6DDDA_1597_AV" &&
-          (!sig.has_exc_code || sig.exc_code != 0xC0000005u ||
-           sig.game_version != "1.5.97.0" ||
-           sig.fault_module != L"skyrimse.exe" ||
-           !sig.has_fault_offset || sig.fault_offset != 0xD6DDDAull)) {
-        // This high-confidence location match is version/address specific. Reject older
-        // broad variants instead of silently applying them to other runtimes.
-        valid = false;
-      }
-
-      if (!valid) {
+      if (!Signature::ParseMatch(*itMatch, sig)) {
         continue;
       }
-
-      const auto& d = *itDiagnosis;
-      if (d.contains("scope")) {
-        if (!d["scope"].is_string()) {
-          continue;
-        }
-        sig.scope = d["scope"].get<std::string>();
-      }
-      if (sig.scope != "mechanism" && sig.scope != "root_cause") {
+      if (!Signature::ParseDiagnosis(*itDiagnosis, sig)) {
         continue;
-      }
-      sig.cause_ko = Utf8ToWidePortable(d.value("cause_ko", ""));
-      sig.cause_en = Utf8ToWidePortable(d.value("cause_en", ""));
-      sig.confidence_level = ParseConfidence(d.value("confidence", ""));
-
-      if (d.contains("recommendations_ko") && d["recommendations_ko"].is_array()) {
-        for (const auto& r : d["recommendations_ko"]) {
-          if (r.is_string()) {
-            sig.recommendations_ko.push_back(Utf8ToWidePortable(r.get<std::string>()));
-          }
-        }
-      }
-      if (d.contains("recommendations_en") && d["recommendations_en"].is_array()) {
-        for (const auto& r : d["recommendations_en"]) {
-          if (r.is_string()) {
-            sig.recommendations_en.push_back(Utf8ToWidePortable(r.get<std::string>()));
-          }
-        }
-      }
-      sig.headline_ko = Utf8ToWidePortable(d.value("headline_ko", ""));
-      sig.headline_en = Utf8ToWidePortable(d.value("headline_en", ""));
-      sig.why_not_certain_ko = Utf8ToWidePortable(d.value("why_not_certain_ko", ""));
-      sig.why_not_certain_en = Utf8ToWidePortable(d.value("why_not_certain_en", ""));
-      if (d.contains("fix_module")) {
-        // A fix that is already loaded must not be recommended again, so the
-        // entry needs the advice for that case.
-        sig.fix_module = d["fix_module"].is_string() ? Utf8ToWidePortable(d["fix_module"].get<std::string>())
-                                                     : std::wstring{};
-        sig.recommendations_fix_loaded_ko = ReadStringArray(d, "recommendations_fix_loaded_ko");
-        sig.recommendations_fix_loaded_en = ReadStringArray(d, "recommendations_fix_loaded_en");
-        if (sig.fix_module.empty() || sig.recommendations_fix_loaded_ko.empty() ||
-            sig.recommendations_fix_loaded_en.empty()) {
-          continue;
-        }
       }
 
       loaded.push_back(std::move(sig));

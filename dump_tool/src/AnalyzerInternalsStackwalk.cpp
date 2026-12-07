@@ -381,6 +381,231 @@ StackScanChoice ChooseStackScan(const AnalysisResult& out, bool hangLike)
   return StackScanChoice::kScan;
 }
 
+namespace {
+
+void WalkSideThreads(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
+  const std::vector<ThreadRecord>& threads, const std::vector<std::uint32_t>* sideTids,
+  std::vector<ThreadTopFrames>* outSideFrames, const MinidumpMemoryView& mem, const SymSession& sym,
+  const DumpImageData& dumpImages, std::unordered_set<std::uint64_t>& loadedVirtualExportBases)
+{
+  // Other threads' top frames, walked in the same symbol session; they do
+  // not compete for the suspects (FindBlockedGameThread reads them).
+  if (sideTids && outSideFrames) {
+    for (const auto tid : *sideTids) {
+      const auto it = std::find_if(threads.begin(), threads.end(), [&](const ThreadRecord& tr) { return tr.tid == tid; });
+      CONTEXT ctx{};
+      if (it == threads.end() || !ReadThreadContextWin64(dumpBase, dumpSize, *it, ctx) || ctx.Rip == 0 || ctx.Rsp == 0) {
+        continue;
+      }
+      const auto pcs = StackWalkAddrsForContext(sym.process, mem, ctx, /*maxFrames=*/kSideWalkFrames);
+      if (pcs.empty()) {
+        continue;
+      }
+      EnsureDumpExportSymbolsForAddresses(
+        sym, dumpImages, modules, pcs, loadedVirtualExportBases, kBlockedThreadTopFrames);
+      outSideFrames->push_back(ThreadTopFrames{
+        tid, stackwalk::BuildModalProbeFrames(sym.process, modules, pcs, kBlockedThreadTopFrames), pcs });
+    }
+  }
+}
+
+bool ResumeNullJumpWalk(
+  const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, HANDLE process,
+  CONTEXT& ctx, std::optional<std::uint64_t>& nullJumpPc, bool& callerIsLastFrame)
+{
+  NullJumpCallerChecks checks;
+  checks.readQword = [&](std::uint64_t address) -> std::optional<std::uint64_t> {
+    std::uint64_t value = 0;
+    std::size_t got = 0;
+    if (!mem.Read(address, &value, sizeof(value), got) || got != sizeof(value)) {
+      return std::nullopt;
+    }
+    return value;
+  };
+  checks.isCode = [&](std::uint64_t address) {
+    return FindModuleIndexForAddress(modules, address).has_value() &&
+           !(mem.image_fallback && mem.image_fallback->IsKnownNonCodeAddress(address));
+  };
+  checks.codeBefore = [&](std::uint64_t address) {
+    std::vector<std::uint8_t> bytes;
+    const auto mi = FindModuleIndexForAddress(modules, address);
+    if (!mi) {
+      return bytes;
+    }
+    const auto& module = modules[*mi];
+    const auto wanted = std::min<std::uint64_t>(kMaxX64InstructionBytes, address - module.base);
+    bytes.resize(static_cast<std::size_t>(wanted));
+    const std::uint64_t from = address - bytes.size();
+    std::size_t got = 0;
+    // The game's bytes from the dump alone (its local file has the code
+    // encrypted); other modules' local files fill in what the dump lacks.
+    const bool read = !bytes.empty() && (module.is_game_exe ? mem.ReadDump(from, bytes.data(), bytes.size(), got)
+                                                            : mem.Read(from, bytes.data(), bytes.size(), got));
+    if (!read || got != bytes.size()) {
+      bytes.clear();
+    }
+    return bytes;
+  };
+  const auto caller = ResumeAtCallerOfNullJump(ctx.Rsp, checks);
+  if (!caller) {
+    return false;
+  }
+  nullJumpPc = ctx.Rip;
+  ctx.Rip = caller->pc;
+  ctx.Rsp = caller->sp;
+  // A caller without unwind data (a module whose .pdata no source has,
+  // hand-written code) is still the caller, but nothing below it can be
+  // found: the walk would guess from the next stack slot.
+  callerIsLastFrame = FindUnwindEntry(process, mem, caller->pc) == nullptr;
+  return true;
+}
+
+void ProbeEarlierExceptionStack(
+  std::uint32_t tid, const std::vector<ModuleInfo>& modules,
+  const std::vector<std::uint64_t>& pcs, const std::vector<std::uint64_t>& sps,
+  const std::optional<std::uint64_t>& nullJumpPc, const StackWalkEnd& end,
+  const MinidumpMemoryView& mem, const SymSession& sym, const DumpImageData& dumpImages,
+  std::unordered_set<std::uint64_t>& loadedVirtualExportBases, const AddressResolver* gameFunctions,
+  std::optional<std::size_t>& dispatcherIndex, EarlierExceptionInfo& excEarlier, AnalysisResult& out)
+{
+  const auto exceptionFrames = ExceptionFrames(modules, pcs, sps);
+  const auto readStack = DumpOnlyReader(mem);
+  if (const auto record = earlier_exception::FindEarliest(exceptionFrames, readStack)) {
+    auto earlier = DescribeEarlierException(modules, pcs, *record);
+    dispatcherIndex = earlier.dispatcher_depth;
+    std::vector<std::uint64_t> earlierPcs(
+      pcs.begin() + static_cast<std::ptrdiff_t>(earlier.dispatcher_depth) + 1, pcs.end());
+    if (earlierPcs.empty()) {
+      earlierPcs.push_back(earlier.address);
+    }
+    const auto labels = LabelGameFrames(mem, modules, earlierPcs, gameFunctions, out);
+    EnsureDumpExportSymbolsForAddresses(
+      sym, dumpImages, modules, earlierPcs, loadedVirtualExportBases, kEarlierExceptionFrames);
+    earlier.frames = stackwalk::FormatCallstackForDisplay(sym.process, modules, earlierPcs, kEarlierExceptionFrames,
+      nullptr, nullptr, nullptr, /*fromTop=*/true, &labels);
+    excEarlier = std::move(earlier);
+  }
+  // Only this crash's unmodified exception context can identify
+  // process-exit frames, and only a walk down to the thread's start
+  // shows that no exception handler called for the end.
+  if (CanClassifyProcessExit(out, tid, !nullJumpPc && WalkReachedThreadStart(end), dispatcherIndex.has_value())) {
+    out.process_exit = stackwalk_internal::FindProcessExit(sym.process, mem, modules, pcs, exceptionFrames, readStack, out);
+  }
+}
+
+void ReadModalProbeFrames(
+  const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs,
+  const MinidumpMemoryView& mem, const SymSession& sym, const DumpImageData& dumpImages,
+  std::unordered_set<std::uint64_t>& loadedVirtualExportBases, std::vector<ModalStackFrame>* outModalProbeFrames)
+{
+  EnsureDumpExportSymbolsForAddresses(
+    sym, dumpImages, modules, pcs, loadedVirtualExportBases, kModalApiMaxDepth + 16u);
+  *outModalProbeFrames = stackwalk::BuildModalProbeFrames(
+    sym.process,
+    modules,
+    pcs,
+    kModalApiMaxDepth + 16u);
+  // The calls the top frames made, for ClassifyMainThreadWait. Only the
+  // dump's own memory: a local SkyrimSE.exe has its code encrypted on disk.
+  constexpr std::size_t kCodeBeforeBytes = 0x60;
+  constexpr std::size_t kCodeFrames = 12;
+  for (std::size_t i = 0; i < outModalProbeFrames->size() && i < kCodeFrames; ++i) {
+    auto& frame = (*outModalProbeFrames)[i];
+    if (!frame.has_module || frame.is_system || frame.pc < kCodeBeforeBytes) {
+      continue;
+    }
+    std::vector<std::uint8_t> bytes(kCodeBeforeBytes);
+    std::size_t got = 0;
+    if (mem.ReadDump(frame.pc - kCodeBeforeBytes, bytes.data(), bytes.size(), got) && got == bytes.size()) {
+      frame.code_before = std::move(bytes);
+    }
+  }
+}
+
+void RecordStackwalkTruncation(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
+  const std::vector<minidump::UnloadedModule>& unloaded, const MinidumpMemoryView& mem,
+  const AddressResolver* gameFunctions, const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end,
+  AnalysisResult& out)
+{
+  const char* reason = end.stop == StackWalkStop::kOutsideModules ? "outside_modules"
+                       : end.stop == StackWalkStop::kNonCode      ? "non_code_address"
+                       : end.stop == StackWalkStop::kNoUnwind     ? "no_unwind_info"
+                                                                  : nullptr;
+  if (!reason || pcs.empty()) {
+    return;
+  }
+  out.stackwalk_truncation = reason;
+  out.stackwalk_truncation_depth = static_cast<std::uint32_t>(pcs.size());
+  out.stackwalk_truncation_address = end.address;
+  if (end.stop == StackWalkStop::kNoUnwind) {
+    if (const auto mi = minidump::FindModuleIndexForAddress(modules, end.address)) {
+      out.stackwalk_truncation_module = modules[*mi].filename;
+    }
+  } else if (const auto* gone = minidump::FindUnloadedModule(unloaded, end.address)) {
+    out.stackwalk_truncation_unloaded_module = gone->filename;
+  } else if (end.stop == StackWalkStop::kOutsideModules) {
+    // ADR-0027: a mod's hook code (no unwind data) the helper recorded;
+    // name the next jump recorded there (2026-11-09: a cut at 0x244c6e94012
+    // was a detour returning to SkyrimSE.exe+0x37f9e6).
+    void* recordPtr = nullptr;
+    ULONG recordSize = 0;
+    HookPageRecordInfo record{};
+    if (!minidump::ReadStreamSized(
+          dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_HookPages, &recordPtr, &recordSize) ||
+        !recordPtr || recordSize == 0u ||
+        !ParseHookPageRecordJson(std::string_view(static_cast<const char*>(recordPtr), recordSize), &record)) {
+      return;
+    }
+    const auto hook = FindHookCodeAt(record, end.address);
+    if (!hook.found) {
+      return;
+    }
+    out.stackwalk_truncation_hook_page = hook.page_base;
+    if (hook.has_next_stub && !hook.next_stub.module.empty()) {
+      wchar_t offset[32]{};
+      swprintf_s(offset, L"+0x%llx", static_cast<unsigned long long>(hook.next_stub.module_offset));
+      std::wstring target = hook.next_stub.module + offset;
+      if (gameFunctions) {
+        const auto label =
+          LabelGameFrame(mem, modules, hook.next_stub.target, /*returnAddress=*/false, *gameFunctions, out);
+        if (!label.empty()) {
+          target += L" (" + label + L")";
+        }
+      }
+      out.stackwalk_truncation_hook_next_jump = std::move(target);
+      out.stackwalk_truncation_hook_next_jump_distance = hook.next_stub_distance;
+    }
+  }
+}
+
+void RecordThreadEntryHooks(
+  const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end,
+  AnalysisResult& out)
+{
+  const auto marked = stackwalk::MarkThreadEntryHookPcs(modules, pcs, WalkReachedThreadStart(end));
+  out.stackwalk_complete_without_plugin_frames =
+    stackwalk::CompleteWalkWithoutPluginFrames(modules, pcs, marked, WalkReachedThreadStart(end));
+  out.stackwalk_only_thread_entry_hook_plugins =
+    out.stackwalk_complete_without_plugin_frames &&
+    std::find(marked.begin(), marked.end(), true) != marked.end();
+  std::vector<std::wstring> frameModules;
+  frameModules.reserve(pcs.size());
+  for (const auto pc : pcs) {
+    const auto mi = minidump::FindModuleIndexForAddress(modules, pc);
+    frameModules.push_back(mi ? modules[*mi].filename : std::wstring{});
+  }
+  for (const auto& module : ThreadEntryHookOnlyModules(frameModules, marked)) {
+    if (std::find(out.thread_entry_hook_modules.begin(), out.thread_entry_hook_modules.end(), module) ==
+        out.thread_entry_hook_modules.end()) {
+      out.thread_entry_hook_modules.push_back(module);
+    }
+  }
+}
+
+}  // namespace
+
 bool TryComputeStackwalkSuspects(
   void* dumpBase,
   std::uint64_t dumpSize,
@@ -450,25 +675,7 @@ bool TryComputeStackwalkSuspects(
     StackWalkEnd end;
   };
 
-  // Other threads' top frames, walked in the same symbol session; they do
-  // not compete for the suspects (FindBlockedGameThread reads them).
-  if (sideTids && outSideFrames) {
-    for (const auto tid : *sideTids) {
-      const auto it = std::find_if(threads.begin(), threads.end(), [&](const ThreadRecord& tr) { return tr.tid == tid; });
-      CONTEXT ctx{};
-      if (it == threads.end() || !ReadThreadContextWin64(dumpBase, dumpSize, *it, ctx) || ctx.Rip == 0 || ctx.Rsp == 0) {
-        continue;
-      }
-      const auto pcs = StackWalkAddrsForContext(sym.process, mem, ctx, /*maxFrames=*/kSideWalkFrames);
-      if (pcs.empty()) {
-        continue;
-      }
-      EnsureDumpExportSymbolsForAddresses(
-        sym, dumpImages, modules, pcs, loadedVirtualExportBases, kBlockedThreadTopFrames);
-      outSideFrames->push_back(ThreadTopFrames{
-        tid, stackwalk::BuildModalProbeFrames(sym.process, modules, pcs, kBlockedThreadTopFrames), pcs });
-    }
-  }
+  WalkSideThreads(dumpBase, dumpSize, modules, threads, sideTids, outSideFrames, mem, sym, dumpImages, loadedVirtualExportBases);
 
   Candidate best{};
   Candidate bestAny{};
@@ -503,50 +710,9 @@ bool TryComputeStackwalkSuspects(
     std::optional<std::uint64_t> nullJumpPc;
     bool callerIsLastFrame = false;
     if (tid == excTid && excCtx && out.fault_instruction.verdict == "null_jump" && ctx.Rip == out.exc_addr) {
-      NullJumpCallerChecks checks;
-      checks.readQword = [&](std::uint64_t address) -> std::optional<std::uint64_t> {
-        std::uint64_t value = 0;
-        std::size_t got = 0;
-        if (!mem.Read(address, &value, sizeof(value), got) || got != sizeof(value)) {
-          return std::nullopt;
-        }
-        return value;
-      };
-      checks.isCode = [&](std::uint64_t address) {
-        return FindModuleIndexForAddress(modules, address).has_value() &&
-               !(mem.image_fallback && mem.image_fallback->IsKnownNonCodeAddress(address));
-      };
-      checks.codeBefore = [&](std::uint64_t address) {
-        std::vector<std::uint8_t> bytes;
-        const auto mi = FindModuleIndexForAddress(modules, address);
-        if (!mi) {
-          return bytes;
-        }
-        const auto& module = modules[*mi];
-        const auto wanted = std::min<std::uint64_t>(kMaxX64InstructionBytes, address - module.base);
-        bytes.resize(static_cast<std::size_t>(wanted));
-        const std::uint64_t from = address - bytes.size();
-        std::size_t got = 0;
-        // The game's bytes from the dump alone (its local file has the code
-        // encrypted); other modules' local files fill in what the dump lacks.
-        const bool read = !bytes.empty() && (module.is_game_exe ? mem.ReadDump(from, bytes.data(), bytes.size(), got)
-                                                                : mem.Read(from, bytes.data(), bytes.size(), got));
-        if (!read || got != bytes.size()) {
-          bytes.clear();
-        }
-        return bytes;
-      };
-      const auto caller = ResumeAtCallerOfNullJump(ctx.Rsp, checks);
-      if (!caller) {
+      if (!ResumeNullJumpWalk(mem, modules, sym.process, ctx, nullJumpPc, callerIsLastFrame)) {
         continue;
       }
-      nullJumpPc = ctx.Rip;
-      ctx.Rip = caller->pc;
-      ctx.Rsp = caller->sp;
-      // A caller without unwind data (a module whose .pdata no source has,
-      // hand-written code) is still the caller, but nothing below it can be
-      // found: the walk would guess from the next stack slot.
-      callerIsLastFrame = FindUnwindEntry(sym.process, mem, caller->pc) == nullptr;
     }
     if (ctx.Rip == 0 || ctx.Rsp == 0) {
       continue;
@@ -577,53 +743,12 @@ bool TryComputeStackwalkSuspects(
     // exception itself.
     std::optional<std::size_t> dispatcherIndex;
     if (tid == excTid && excCtx && sps.size() == pcs.size()) {
-      const auto exceptionFrames = ExceptionFrames(modules, pcs, sps);
-      const auto readStack = DumpOnlyReader(mem);
-      if (const auto record = earlier_exception::FindEarliest(exceptionFrames, readStack)) {
-        auto earlier = DescribeEarlierException(modules, pcs, *record);
-        dispatcherIndex = earlier.dispatcher_depth;
-        std::vector<std::uint64_t> earlierPcs(
-          pcs.begin() + static_cast<std::ptrdiff_t>(earlier.dispatcher_depth) + 1, pcs.end());
-        if (earlierPcs.empty()) {
-          earlierPcs.push_back(earlier.address);
-        }
-        const auto labels = LabelGameFrames(mem, modules, earlierPcs, gameFunctions, out);
-        EnsureDumpExportSymbolsForAddresses(
-          sym, dumpImages, modules, earlierPcs, loadedVirtualExportBases, kEarlierExceptionFrames);
-        earlier.frames = stackwalk::FormatCallstackForDisplay(sym.process, modules, earlierPcs, kEarlierExceptionFrames,
-          nullptr, nullptr, nullptr, /*fromTop=*/true, &labels);
-        excEarlier = std::move(earlier);
-      }
-      // Only this crash's unmodified exception context can identify
-      // process-exit frames, and only a walk down to the thread's start
-      // shows that no exception handler called for the end.
-      if (CanClassifyProcessExit(out, tid, !nullJumpPc && WalkReachedThreadStart(end), dispatcherIndex.has_value())) {
-        out.process_exit = stackwalk_internal::FindProcessExit(sym.process, mem, modules, pcs, exceptionFrames, readStack, out);
-      }
+      ProbeEarlierExceptionStack(
+        tid, modules, pcs, sps, nullJumpPc, end, mem, sym, dumpImages, loadedVirtualExportBases,
+        gameFunctions, dispatcherIndex, excEarlier, out);
     }
     if (outModalProbeFrames && modalProbeTid != 0u && tid == modalProbeTid) {
-      EnsureDumpExportSymbolsForAddresses(
-        sym, dumpImages, modules, pcs, loadedVirtualExportBases, kModalApiMaxDepth + 16u);
-      *outModalProbeFrames = stackwalk::BuildModalProbeFrames(
-        sym.process,
-        modules,
-        pcs,
-        kModalApiMaxDepth + 16u);
-      // The calls the top frames made, for ClassifyMainThreadWait. Only the
-      // dump's own memory: a local SkyrimSE.exe has its code encrypted on disk.
-      constexpr std::size_t kCodeBeforeBytes = 0x60;
-      constexpr std::size_t kCodeFrames = 12;
-      for (std::size_t i = 0; i < outModalProbeFrames->size() && i < kCodeFrames; ++i) {
-        auto& frame = (*outModalProbeFrames)[i];
-        if (!frame.has_module || frame.is_system || frame.pc < kCodeBeforeBytes) {
-          continue;
-        }
-        std::vector<std::uint8_t> bytes(kCodeBeforeBytes);
-        std::size_t got = 0;
-        if (mem.ReadDump(frame.pc - kCodeBeforeBytes, bytes.data(), bytes.size(), got) && got == bytes.size()) {
-          frame.code_before = std::move(bytes);
-        }
-      }
+      ReadModalProbeFrames(modules, pcs, mem, sym, dumpImages, loadedVirtualExportBases, outModalProbeFrames);
     }
 
     if (policy::ShouldSelectStackwalkCandidate(
@@ -667,57 +792,6 @@ bool TryComputeStackwalkSuspects(
   // Where the shown thread's walk was cut short, for the report: the frames
   // below the cut (often the mod that started the call) are not visible.
   const auto unloaded = minidump::LoadUnloadedModules(dumpBase, dumpSize);
-  const auto recordTruncation = [&](const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end) {
-    const char* reason = end.stop == StackWalkStop::kOutsideModules ? "outside_modules"
-                         : end.stop == StackWalkStop::kNonCode      ? "non_code_address"
-                         : end.stop == StackWalkStop::kNoUnwind     ? "no_unwind_info"
-                                                                    : nullptr;
-    if (!reason || pcs.empty()) {
-      return;
-    }
-    out.stackwalk_truncation = reason;
-    out.stackwalk_truncation_depth = static_cast<std::uint32_t>(pcs.size());
-    out.stackwalk_truncation_address = end.address;
-    if (end.stop == StackWalkStop::kNoUnwind) {
-      if (const auto mi = minidump::FindModuleIndexForAddress(modules, end.address)) {
-        out.stackwalk_truncation_module = modules[*mi].filename;
-      }
-    } else if (const auto* gone = minidump::FindUnloadedModule(unloaded, end.address)) {
-      out.stackwalk_truncation_unloaded_module = gone->filename;
-    } else if (end.stop == StackWalkStop::kOutsideModules) {
-      // ADR-0027: a mod's hook code (no unwind data) the helper recorded;
-      // name the next jump recorded there (2026-11-09: a cut at 0x244c6e94012
-      // was a detour returning to SkyrimSE.exe+0x37f9e6).
-      void* recordPtr = nullptr;
-      ULONG recordSize = 0;
-      HookPageRecordInfo record{};
-      if (!minidump::ReadStreamSized(
-            dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_HookPages, &recordPtr, &recordSize) ||
-          !recordPtr || recordSize == 0u ||
-          !ParseHookPageRecordJson(std::string_view(static_cast<const char*>(recordPtr), recordSize), &record)) {
-        return;
-      }
-      const auto hook = FindHookCodeAt(record, end.address);
-      if (!hook.found) {
-        return;
-      }
-      out.stackwalk_truncation_hook_page = hook.page_base;
-      if (hook.has_next_stub && !hook.next_stub.module.empty()) {
-        wchar_t offset[32]{};
-        swprintf_s(offset, L"+0x%llx", static_cast<unsigned long long>(hook.next_stub.module_offset));
-        std::wstring target = hook.next_stub.module + offset;
-        if (gameFunctions) {
-          const auto label =
-            LabelGameFrame(mem, modules, hook.next_stub.target, /*returnAddress=*/false, *gameFunctions, out);
-          if (!label.empty()) {
-            target += L" (" + label + L")";
-          }
-        }
-        out.stackwalk_truncation_hook_next_jump = std::move(target);
-        out.stackwalk_truncation_hook_next_jump_distance = hook.next_stub_distance;
-      }
-    }
-  };
   // Only when fetching the instruction itself faulted: code that ran there
   // and faulted on data is something mapped since (a trampoline, JIT code).
   const bool instructionFetchFault =
@@ -729,24 +803,36 @@ bool TryComputeStackwalkSuspects(
   }
 
   // Plugins that only wrap the entry of the shown thread, for the report.
-  const auto recordThreadEntryHooks = [&](const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end) {
-    const auto marked = stackwalk::MarkThreadEntryHookPcs(modules, pcs, WalkReachedThreadStart(end));
-    out.stackwalk_complete_without_plugin_frames =
-      stackwalk::CompleteWalkWithoutPluginFrames(modules, pcs, marked, WalkReachedThreadStart(end));
-    out.stackwalk_only_thread_entry_hook_plugins =
-      out.stackwalk_complete_without_plugin_frames &&
-      std::find(marked.begin(), marked.end(), true) != marked.end();
-    std::vector<std::wstring> frameModules;
-    frameModules.reserve(pcs.size());
-    for (const auto pc : pcs) {
-      const auto mi = minidump::FindModuleIndexForAddress(modules, pc);
-      frameModules.push_back(mi ? modules[*mi].filename : std::wstring{});
+  const auto emitPrimaryStack = [&](Candidate& candidate, bool hasSuspects) {
+    RecordThreadEntryHooks(modules, candidate.pcs, candidate.end, out);
+    RecordStackwalkTruncation(dumpBase, dumpSize, modules, unloaded, mem, gameFunctions, candidate.pcs, candidate.end, out);
+    if (hasSuspects) {
+      out.suspects_from_stackwalk = true;
+      out.suspects = std::move(candidate.suspects);
     }
-    for (const auto& module : ThreadEntryHookOnlyModules(frameModules, marked)) {
-      if (std::find(out.thread_entry_hook_modules.begin(), out.thread_entry_hook_modules.end(), module) ==
-          out.thread_entry_hook_modules.end()) {
-        out.thread_entry_hook_modules.push_back(module);
-      }
+    out.stackwalk_primary_tid = candidate.tid;
+    out.stackwalk_primary_bucket_frames = stackwalk::BuildCanonicalCallstackFrames(
+      modules,
+      candidate.pcs,
+      kCrashStackWindowFrames);
+    const bool fromTop = modalProbeTid != 0u && candidate.tid == modalProbeTid;
+    const auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);
+    EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, candidate.pcs, loadedVirtualExportBases);
+    out.stackwalk_primary_frames = stackwalk::FormatCallstackForDisplay(
+      sym.process,
+      modules,
+      candidate.pcs,
+      fromTop ? kFreezeStackFrames : kCrashStackWindowFrames,
+      &out.stackwalk_total_frames,
+      &out.stackwalk_symbolized_frames,
+      &out.stackwalk_source_line_frames,
+      fromTop,
+      &labels);
+    if (!fromTop) {
+      out.stackwalk_display_frames = stackwalk::FormatCrashCallstackForReport(
+        sym.process, modules, candidate.pcs, kCrashStackWindowFrames, &labels, lang == i18n::Language::kEnglish,
+        out.stackwalk_primary_frames, &out.stackwalk_total_frames, &out.stackwalk_symbolized_frames,
+        &out.stackwalk_source_line_frames);
     }
   };
 
@@ -755,32 +841,7 @@ bool TryComputeStackwalkSuspects(
       out.earlier_exception = std::move(excEarlier);
     }
     if (!bestAny.pcs.empty()) {
-      recordThreadEntryHooks(bestAny.pcs, bestAny.end);
-      recordTruncation(bestAny.pcs, bestAny.end);
-      out.stackwalk_primary_tid = bestAny.tid;
-      out.stackwalk_primary_bucket_frames = stackwalk::BuildCanonicalCallstackFrames(
-        modules,
-        bestAny.pcs,
-        kCrashStackWindowFrames);
-      const bool fromTop = modalProbeTid != 0u && bestAny.tid == modalProbeTid;
-      const auto labels = LabelGameFrames(mem, modules, bestAny.pcs, gameFunctions, out);
-      EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, bestAny.pcs, loadedVirtualExportBases);
-      out.stackwalk_primary_frames = stackwalk::FormatCallstackForDisplay(
-        sym.process,
-        modules,
-        bestAny.pcs,
-        fromTop ? kFreezeStackFrames : kCrashStackWindowFrames,
-        &out.stackwalk_total_frames,
-        &out.stackwalk_symbolized_frames,
-        &out.stackwalk_source_line_frames,
-        fromTop,
-        &labels);
-      if (!fromTop) {
-        out.stackwalk_display_frames = stackwalk::FormatCrashCallstackForReport(
-          sym.process, modules, bestAny.pcs, kCrashStackWindowFrames, &labels, lang == i18n::Language::kEnglish,
-          out.stackwalk_primary_frames, &out.stackwalk_total_frames, &out.stackwalk_symbolized_frames,
-          &out.stackwalk_source_line_frames);
-      }
+      emitPrimaryStack(bestAny, /*hasSuspects=*/false);
     }
     return false;
   }
@@ -788,34 +849,7 @@ bool TryComputeStackwalkSuspects(
   if (excEarlier.detected && best.tid == excTid) {
     out.earlier_exception = std::move(excEarlier);
   }
-  recordThreadEntryHooks(best.pcs, best.end);
-  recordTruncation(best.pcs, best.end);
-  out.suspects_from_stackwalk = true;
-  out.suspects = std::move(best.suspects);
-  out.stackwalk_primary_tid = best.tid;
-  out.stackwalk_primary_bucket_frames = stackwalk::BuildCanonicalCallstackFrames(
-    modules,
-    best.pcs,
-    kCrashStackWindowFrames);
-  const bool fromTop = modalProbeTid != 0u && best.tid == modalProbeTid;
-  const auto labels = LabelGameFrames(mem, modules, best.pcs, gameFunctions, out);
-  EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, best.pcs, loadedVirtualExportBases);
-  out.stackwalk_primary_frames = stackwalk::FormatCallstackForDisplay(
-    sym.process,
-    modules,
-    best.pcs,
-    fromTop ? kFreezeStackFrames : kCrashStackWindowFrames,
-    &out.stackwalk_total_frames,
-    &out.stackwalk_symbolized_frames,
-    &out.stackwalk_source_line_frames,
-    fromTop,
-    &labels);
-  if (!fromTop) {
-    out.stackwalk_display_frames = stackwalk::FormatCrashCallstackForReport(
-      sym.process, modules, best.pcs, kCrashStackWindowFrames, &labels, lang == i18n::Language::kEnglish,
-      out.stackwalk_primary_frames, &out.stackwalk_total_frames, &out.stackwalk_symbolized_frames,
-      &out.stackwalk_source_line_frames);
-  }
+  emitPrimaryStack(best, /*hasSuspects=*/true);
   return true;
 }
 

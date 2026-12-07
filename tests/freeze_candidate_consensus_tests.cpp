@@ -64,6 +64,11 @@ void TestSourceContracts()
   AssertContains(freezeConsensusCppText, "consistent_loading_signal", "Freeze candidate consensus must consume consistent loading signal conservatively.");
   AssertContains(freezeConsensusCppText, "repeated suspicious first-chance", "Freeze candidate consensus must explain repeated suspicious first-chance context.");
   AssertContains(analyzerCppText, "BuildFreezeCandidateConsensus", "Analyzer must invoke freeze candidate consensus for freeze-like dumps.");
+  // The consensus is built in a helper; pin that AnalyzeDump still calls it.
+  const auto analyzeDumpBody = skydiag::tests::source_guard::ExtractFunctionBody(analyzerCppText, "bool AnalyzeDump(");
+  AssertContains(analyzeDumpBody, "AnalyzeFreezeConsensus(", "AnalyzeDump must run the freeze candidate consensus.");
+  const auto consensusBody = skydiag::tests::source_guard::ExtractFunctionBody(analyzerCppText, "void AnalyzeFreezeConsensus(");
+  AssertContains(consensusBody, "BuildFreezeCandidateConsensus(", "The freeze consensus step must build the candidate consensus.");
 }
 
 void TestWctFreezeSummaryParsing()

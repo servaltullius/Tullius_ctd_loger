@@ -351,6 +351,128 @@ void AddModalDialogReasons(const ModalDialogWaitInfo& modal, i18n::Language lang
     : L"대기 중인 스택의 모듈은 대화상자 대기의 구경꾼일 뿐 프리징 원인이 아님");
 }
 
+void SetWctDeadlockFinding(
+  const internal::WctFreezeSummary& wct, bool consensusBackedDeadlock, i18n::Language language,
+  FreezeAnalysisResult& result)
+{
+  result.state_id = "deadlock_likely";
+  const bool repeatedCycleSupport =
+    consensusBackedDeadlock || (wct.cycle_consensus && wct.longest_wait_tid_consensus);
+  result.confidence_level = repeatedCycleSupport
+    ? i18n::ConfidenceLevel::kHigh
+    : i18n::ConfidenceLevel::kMedium;
+  result.primary_reasons.push_back(
+    language == i18n::Language::kEnglish
+      ? L"WCT reported cycle threads"
+      : L"WCT에서 cycle thread가 감지됨");
+  if (wct.cycle_consensus && !wct.repeated_cycle_tids.empty()) {
+    result.primary_reasons.push_back(
+      language == i18n::Language::kEnglish
+        ? (L"Repeated WCT captures preserved the same cycle thread set (count=" +
+            std::to_wstring(wct.repeated_cycle_tids.size()) + L")")
+        : (L"반복 WCT 캡처에서 같은 cycle thread 집합이 유지됨 (count=" +
+            std::to_wstring(wct.repeated_cycle_tids.size()) + L")"));
+  }
+  if (wct.longest_wait_tid != 0u) {
+    result.primary_reasons.push_back(
+      language == i18n::Language::kEnglish
+        ? L"A blocked thread with the longest observed wait was identified"
+        : L"가장 오래 기다린 blocked thread가 식별됨");
+    if (wct.longest_wait_tid_consensus) {
+      result.primary_reasons.push_back(
+        language == i18n::Language::kEnglish
+          ? L"The longest-wait thread stayed stable across repeated WCT captures"
+          : L"반복 WCT 캡처에서도 longest-wait thread가 유지됨");
+    }
+  }
+}
+
+void SetThreadModuleStallFinding(i18n::Language language, FreezeAnalysisResult& result)
+{
+  result.state_id = "synchronization_stall_likely";
+  result.confidence_level = i18n::ConfidenceLevel::kMedium;
+  result.primary_reasons.push_back(
+    language == i18n::Language::kEnglish
+      ? (L"The game main thread and " +
+          std::to_wstring(result.thread_module_consensus.matching_thread_count - 1u) +
+          L" other threads retained " + result.thread_module_consensus.module_filename +
+          L" near their active stacks")
+      : (L"게임 메인 스레드와 다른 " +
+          std::to_wstring(result.thread_module_consensus.matching_thread_count - 1u) +
+          L"개 스레드의 현재 스택 상단에 " + result.thread_module_consensus.module_filename +
+          L"이(가) 반복됨"));
+  result.primary_reasons.push_back(
+    language == i18n::Language::kEnglish
+      ? (L"All " + std::to_wstring(result.thread_module_consensus.stable_thread_count) +
+          L" matching threads had zero context-switch delta across repeated WCT captures")
+      : (L"일치한 " + std::to_wstring(result.thread_module_consensus.stable_thread_count) +
+          L"개 스레드 모두 반복 WCT 캡처 사이 context-switch 변화가 없음"));
+  result.primary_reasons.push_back(
+    language == i18n::Language::kEnglish
+      ? L"This supports a logical synchronization stall, but WCT did not prove an OS lock cycle"
+      : L"논리적 동기화 정지를 뒷받침하지만 WCT가 OS 잠금 사이클을 입증한 것은 아님");
+}
+
+void SetLoaderStallFinding(
+  const FreezeSignalInput& input, bool strongLoaderContext, bool consensusBackedLoaderSignal,
+  bool strongFirstChanceLoaderSignal, i18n::Language language, FreezeAnalysisResult& result)
+{
+  result.state_id = "loader_stall_likely";
+  result.confidence_level = (strongLoaderContext || consensusBackedLoaderSignal)
+    ? i18n::ConfidenceLevel::kHigh
+    : i18n::ConfidenceLevel::kMedium;
+  result.primary_reasons.push_back(
+    language == i18n::Language::kEnglish
+      ? L"Freeze was captured in a loading context"
+      : L"로딩 문맥에서 프리징이 캡처됨");
+  if (consensusBackedLoaderSignal) {
+    result.primary_reasons.push_back(
+      language == i18n::Language::kEnglish
+        ? L"Repeated WCT captures stayed aligned with the loading window"
+        : L"반복 WCT 캡처가 동일한 로딩 윈도우와 계속 일치함");
+  } else if (input.wct && input.wct->has_capture) {
+    result.primary_reasons.push_back(
+      language == i18n::Language::kEnglish
+        ? L"WCT capture metadata stayed consistent with a loading stall"
+        : L"WCT 캡처 메타데이터가 로딩 stall 정황과 일치함");
+  }
+  if (input.blackbox.has_value()) {
+    if (input.blackbox->module_churn_score > 0u) {
+      result.primary_reasons.push_back(
+        language == i18n::Language::kEnglish
+          ? (L"blackbox module churn rose during loading (score=" + std::to_wstring(input.blackbox->module_churn_score) + L")")
+          : (L"로딩 중 blackbox module churn이 증가함 (score=" + std::to_wstring(input.blackbox->module_churn_score) + L")"));
+    }
+    if (input.blackbox->thread_churn_score > 0u) {
+      result.primary_reasons.push_back(
+        language == i18n::Language::kEnglish
+          ? (L"thread churn accompanied the loading stall (score=" + std::to_wstring(input.blackbox->thread_churn_score) + L")")
+          : (L"thread churn이 로딩 stall과 함께 관찰됨 (score=" + std::to_wstring(input.blackbox->thread_churn_score) + L")"));
+    }
+  }
+  if (strongFirstChanceLoaderSignal) {
+    // HasStrongFirstChanceLoaderSignal() already requires first_chance to hold
+    // a value, but clang-tidy's optional dataflow does not cross that call, so
+    // it reports the dereferences below as unchecked.
+    // NOLINTBEGIN(bugprone-unchecked-optional-access)
+    result.primary_reasons.push_back(
+      language == i18n::Language::kEnglish
+        ? (L"repeated suspicious first-chance exceptions appeared during loading (count=" +
+            std::to_wstring(input.first_chance->loading_window_count) + L")")
+        : (L"로딩 중 반복적인 suspicious first-chance 예외가 관찰됨 (count=" +
+            std::to_wstring(input.first_chance->loading_window_count) + L")"));
+    if (!input.first_chance->recent_non_system_modules.empty()) {
+      result.primary_reasons.push_back(
+        language == i18n::Language::kEnglish
+          ? (L"first-chance context highlighted non-system modules: " +
+              JoinModules(input.first_chance->recent_non_system_modules, 3))
+          : (L"first-chance 문맥에서 비시스템 모듈이 강조됨: " +
+              JoinModules(input.first_chance->recent_non_system_modules, 3)));
+    }
+    // NOLINTEND(bugprone-unchecked-optional-access)
+  }
+}
+
 }  // namespace
 
 FreezeAnalysisResult BuildFreezeCandidateConsensus(const FreezeSignalInput& input, i18n::Language language)
@@ -435,114 +557,12 @@ FreezeAnalysisResult BuildFreezeCandidateConsensus(const FreezeSignalInput& inpu
     result.confidence_level = i18n::ConfidenceLevel::kMedium;
     AddEngineSpinNanReasons(*engineSpinNan, language, &result);
   } else if (input.wct && input.wct->cycles > 0) {
-    result.state_id = "deadlock_likely";
-    const bool repeatedCycleSupport =
-      consensusBackedDeadlock || (input.wct->cycle_consensus && input.wct->longest_wait_tid_consensus);
-    result.confidence_level = repeatedCycleSupport
-      ? i18n::ConfidenceLevel::kHigh
-      : i18n::ConfidenceLevel::kMedium;
-    result.primary_reasons.push_back(
-      language == i18n::Language::kEnglish
-        ? L"WCT reported cycle threads"
-        : L"WCT에서 cycle thread가 감지됨");
-    if (input.wct->cycle_consensus && !input.wct->repeated_cycle_tids.empty()) {
-      result.primary_reasons.push_back(
-        language == i18n::Language::kEnglish
-          ? (L"Repeated WCT captures preserved the same cycle thread set (count=" +
-              std::to_wstring(input.wct->repeated_cycle_tids.size()) + L")")
-          : (L"반복 WCT 캡처에서 같은 cycle thread 집합이 유지됨 (count=" +
-              std::to_wstring(input.wct->repeated_cycle_tids.size()) + L")"));
-    }
-    if (input.wct->longest_wait_tid != 0u) {
-      result.primary_reasons.push_back(
-        language == i18n::Language::kEnglish
-          ? L"A blocked thread with the longest observed wait was identified"
-          : L"가장 오래 기다린 blocked thread가 식별됨");
-      if (input.wct->longest_wait_tid_consensus) {
-        result.primary_reasons.push_back(
-          language == i18n::Language::kEnglish
-            ? L"The longest-wait thread stayed stable across repeated WCT captures"
-            : L"반복 WCT 캡처에서도 longest-wait thread가 유지됨");
-      }
-    }
+    SetWctDeadlockFinding(*input.wct, consensusBackedDeadlock, language, result);
   } else if (result.thread_module_consensus.has_consensus) {
-    result.state_id = "synchronization_stall_likely";
-    result.confidence_level = i18n::ConfidenceLevel::kMedium;
-    result.primary_reasons.push_back(
-      language == i18n::Language::kEnglish
-        ? (L"The game main thread and " +
-            std::to_wstring(result.thread_module_consensus.matching_thread_count - 1u) +
-            L" other threads retained " + result.thread_module_consensus.module_filename +
-            L" near their active stacks")
-        : (L"게임 메인 스레드와 다른 " +
-            std::to_wstring(result.thread_module_consensus.matching_thread_count - 1u) +
-            L"개 스레드의 현재 스택 상단에 " + result.thread_module_consensus.module_filename +
-            L"이(가) 반복됨"));
-    result.primary_reasons.push_back(
-      language == i18n::Language::kEnglish
-        ? (L"All " + std::to_wstring(result.thread_module_consensus.stable_thread_count) +
-            L" matching threads had zero context-switch delta across repeated WCT captures")
-        : (L"일치한 " + std::to_wstring(result.thread_module_consensus.stable_thread_count) +
-            L"개 스레드 모두 반복 WCT 캡처 사이 context-switch 변화가 없음"));
-    result.primary_reasons.push_back(
-      language == i18n::Language::kEnglish
-        ? L"This supports a logical synchronization stall, but WCT did not prove an OS lock cycle"
-        : L"논리적 동기화 정지를 뒷받침하지만 WCT가 OS 잠금 사이클을 입증한 것은 아님");
+    SetThreadModuleStallFinding(language, result);
   } else if (loaderStallPossible) {
-    result.state_id = "loader_stall_likely";
-    result.confidence_level = (strongLoaderContext || consensusBackedLoaderSignal)
-      ? i18n::ConfidenceLevel::kHigh
-      : i18n::ConfidenceLevel::kMedium;
-    result.primary_reasons.push_back(
-      language == i18n::Language::kEnglish
-        ? L"Freeze was captured in a loading context"
-        : L"로딩 문맥에서 프리징이 캡처됨");
-    if (consensusBackedLoaderSignal) {
-      result.primary_reasons.push_back(
-        language == i18n::Language::kEnglish
-          ? L"Repeated WCT captures stayed aligned with the loading window"
-          : L"반복 WCT 캡처가 동일한 로딩 윈도우와 계속 일치함");
-    } else if (input.wct && input.wct->has_capture) {
-      result.primary_reasons.push_back(
-        language == i18n::Language::kEnglish
-          ? L"WCT capture metadata stayed consistent with a loading stall"
-          : L"WCT 캡처 메타데이터가 로딩 stall 정황과 일치함");
-    }
-    if (input.blackbox.has_value()) {
-      if (input.blackbox->module_churn_score > 0u) {
-        result.primary_reasons.push_back(
-          language == i18n::Language::kEnglish
-            ? (L"blackbox module churn rose during loading (score=" + std::to_wstring(input.blackbox->module_churn_score) + L")")
-            : (L"로딩 중 blackbox module churn이 증가함 (score=" + std::to_wstring(input.blackbox->module_churn_score) + L")"));
-      }
-      if (input.blackbox->thread_churn_score > 0u) {
-        result.primary_reasons.push_back(
-          language == i18n::Language::kEnglish
-            ? (L"thread churn accompanied the loading stall (score=" + std::to_wstring(input.blackbox->thread_churn_score) + L")")
-            : (L"thread churn이 로딩 stall과 함께 관찰됨 (score=" + std::to_wstring(input.blackbox->thread_churn_score) + L")"));
-      }
-    }
-    if (strongFirstChanceLoaderSignal) {
-      // HasStrongFirstChanceLoaderSignal() already requires first_chance to hold
-      // a value, but clang-tidy's optional dataflow does not cross that call, so
-      // it reports the dereferences below as unchecked.
-      // NOLINTBEGIN(bugprone-unchecked-optional-access)
-      result.primary_reasons.push_back(
-        language == i18n::Language::kEnglish
-          ? (L"repeated suspicious first-chance exceptions appeared during loading (count=" +
-              std::to_wstring(input.first_chance->loading_window_count) + L")")
-          : (L"로딩 중 반복적인 suspicious first-chance 예외가 관찰됨 (count=" +
-              std::to_wstring(input.first_chance->loading_window_count) + L")"));
-      if (!input.first_chance->recent_non_system_modules.empty()) {
-        result.primary_reasons.push_back(
-          language == i18n::Language::kEnglish
-            ? (L"first-chance context highlighted non-system modules: " +
-                JoinModules(input.first_chance->recent_non_system_modules, 3))
-            : (L"first-chance 문맥에서 비시스템 모듈이 강조됨: " +
-                JoinModules(input.first_chance->recent_non_system_modules, 3)));
-      }
-      // NOLINTEND(bugprone-unchecked-optional-access)
-    }
+    SetLoaderStallFinding(
+      input, strongLoaderContext, consensusBackedLoaderSignal, strongFirstChanceLoaderSignal, language, result);
   } else if (lockOwner && lockOwner->confirmed) {
     // Both WCT passes showed the main thread blocked on a lock that the same
     // other thread held: the stall is on that thread, and the modules on the

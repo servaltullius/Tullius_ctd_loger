@@ -9,6 +9,7 @@
 #include "SourceGuardTestUtils.h"
 
 using skydiag::tests::source_guard::ReadAllText;
+using skydiag::tests::source_guard::ReadSplitAwareText;
 
 static void TestJsonFileExists()
 {
@@ -71,7 +72,7 @@ static void TestNoInternalWrapperForMinidumpFunctions()
   assert(root && "SKYDIAG_PROJECT_ROOT must be set");
 
   const std::filesystem::path utilPath = std::filesystem::path(root) / "dump_tool" / "src" / "EvidenceBuilderUtil.cpp";
-  const std::string utilContent = ReadAllText(utilPath);
+  const std::string utilContent = ReadSplitAwareText(utilPath);
   // Wrapper functions should be removed from the util file.
   assert(utilContent.find("bool IsKnownHookFramework") == std::string::npos);
   assert(utilContent.find("bool IsSystemishModule") == std::string::npos);
