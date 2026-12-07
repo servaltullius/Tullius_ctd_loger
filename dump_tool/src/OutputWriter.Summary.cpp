@@ -119,13 +119,10 @@ nlohmann::json DumpObjectJson(const DumpObject& object)
 #endif
 constexpr const char* kAnalyzerVersion = SKYDIAG_ANALYZER_VERSION;
 
-nlohmann::json BuildSummaryJson(
-  const AnalysisResult& r,
-  const std::filesystem::path& outBase,
-  const std::wstring& stem,
-  bool redactPaths)
+namespace {
+
+void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
 {
-  nlohmann::json summary = nlohmann::json::object();
   constexpr std::uint32_t kSummarySchemaVersion = 2;
   summary["schema"] = {
     { "name", "SkyrimDiagSummary" },
@@ -249,9 +246,12 @@ nlohmann::json BuildSummaryJson(
     { "online_symbol_source_allowed", r.online_symbol_source_allowed },
     { "online_symbol_source_used", r.online_symbol_source_used },
   };
-  const auto incidentManifestPath = r.is_second_fault_capture
-    ? std::filesystem::path{} : FindIncidentManifestForDump(outBase, stem);
-  nlohmann::json incidentManifest;
+}
+
+void AddIncidentJson(
+  nlohmann::json& summary, const AnalysisResult& r, const std::filesystem::path& incidentManifestPath,
+  nlohmann::json& incidentManifest, bool redactPaths)
+{
   if (!incidentManifestPath.empty() && TryLoadIncidentManifestJson(incidentManifestPath, &incidentManifest)) {
     nlohmann::json artifacts = nlohmann::json::object();
     if (incidentManifest.contains("artifacts") && incidentManifest["artifacts"].is_object()) {
@@ -345,21 +345,10 @@ nlohmann::json BuildSummaryJson(
       fault["reason"] = second->reason;
     }
   }
-  const auto summaryPath = outBase / (stem + L"_SkyrimDiagSummary.json");
-  nlohmann::json triage;
-  LoadExistingSummaryTriage(summaryPath, outBase, r.dump_identity, &triage);
-  summary["triage"] = std::move(triage);
-  summary["triage"]["signature_matched"] = r.signature_match.has_value();
-  if (!summary["triage"].contains("reviewed")) {
-    summary["triage"]["reviewed"] = false;
-  }
-  if (!summary["triage"].contains("verdict")) {
-    summary["triage"]["verdict"] = "";
-  }
-  if (!summary["triage"].contains("actual_cause")) {
-    summary["triage"]["actual_cause"] = "";
-  }
+}
 
+void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
+{
   summary["exception"] = nlohmann::json::object();
   summary["exception"]["code"] = r.exc_code;
   summary["exception"]["thread_id"] = r.exc_tid;
@@ -486,7 +475,10 @@ nlohmann::json BuildSummaryJson(
       summary["dump_objects"].push_back(DumpObjectJson(object));
     }
   }
+}
 
+void AddEnvironmentJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   if (r.memory.has_system || r.memory.has_process || r.memory.has_gpu) {
     const MemoryPressure pressure = AssessMemoryPressure(r.memory);
     nlohmann::json memory = nlohmann::json::object();
@@ -609,7 +601,10 @@ nlohmann::json BuildSummaryJson(
   } else {
     summary["graphics_diagnosis"] = nullptr;
   }
+}
 
+void AddPluginScanJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
+{
   if (r.has_plugin_scan) {
     auto parsedPluginScan = nlohmann::json::parse(r.plugin_scan_json_utf8, nullptr, false);
     if (parsedPluginScan.is_discarded()) {
@@ -664,7 +659,10 @@ nlohmann::json BuildSummaryJson(
       summary["plugin_diagnostics"] = std::move(diags);
     }
   }
+}
 
+void AddFaultDetailsJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   if (!r.stackwalk_truncation.empty()) {
     const auto addr = internal::HexUpper(r.stackwalk_truncation_address);
     summary["stackwalk_truncation"] = {
@@ -780,7 +778,10 @@ nlohmann::json BuildSummaryJson(
     }
     summary["resolved_functions"] = std::move(funcs);
   }
+}
 
+void AddSuspectsAndCallstackJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
+{
   summary["suspects"] = nlohmann::json::array();
   for (const auto& s : r.suspects) {
     summary["suspects"].push_back({
@@ -800,27 +801,10 @@ nlohmann::json BuildSummaryJson(
   for (const auto& f : r.ShownCallstackFrames()) {
     summary["callstack"]["frames"].push_back(WideToUtf8(f));
   }
-  const std::wstring redactedSymbolCachePath = MaybeRedactPath(r.symbol_cache_path, redactPaths);
-  const std::wstring redactedSymbolSearchPath = RedactSymbolSearchPath(r.symbol_search_path, redactPaths);
-  const std::wstring redactedDbghelpPath = MaybeRedactPath(r.dbghelp_path, redactPaths);
-  const std::wstring redactedMsdiaPath = MaybeRedactPath(r.msdia_path, redactPaths);
-  summary["symbolization"] = {
-    { "search_path", WideToUtf8(redactedSymbolSearchPath) },
-    { "cache_path", WideToUtf8(redactedSymbolCachePath) },
-    { "dbghelp_path", WideToUtf8(redactedDbghelpPath) },
-    { "dbghelp_version", WideToUtf8(r.dbghelp_version) },
-    { "msdia_path", WideToUtf8(redactedMsdiaPath) },
-    { "msdia_available", r.msdia_available },
-    { "cache_ready", r.symbol_cache_ready },
-    { "runtime_degraded", r.symbol_runtime_degraded },
-    { "total_frames", r.stackwalk_total_frames },
-    { "symbolized_frames", r.stackwalk_symbolized_frames },
-    { "source_line_frames", r.stackwalk_source_line_frames },
-    { "address_library_ids", r.address_library_ids },
-    { "online_symbol_source_allowed", r.online_symbol_source_allowed },
-    { "online_symbol_source_used", r.online_symbol_source_used },
-  };
+}
 
+void AddResourcesAndCandidatesJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
+{
   // crash_time: providers from the MO2 profile captured with the dump;
   // analysis_time: from the installation found when the dump was analyzed.
   summary["mo2"] = {
@@ -872,7 +856,10 @@ nlohmann::json BuildSummaryJson(
       { "conflicting_families", std::move(conflictingFamilies) },
     });
   }
+}
 
+void AddFreezeWaitJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   summary["freeze_analysis"] = nlohmann::json::object();
   summary["freeze_analysis"]["state_id"] = r.freeze_analysis.state_id;
   summary["freeze_analysis"]["confidence"] = WideToUtf8(r.freeze_analysis.confidence);
@@ -974,6 +961,10 @@ nlohmann::json BuildSummaryJson(
       { "call_path_modules", std::move(callPath) },
     };
   }
+}
+
+void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   {
     // ADR-0021: game threads waiting in a delay under game code, with the
     // held engine locks they point at (only when the dump holds that memory).
@@ -1082,6 +1073,10 @@ nlohmann::json BuildSummaryJson(
       summary["freeze_analysis"]["verdict_thread_object"] = std::move(entry);
     }
   }
+}
+
+void AddFreezeReasonsAndContextJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   summary["freeze_analysis"]["primary_reasons"] = nlohmann::json::array();
   for (const auto& reason : r.freeze_analysis.primary_reasons) {
     summary["freeze_analysis"]["primary_reasons"].push_back(WideToUtf8(reason));
@@ -1131,15 +1126,10 @@ nlohmann::json BuildSummaryJson(
   for (const auto& moduleName : r.freeze_analysis.first_chance_context.recent_non_system_modules) {
     summary["freeze_analysis"]["first_chance_context"]["recent_non_system_modules"].push_back(WideToUtf8(moduleName));
   }
-  const auto freezeWct = internal::TryParseWctFreezeSummary(r.wct_json_utf8);
-  summary["freeze_analysis"]["wct_consensus"] = {
-    { "capture_passes", freezeWct ? freezeWct->capture_passes : 0u },
-    { "cycle_consensus", freezeWct ? freezeWct->cycle_consensus : false },
-    { "repeated_cycle_thread_count", freezeWct ? freezeWct->repeated_cycle_tids.size() : 0u },
-    { "consistent_loading_signal", freezeWct ? freezeWct->consistent_loading_signal : false },
-    { "longest_wait_tid_consensus", freezeWct ? freezeWct->longest_wait_tid_consensus : false },
-  };
+}
 
+void AddEvidenceAndRecommendationsJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   summary["first_chance_context"] = {
     { "has_context", r.first_chance_summary.has_context },
     { "recent_count", r.first_chance_summary.recent_count },
@@ -1172,10 +1162,10 @@ nlohmann::json BuildSummaryJson(
       { "kind", std::string(cls.kind) },
     });
   }
-  // Index into "recommendations" of the report's NextAction; -1 when there is none.
-  const auto nextAction = SelectNextActionIndex(r.recommendations, r.second_fault_note_last);
-  summary["next_action_index"] = nextAction == std::wstring::npos ? -1 : static_cast<int>(nextAction);
+}
 
+void AddHistoryAndDiagnosticsJson(nlohmann::json& summary, const AnalysisResult& r)
+{
   if (!r.history_stats.empty()) {
     auto stats = nlohmann::json::array();
     for (const auto& ms : r.history_stats) {
@@ -1216,6 +1206,87 @@ nlohmann::json BuildSummaryJson(
     }
     summary["diagnostics"] = std::move(diags);
   }
+}
+
+}  // namespace
+
+nlohmann::json BuildSummaryJson(
+  const AnalysisResult& r,
+  const std::filesystem::path& outBase,
+  const std::wstring& stem,
+  bool redactPaths)
+{
+  nlohmann::json summary = nlohmann::json::object();
+  AddSummaryHeader(summary, r, redactPaths);
+  const auto incidentManifestPath = r.is_second_fault_capture
+    ? std::filesystem::path{} : FindIncidentManifestForDump(outBase, stem);
+  nlohmann::json incidentManifest;
+  AddIncidentJson(summary, r, incidentManifestPath, incidentManifest, redactPaths);
+  const auto summaryPath = outBase / (stem + L"_SkyrimDiagSummary.json");
+  nlohmann::json triage;
+  LoadExistingSummaryTriage(summaryPath, outBase, r.dump_identity, &triage);
+  summary["triage"] = std::move(triage);
+  summary["triage"]["signature_matched"] = r.signature_match.has_value();
+  if (!summary["triage"].contains("reviewed")) {
+    summary["triage"]["reviewed"] = false;
+  }
+  if (!summary["triage"].contains("verdict")) {
+    summary["triage"]["verdict"] = "";
+  }
+  if (!summary["triage"].contains("actual_cause")) {
+    summary["triage"]["actual_cause"] = "";
+  }
+
+  AddExceptionAndCrashLoggerJson(summary, r, redactPaths);
+
+  AddEnvironmentJson(summary, r);
+
+  AddPluginScanJson(summary, r, redactPaths);
+
+  AddFaultDetailsJson(summary, r);
+
+  AddSuspectsAndCallstackJson(summary, r, redactPaths);
+  const std::wstring redactedSymbolCachePath = MaybeRedactPath(r.symbol_cache_path, redactPaths);
+  const std::wstring redactedSymbolSearchPath = RedactSymbolSearchPath(r.symbol_search_path, redactPaths);
+  const std::wstring redactedDbghelpPath = MaybeRedactPath(r.dbghelp_path, redactPaths);
+  const std::wstring redactedMsdiaPath = MaybeRedactPath(r.msdia_path, redactPaths);
+  summary["symbolization"] = {
+    { "search_path", WideToUtf8(redactedSymbolSearchPath) },
+    { "cache_path", WideToUtf8(redactedSymbolCachePath) },
+    { "dbghelp_path", WideToUtf8(redactedDbghelpPath) },
+    { "dbghelp_version", WideToUtf8(r.dbghelp_version) },
+    { "msdia_path", WideToUtf8(redactedMsdiaPath) },
+    { "msdia_available", r.msdia_available },
+    { "cache_ready", r.symbol_cache_ready },
+    { "runtime_degraded", r.symbol_runtime_degraded },
+    { "total_frames", r.stackwalk_total_frames },
+    { "symbolized_frames", r.stackwalk_symbolized_frames },
+    { "source_line_frames", r.stackwalk_source_line_frames },
+    { "address_library_ids", r.address_library_ids },
+    { "online_symbol_source_allowed", r.online_symbol_source_allowed },
+    { "online_symbol_source_used", r.online_symbol_source_used },
+  };
+
+  AddResourcesAndCandidatesJson(summary, r, redactPaths);
+
+  AddFreezeWaitJson(summary, r);
+  AddFreezeLockAndObjectJson(summary, r);
+  AddFreezeReasonsAndContextJson(summary, r);
+  const auto freezeWct = internal::TryParseWctFreezeSummary(r.wct_json_utf8);
+  summary["freeze_analysis"]["wct_consensus"] = {
+    { "capture_passes", freezeWct ? freezeWct->capture_passes : 0u },
+    { "cycle_consensus", freezeWct ? freezeWct->cycle_consensus : false },
+    { "repeated_cycle_thread_count", freezeWct ? freezeWct->repeated_cycle_tids.size() : 0u },
+    { "consistent_loading_signal", freezeWct ? freezeWct->consistent_loading_signal : false },
+    { "longest_wait_tid_consensus", freezeWct ? freezeWct->longest_wait_tid_consensus : false },
+  };
+
+  AddEvidenceAndRecommendationsJson(summary, r);
+  // Index into "recommendations" of the report's NextAction; -1 when there is none.
+  const auto nextAction = SelectNextActionIndex(r.recommendations, r.second_fault_note_last);
+  summary["next_action_index"] = nextAction == std::wstring::npos ? -1 : static_cast<int>(nextAction);
+
+  AddHistoryAndDiagnosticsJson(summary, r);
 
   if (redactPaths) {
     // Besides the path fields above: the plugin scan's MO2 folders

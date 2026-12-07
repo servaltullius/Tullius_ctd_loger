@@ -735,74 +735,11 @@ void CapPointerScanSuspectConfidence(AnalysisResult& out)
     suspect.confidence = i18n::ConfidenceText(out.language, suspect.confidence_level);
   }
 }
+namespace {
 
-// ===== Main analysis orchestrator =====
-
-bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const AnalyzeOptions& opt, AnalysisResult& out, std::wstring* err)
+void DiagnoseGraphicsInjection(
+  const AnalyzeOptions& opt, const std::vector<ModuleInfo>& allModules, AnalysisResult& out)
 {
-  out = AnalysisResult{};
-  out.language = opt.language;
-  out.dump_path = dumpPath;
-  out.out_dir = outDir;
-  out.online_symbol_source_allowed = opt.allow_online_symbols;
-  out.path_redaction_applied = opt.redact_paths;
-
-  const std::wstring dumpNameLower = WideLower(std::filesystem::path(dumpPath).filename().wstring());
-  const bool nameCrash = (dumpNameLower.find(L"_crash_") != std::wstring::npos);
-  const bool nameHang = (dumpNameLower.find(L"_hang_") != std::wstring::npos);
-
-  // Memory-map the dump to avoid loading large FullMemory dumps into RAM.
-  MappedFile mf{};
-  if (!mf.Open(dumpPath, err)) {
-    return false;
-  }
-  const std::uint64_t dumpSize = mf.size;
-  void* dumpBase = mf.view;
-  if (!ComputeDumpIdentity(mf.file.get(), dumpBase, dumpSize, &out.dump_identity, err)) {
-    return false;
-  }
-  // When the dump was written (ADR-0025): a copy or a renamed file keeps it.
-  if (dumpSize >= sizeof(MINIDUMP_HEADER)) {
-    const auto* header = static_cast<const MINIDUMP_HEADER*>(dumpBase);
-    if (header->Signature == MINIDUMP_SIGNATURE) {
-      out.dump_capture_unix = header->TimeDateStamp;
-    }
-  }
-
-  // Optional: allow external hook-framework list override.
-  if (!opt.data_dir.empty()) {
-    LoadHookFrameworksFromJson(std::filesystem::path(opt.data_dir) / L"hook_frameworks.json");
-  }
-
-  const auto allModules = LoadAllModules(dumpBase, dumpSize);
-  if (!opt.game_version.empty()) {
-    out.game_version = opt.game_version;
-  } else {
-    for (const auto& m : allModules) {
-      if (m.is_game_exe && !m.version.empty()) {
-        out.game_version = m.version;
-        break;
-      }
-    }
-  }
-
-  std::vector<std::wstring> modulePaths;
-  modulePaths.reserve(allModules.size());
-  for (const auto& m : allModules) {
-    if (!m.path.empty()) {
-      modulePaths.push_back(m.path);
-    }
-  }
-  RunOptionalStep(L"plugin scan", out, [&] { LoadPluginScanJson(dumpPath, dumpBase, dumpSize, out); });
-  std::optional<Mo2Index> mo2Index;
-  RunOptionalStep(L"MO2 index", out, [&] { mo2Index = BuildMo2IndexForDump(modulePaths, out); });
-  out.problematic_modules = FindProblematicModules(allModules);
-
-  // Exception info + fault module
-  const auto excCtx = ParseExceptionInfo(dumpBase, dumpSize, out);
-  ParseSecondFaultStream(dumpBase, dumpSize, out);
-  ResolveFaultModule(dumpBase, dumpSize, allModules, out);
-
   // Graphics injection diagnostics (best-effort, data-driven via JSON rules).
   if (!opt.data_dir.empty()) {
     GraphicsInjectionDiag graphicsDiag;
@@ -830,73 +767,12 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
         opt.language == i18n::Language::kKorean);
     }
   }
+}
 
-  // SkyrimDiag blackbox (optional)
-  Mo2FolderCache sharedMo2FolderCache;
-  ParseBlackboxStream(dumpBase, dumpSize, mo2Index, modulePaths, out, &sharedMo2FolderCache);
-  if (!out.is_second_fault_capture) {
-    TryConsumeCleanExitEvidence(dumpPath, out);
-  }
-  // ADR-0022: a crash after the player asked the game to close (the quit
-  // flag at any time before it, the other requests within 10 s). A
-  // validated clean exit already says more (the game exited with code 0).
-  if (!out.is_filtered_clean_exit && out.exc_code != 0u) {
-    out.forced_close = internal::DetectForcedClose(out.events, out.second_fault_time_ms);
-  }
-  // ADR-0025: a save load the capture came before the end of.
-  out.save_load = internal::DetectSaveLoad(out.events, out.second_fault_time_ms);
-  out.save_load.attempt_key = internal::SaveLoadAttemptKey(out);
-
-  // WCT stream (optional)
-  void* wctPtr = nullptr;
-  ULONG wctSize = 0;
-  if (ReadStreamSized(dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_WctJson, &wctPtr, &wctSize) && wctPtr && wctSize > 0) {
-    out.has_wct = true;
-    out.wct_json_utf8.assign(static_cast<const char*>(wctPtr), static_cast<std::size_t>(wctSize));
-    out.display_changes = TryParseDisplayChanges(out.wct_json_utf8);
-  }
-
-  // RAM, commit and VRAM at capture time
-  ReadMemorySnapshot(dumpBase, dumpSize, out.memory);
-  LoadGpuDriverLog(dumpPath, dumpBase, dumpSize, out);
-  if (out.has_wct) {
-    // Freeze dumps taken from a PSS snapshot: the clone is charged to system
-    // commit while the dump is written (ADR-0012).
-    const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8);
-    out.memory.commit_includes_snapshot_clone = wct && wct->pss_snapshot_used;
-  }
-
-  // Plugin scan + rules
-  RunOptionalStep(L"plugin scan rules", out, [&] { IntegratePluginScan(dumpPath, allModules, dumpBase, dumpSize, opt, out); });
-
-  // Hang detection
-  const bool hangLike = DetermineHangLike(nameHang, out);
-  // ADR-0035: a freeze after the game's quit flag is its slow shutdown.
-  internal::DetectSlowShutdown(hangLike, out);
-  // Crash Logger integration (best-effort)
-  {
-    const bool shouldSearchCrashLogger =
-      opt.use_crash_logger &&
-      !out.is_filtered_clean_exit &&
-      ((out.exc_code != 0) || nameCrash || hangLike);
-    if (shouldSearchCrashLogger) {
-      RunOptionalStep(L"Crash Logger log", out, [&] {
-        PreloadedCrashLoggerData preloadedCrashLogger;
-        IntegrateCrashLoggerLog(
-          dumpPath, allModules, modulePaths, mo2Index, out, &preloadedCrashLogger, &sharedMo2FolderCache);
-        DowngradeCrashLoggerLogForOtherLocation(&out);
-        out.crash_logger_exception_module_is_mod =
-          CrashLoggerExceptionModuleIsMod(out.crash_logger_exception_location,
-                                         out.crash_logger_exception_address, allModules);
-        IntegrateCrashLoggerFrameSignals(allModules, &out, &preloadedCrashLogger);
-      });
-    }
-  }
-
-  // Names of SkyrimSE.exe functions, for game frames of the stack walk
-  // (best-effort).
-  AddressResolver gameFunctions;
-  bool gameFunctionsLoaded = false;
+void LoadGameFunctionNames(
+  const AnalyzeOptions& opt, void* dumpBase, std::uint64_t dumpSize, AnalysisResult& out,
+  AddressResolver& gameFunctions, bool& gameFunctionsLoaded)
+{
   if (!opt.data_dir.empty() && !out.game_version.empty()) {
     const auto addrDb = std::filesystem::path(opt.data_dir) / L"address_db" / L"skyrimse_functions.json";
     AddressResolver::LoadStatus loadStatus = AddressResolver::LoadStatus::kOk;
@@ -938,40 +814,10 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       }
     }
   }
+}
 
-  if (!out.is_second_fault_capture) {
-    RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
-  }
-  const bool recaptureName = nameCrash &&
-    (dumpNameLower.ends_with(L"_richer.dmp") || dumpNameLower.ends_with(L"_full.dmp"));
-  if (out.exc_code != 0u && out.exc_tid != 0u &&
-      out.incident_capture_kind != "crash_recapture" && !recaptureName) {
-    if (const auto threads = minidump::ReadThreadList(dumpBase, dumpSize)) {
-      out.dump_thread_count = static_cast<std::uint32_t>(threads->size());
-      out.dump_missing_exception_thread =
-        std::ranges::none_of(*threads, [&](const MINIDUMP_THREAD& thread) { return thread.ThreadId == out.exc_tid; });
-    }
-  }
-
-  // Suspects (prefer callstack/stackwalk; fallback to stack scan)
-  std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView> sharedDumpMemory;
-  SharedSignatureDbCache sharedSigDb;
-  ComputeSuspects(
-    dumpBase, dumpSize, allModules, excCtx, hangLike, opt, out,
-    gameFunctionsLoaded ? &gameFunctions : nullptr,
-    &sharedDumpMemory,
-    &sharedSigDb);
-  SetAsideCrashLoggerHandlerFrames(&out);
-  if (out.symbol_runtime_degraded) {
-    out.diagnostics.push_back(L"[Symbols] degraded runtime environment detected; stackwalk/source lookup may be limited");
-  }
-
-  if (!out.modal_dialog_wait.detected) {
-    // A modal wait already explains the hang; corroborating bystander stack
-    // modules with Crash Logger frames would only re-promote them.
-    ApplyCrashLoggerCorroborationToSuspects(&out, allModules);
-  }
-  CapPointerScanSuspectConfidence(out);
+void PromoteHookStubRaceLead(AnalysisResult& out)
+{
   if (out.hook_stub_race.detected) {
     // ADR-0016: the dump names whose hook stub the crash ran into; the stack
     // above an address outside every module is guesswork by comparison.
@@ -997,7 +843,10 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     }
     out.suspects.insert(out.suspects.begin(), std::move(lead));
   }
+}
 
+void ClearCleanExitFindings(AnalysisResult& out)
+{
   if (out.is_filtered_clean_exit) {
     out.suspects.clear();
     out.actionable_candidates.clear();
@@ -1023,9 +872,12 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     out.missing_masters.clear();
     out.needs_bees = false;
   }
+}
 
-  internal::ComputeCrashBucket(out);
-
+void MatchCrashSignature(
+  const AnalyzeOptions& opt, const std::vector<ModuleInfo>& allModules, SharedSignatureDbCache& sharedSigDb,
+  AnalysisResult& out)
+{
   // Signature matching from external pattern DB.
   if (!out.is_filtered_clean_exit && !out.process_exit.detected && !opt.data_dir.empty()) {
     const SignatureDatabase* sigDb = sharedSigDb.Get(opt.data_dir);
@@ -1102,7 +954,11 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       }
     }
   }
+}
 
+void ResolveIncidentSecondFault(
+  const std::wstring& dumpPath, const std::vector<ModuleInfo>& allModules, AnalysisResult& out)
+{
   if (!out.is_second_fault_capture) {
     if (out.incident_second_fault) {
       RunOptionalStep(L"second fault", out, [&] {
@@ -1141,53 +997,14 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       });
     }
   }
-  // Exit errors belong outside the crash history and its statistics.
-  const bool keepOutOfHistory = internal::KeepsOutOfCrashHistory(out);
-  // A second fault dump can read the history, but A is already there (ADR-0036).
-  const bool addToCrashHistory = !keepOutOfHistory && !out.is_second_fault_capture;
-  const auto analysisTimestamp = NowIso8601Utc();
-  const auto historyPath = ResolveCrashHistoryPath(dumpPath, outDir, opt);
-  if (!keepOutOfHistory) {
-    RunOptionalStep(L"crash history", out, [&] { LoadCrashHistoryContext(historyPath, dumpPath, analysisTimestamp, out); });
-  }
+}
 
-  // Best-effort troubleshooting guide matching. Not for a forced close: the
-  // player has nothing to do (ADR-0022).
-  if (!keepOutOfHistory && !opt.data_dir.empty()) {
-    TroubleshootingGuideDatabase tsDb;
-    const auto guidesPath = std::filesystem::path(opt.data_dir) / L"troubleshooting_guides.json";
-    if (!tsDb.LoadFromJson(guidesPath)) {
-      out.diagnostics.push_back(L"[Data] failed to load troubleshooting_guides.json");
-    } else {
-      TroubleshootingMatchInput tsInput{};
-      tsInput.exc_code = out.exc_code;
-      tsInput.signature_id = out.signature_match ? out.signature_match->id : "";
-      tsInput.is_hang = hangLike;
-      tsInput.is_loading = (out.state_flags & skydiag::kState_Loading) != 0u;
-      tsInput.is_snapshot = (out.exc_code == 0 && !hangLike);
-      if (auto result = tsDb.Match(tsInput, opt.language)) {
-        out.troubleshooting_title = std::move(result->title);
-        out.troubleshooting_steps = std::move(result->steps);
-      }
-    }
-  }
-
-  BlackboxFreezeSummary blackboxFreezeSummary{};
-  if (out.has_blackbox) {
-    blackboxFreezeSummary = internal::BuildBlackboxFreezeSummary(
-      out.events,
-      (out.state_flags & skydiag::kState_Loading) != 0u,
-      out.blackbox_last_heartbeat_ms,
-      out.second_fault_time_ms);
-  }
-  out.blackbox_freeze_summary = std::move(blackboxFreezeSummary);
-  out.first_chance_summary = internal::BuildFirstChanceSummary(
-    out.events,
-    (out.state_flags & skydiag::kState_Loading) != 0u,
-    out.second_fault_time_ms);
-
-  BuildEvidenceAndSummary(out, opt.language);
-  FreezeSignalInput freezeSignals{};
+void AnalyzeFreezeConsensus(
+  const std::wstring& dumpPath, void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& allModules, const AnalyzeOptions& opt,
+  bool keepOutOfHistory, const std::filesystem::path& historyPath, const std::string& analysisTimestamp,
+  const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory,
+  SharedSignatureDbCache& sharedSigDb, FreezeSignalInput& freezeSignals, AnalysisResult& out)
+{
   freezeSignals.is_hang_like = out.is_hang_like;
   freezeSignals.is_snapshot_like = out.is_snapshot_like;
   freezeSignals.is_manual_capture = out.is_manual_capture;
@@ -1259,6 +1076,240 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   if (out.freeze_analysis.has_analysis) {
     BuildEvidenceAndSummary(out, opt.language);
   }
+}
+
+}  // namespace
+
+// ===== Main analysis orchestrator =====
+
+bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const AnalyzeOptions& opt, AnalysisResult& out, std::wstring* err)
+{
+  out = AnalysisResult{};
+  out.language = opt.language;
+  out.dump_path = dumpPath;
+  out.out_dir = outDir;
+  out.online_symbol_source_allowed = opt.allow_online_symbols;
+  out.path_redaction_applied = opt.redact_paths;
+
+  const std::wstring dumpNameLower = WideLower(std::filesystem::path(dumpPath).filename().wstring());
+  const bool nameCrash = (dumpNameLower.find(L"_crash_") != std::wstring::npos);
+  const bool nameHang = (dumpNameLower.find(L"_hang_") != std::wstring::npos);
+
+  // Memory-map the dump to avoid loading large FullMemory dumps into RAM.
+  MappedFile mf{};
+  if (!mf.Open(dumpPath, err)) {
+    return false;
+  }
+  const std::uint64_t dumpSize = mf.size;
+  void* dumpBase = mf.view;
+  if (!ComputeDumpIdentity(mf.file.get(), dumpBase, dumpSize, &out.dump_identity, err)) {
+    return false;
+  }
+  // When the dump was written (ADR-0025): a copy or a renamed file keeps it.
+  if (dumpSize >= sizeof(MINIDUMP_HEADER)) {
+    const auto* header = static_cast<const MINIDUMP_HEADER*>(dumpBase);
+    if (header->Signature == MINIDUMP_SIGNATURE) {
+      out.dump_capture_unix = header->TimeDateStamp;
+    }
+  }
+
+  // Optional: allow external hook-framework list override.
+  if (!opt.data_dir.empty()) {
+    LoadHookFrameworksFromJson(std::filesystem::path(opt.data_dir) / L"hook_frameworks.json");
+  }
+
+  const auto allModules = LoadAllModules(dumpBase, dumpSize);
+  if (!opt.game_version.empty()) {
+    out.game_version = opt.game_version;
+  } else {
+    for (const auto& m : allModules) {
+      if (m.is_game_exe && !m.version.empty()) {
+        out.game_version = m.version;
+        break;
+      }
+    }
+  }
+
+  std::vector<std::wstring> modulePaths;
+  modulePaths.reserve(allModules.size());
+  for (const auto& m : allModules) {
+    if (!m.path.empty()) {
+      modulePaths.push_back(m.path);
+    }
+  }
+  RunOptionalStep(L"plugin scan", out, [&] { LoadPluginScanJson(dumpPath, dumpBase, dumpSize, out); });
+  std::optional<Mo2Index> mo2Index;
+  RunOptionalStep(L"MO2 index", out, [&] { mo2Index = BuildMo2IndexForDump(modulePaths, out); });
+  out.problematic_modules = FindProblematicModules(allModules);
+
+  // Exception info + fault module
+  const auto excCtx = ParseExceptionInfo(dumpBase, dumpSize, out);
+  ParseSecondFaultStream(dumpBase, dumpSize, out);
+  ResolveFaultModule(dumpBase, dumpSize, allModules, out);
+
+  DiagnoseGraphicsInjection(opt, allModules, out);
+
+  // SkyrimDiag blackbox (optional)
+  Mo2FolderCache sharedMo2FolderCache;
+  ParseBlackboxStream(dumpBase, dumpSize, mo2Index, modulePaths, out, &sharedMo2FolderCache);
+  if (!out.is_second_fault_capture) {
+    TryConsumeCleanExitEvidence(dumpPath, out);
+  }
+  // ADR-0022: a crash after the player asked the game to close (the quit
+  // flag at any time before it, the other requests within 10 s). A
+  // validated clean exit already says more (the game exited with code 0).
+  if (!out.is_filtered_clean_exit && out.exc_code != 0u) {
+    out.forced_close = internal::DetectForcedClose(out.events, out.second_fault_time_ms);
+  }
+  // ADR-0025: a save load the capture came before the end of.
+  out.save_load = internal::DetectSaveLoad(out.events, out.second_fault_time_ms);
+  out.save_load.attempt_key = internal::SaveLoadAttemptKey(out);
+
+  // WCT stream (optional)
+  void* wctPtr = nullptr;
+  ULONG wctSize = 0;
+  if (ReadStreamSized(dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_WctJson, &wctPtr, &wctSize) && wctPtr && wctSize > 0) {
+    out.has_wct = true;
+    out.wct_json_utf8.assign(static_cast<const char*>(wctPtr), static_cast<std::size_t>(wctSize));
+    out.display_changes = TryParseDisplayChanges(out.wct_json_utf8);
+  }
+
+  // RAM, commit and VRAM at capture time
+  ReadMemorySnapshot(dumpBase, dumpSize, out.memory);
+  LoadGpuDriverLog(dumpPath, dumpBase, dumpSize, out);
+  if (out.has_wct) {
+    // Freeze dumps taken from a PSS snapshot: the clone is charged to system
+    // commit while the dump is written (ADR-0012).
+    const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8);
+    out.memory.commit_includes_snapshot_clone = wct && wct->pss_snapshot_used;
+  }
+
+  // Plugin scan + rules
+  RunOptionalStep(L"plugin scan rules", out, [&] { IntegratePluginScan(dumpPath, allModules, dumpBase, dumpSize, opt, out); });
+
+  // Hang detection
+  const bool hangLike = DetermineHangLike(nameHang, out);
+  // ADR-0035: a freeze after the game's quit flag is its slow shutdown.
+  internal::DetectSlowShutdown(hangLike, out);
+  // Crash Logger integration (best-effort)
+  {
+    const bool shouldSearchCrashLogger =
+      opt.use_crash_logger &&
+      !out.is_filtered_clean_exit &&
+      ((out.exc_code != 0) || nameCrash || hangLike);
+    if (shouldSearchCrashLogger) {
+      RunOptionalStep(L"Crash Logger log", out, [&] {
+        PreloadedCrashLoggerData preloadedCrashLogger;
+        IntegrateCrashLoggerLog(
+          dumpPath, allModules, modulePaths, mo2Index, out, &preloadedCrashLogger, &sharedMo2FolderCache);
+        DowngradeCrashLoggerLogForOtherLocation(&out);
+        out.crash_logger_exception_module_is_mod =
+          CrashLoggerExceptionModuleIsMod(out.crash_logger_exception_location,
+                                         out.crash_logger_exception_address, allModules);
+        IntegrateCrashLoggerFrameSignals(allModules, &out, &preloadedCrashLogger);
+      });
+    }
+  }
+
+  // Names of SkyrimSE.exe functions, for game frames of the stack walk
+  // (best-effort).
+  AddressResolver gameFunctions;
+  bool gameFunctionsLoaded = false;
+  LoadGameFunctionNames(opt, dumpBase, dumpSize, out, gameFunctions, gameFunctionsLoaded);
+
+  if (!out.is_second_fault_capture) {
+    RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
+  }
+  const bool recaptureName = nameCrash &&
+    (dumpNameLower.ends_with(L"_richer.dmp") || dumpNameLower.ends_with(L"_full.dmp"));
+  if (out.exc_code != 0u && out.exc_tid != 0u &&
+      out.incident_capture_kind != "crash_recapture" && !recaptureName) {
+    if (const auto threads = minidump::ReadThreadList(dumpBase, dumpSize)) {
+      out.dump_thread_count = static_cast<std::uint32_t>(threads->size());
+      out.dump_missing_exception_thread =
+        std::ranges::none_of(*threads, [&](const MINIDUMP_THREAD& thread) { return thread.ThreadId == out.exc_tid; });
+    }
+  }
+
+  // Suspects (prefer callstack/stackwalk; fallback to stack scan)
+  std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView> sharedDumpMemory;
+  SharedSignatureDbCache sharedSigDb;
+  ComputeSuspects(
+    dumpBase, dumpSize, allModules, excCtx, hangLike, opt, out,
+    gameFunctionsLoaded ? &gameFunctions : nullptr,
+    &sharedDumpMemory,
+    &sharedSigDb);
+  SetAsideCrashLoggerHandlerFrames(&out);
+  if (out.symbol_runtime_degraded) {
+    out.diagnostics.push_back(L"[Symbols] degraded runtime environment detected; stackwalk/source lookup may be limited");
+  }
+
+  if (!out.modal_dialog_wait.detected) {
+    // A modal wait already explains the hang; corroborating bystander stack
+    // modules with Crash Logger frames would only re-promote them.
+    ApplyCrashLoggerCorroborationToSuspects(&out, allModules);
+  }
+  CapPointerScanSuspectConfidence(out);
+  PromoteHookStubRaceLead(out);
+
+  ClearCleanExitFindings(out);
+
+  internal::ComputeCrashBucket(out);
+
+  MatchCrashSignature(opt, allModules, sharedSigDb, out);
+
+  ResolveIncidentSecondFault(dumpPath, allModules, out);
+
+  // Exit errors belong outside the crash history and its statistics.
+  const bool keepOutOfHistory = internal::KeepsOutOfCrashHistory(out);
+  // A second fault dump can read the history, but A is already there (ADR-0036).
+  const bool addToCrashHistory = !keepOutOfHistory && !out.is_second_fault_capture;
+  const auto analysisTimestamp = NowIso8601Utc();
+  const auto historyPath = ResolveCrashHistoryPath(dumpPath, outDir, opt);
+  if (!keepOutOfHistory) {
+    RunOptionalStep(L"crash history", out, [&] { LoadCrashHistoryContext(historyPath, dumpPath, analysisTimestamp, out); });
+  }
+
+  // Best-effort troubleshooting guide matching. Not for a forced close: the
+  // player has nothing to do (ADR-0022).
+  if (!keepOutOfHistory && !opt.data_dir.empty()) {
+    TroubleshootingGuideDatabase tsDb;
+    const auto guidesPath = std::filesystem::path(opt.data_dir) / L"troubleshooting_guides.json";
+    if (!tsDb.LoadFromJson(guidesPath)) {
+      out.diagnostics.push_back(L"[Data] failed to load troubleshooting_guides.json");
+    } else {
+      TroubleshootingMatchInput tsInput{};
+      tsInput.exc_code = out.exc_code;
+      tsInput.signature_id = out.signature_match ? out.signature_match->id : "";
+      tsInput.is_hang = hangLike;
+      tsInput.is_loading = (out.state_flags & skydiag::kState_Loading) != 0u;
+      tsInput.is_snapshot = (out.exc_code == 0 && !hangLike);
+      if (auto result = tsDb.Match(tsInput, opt.language)) {
+        out.troubleshooting_title = std::move(result->title);
+        out.troubleshooting_steps = std::move(result->steps);
+      }
+    }
+  }
+
+  BlackboxFreezeSummary blackboxFreezeSummary{};
+  if (out.has_blackbox) {
+    blackboxFreezeSummary = internal::BuildBlackboxFreezeSummary(
+      out.events,
+      (out.state_flags & skydiag::kState_Loading) != 0u,
+      out.blackbox_last_heartbeat_ms,
+      out.second_fault_time_ms);
+  }
+  out.blackbox_freeze_summary = std::move(blackboxFreezeSummary);
+  out.first_chance_summary = internal::BuildFirstChanceSummary(
+    out.events,
+    (out.state_flags & skydiag::kState_Loading) != 0u,
+    out.second_fault_time_ms);
+
+  BuildEvidenceAndSummary(out, opt.language);
+  FreezeSignalInput freezeSignals{};
+  AnalyzeFreezeConsensus(
+    dumpPath, dumpBase, dumpSize, allModules, opt, keepOutOfHistory, historyPath, analysisTimestamp,
+    sharedDumpMemory, sharedSigDb, freezeSignals, out);
   if (out.process_exit.detected) {
     RunOptionalStep(L"crash history update", out, [&] { RemoveProcessExitHistoryEntry(historyPath, out); });
   } else if (addToCrashHistory) {

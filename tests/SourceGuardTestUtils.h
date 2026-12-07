@@ -93,6 +93,18 @@ inline std::span<const wchar_t* const> SplitSourceParts(const std::wstring& name
   static constexpr const wchar_t* pluginScanner[] = {
     L"PluginScanner.Mo2.cpp", L"PluginScanner.Process.cpp",
   };
+  static constexpr const wchar_t* crashLoggerParseCore[] = {
+    L"CrashLoggerParseCorePriv.h", L"CrashLoggerParseFiles.cpp", L"CrashLoggerParseFrames.cpp", L"CrashLoggerParseObjects.cpp",
+  };
+  static constexpr const wchar_t* faultInstruction[] = {
+    L"X64Decode.cpp", L"FaultInstructionText.cpp", L"FaultInstructionPriv.h",
+  };
+  static constexpr const wchar_t* quickAnswer[] = {
+    L"EvidenceBuilderQuickAnswerLead.h", L"EvidenceBuilderQuickAnswer.Text.cpp",
+  };
+  static constexpr const wchar_t* evidenceUtil[] = {
+    L"EvidenceBuilderUtil.Timeline.cpp",
+  };
   if (name == L"Analyzer.cpp") {
     return analyzer;
   }
@@ -101,6 +113,18 @@ inline std::span<const wchar_t* const> SplitSourceParts(const std::wstring& name
   }
   if (name == L"EvidenceBuilderEvidence.cpp") {
     return evidence;
+  }
+  if (name == L"CrashLoggerParseCore.cpp") {
+    return crashLoggerParseCore;
+  }
+  if (name == L"FaultInstruction.cpp") {
+    return faultInstruction;
+  }
+  if (name == L"EvidenceBuilderQuickAnswer.cpp") {
+    return quickAnswer;
+  }
+  if (name == L"EvidenceBuilderUtil.cpp") {
+    return evidenceUtil;
   }
   if (name == L"main.cpp") {
     return helperMain;

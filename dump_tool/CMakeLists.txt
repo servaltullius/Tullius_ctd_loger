@@ -36,6 +36,8 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EngineSpinLoop.cpp
   src/EngineSpinLoop.h
   src/FaultInstruction.cpp
+  src/X64Decode.cpp
+  src/FaultInstructionText.cpp
   src/FreedHook.cpp
   src/FreedHook.h
   src/FaultInstruction.h
@@ -49,9 +51,11 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EvidenceBuilderEvidence.Freeze.cpp
   src/EvidenceBuilderPrivate.h
   src/EvidenceBuilderQuickAnswer.cpp
+  src/EvidenceBuilderQuickAnswer.Text.cpp
   src/EvidenceBuilderRecommendations.cpp
   src/EvidenceBuilderSummary.cpp
   src/EvidenceBuilderUtil.cpp
+  src/EvidenceBuilderUtil.Timeline.cpp
   src/CandidateConsensus.cpp
   src/CandidateConsensus.h
   src/FreezeCandidateConsensus.cpp
@@ -70,6 +74,9 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/CrashLogger.cpp
   src/CrashLogger.h
   src/CrashLoggerParseCore.cpp
+  src/CrashLoggerParseFiles.cpp
+  src/CrashLoggerParseFrames.cpp
+  src/CrashLoggerParseObjects.cpp
   src/CrashLoggerParseCore.h
   src/Mo2Index.cpp
   src/Mo2Index.h
