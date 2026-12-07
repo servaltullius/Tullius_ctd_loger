@@ -13,7 +13,8 @@
 #include <vector>
 
 #include "HelperCommon.h"
-#include "SkyrimDiagHelper/Retention.h"
+#include "SkyrimDiagHelper/LogRotation.h"
+#include "SkyrimDiagHelper/RetentionFiles.h"
 #include "SkyrimDiagHandle.h"
 #include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagSessionLogs.h"

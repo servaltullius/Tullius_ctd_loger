@@ -32,6 +32,9 @@ set(sources
   src/Heartbeat.cpp
   src/MsvcRegexStub.cpp
   "${_plugin_info_generated}"
+  src/HelperLauncher.cpp
+  src/PluginConfig.cpp
+  src/PluginLog.cpp
   src/PluginMain.cpp
   src/ResourceHooks.cpp
   src/ResourceLog.cpp
