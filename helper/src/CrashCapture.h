@@ -35,6 +35,7 @@ namespace skydiag::helper::internal {
 
 struct PendingCrashAnalysis;
 struct PendingCrashEtwCapture;
+struct CrashDumpCompleteness;
 
 struct CrashEventInfo {
   std::uint32_t exceptionCode = 0;
@@ -980,7 +981,8 @@ bool WriteCrashDumpWithRetries(
   std::uint64_t crashReceivedTick,
   HANDLE unhandled,
   std::wstring* dumpErrOut,
-  skydiag::helper::DumpObjectMemoryStats* dumpMemoryOut);
+  skydiag::helper::DumpObjectMemoryStats* dumpMemoryOut,
+  CrashDumpCompleteness* completeness = nullptr);
 void HandleCrashDumpWriteFailure(
   const skydiag::helper::HelperConfig& cfg,
   const skydiag::helper::AttachedProcess& proc,

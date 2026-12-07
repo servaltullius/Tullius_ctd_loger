@@ -71,6 +71,21 @@ void LoadIncidentCaptureProfile(
   }
 
   out.incident_capture_kind = JsonValueOr(incidentManifest, "capture_kind", std::string{});
+  if (const auto diagnostics = incidentManifest.find("dump_diagnostics");
+      diagnostics != incidentManifest.end() && diagnostics->is_object()) {
+    const auto artifacts = incidentManifest.find("artifacts");
+    const auto manifestDump = artifacts == incidentManifest.end() ? std::wstring{} :
+      Utf8ToWide(JsonValueOr(*artifacts, "dump", std::string{}));
+    const auto dumpName = dumpFs.filename().wstring();
+    if (!manifestDump.empty() && manifestDump.size() == dumpName.size() &&
+        CompareStringOrdinal(manifestDump.data(), static_cast<int>(manifestDump.size()),
+          dumpName.data(), static_cast<int>(dumpName.size()), TRUE) == CSTR_EQUAL) {
+      if (const auto exited = diagnostics->find("process_exited_during_dump");
+          exited != diagnostics->end() && exited->is_boolean()) {
+        out.incident_process_exited_during_dump = exited->get<bool>();
+      }
+    }
+  }
   if (const auto context = incidentManifest.find("context");
       context != incidentManifest.end() && context->is_object()) {
     out.incident_unhandled_exception_signal = JsonValueOr(*context, "unhandled_exception_signal", false);

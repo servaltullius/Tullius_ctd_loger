@@ -1,7 +1,9 @@
 #include <Windows.h>
 
+#include <charconv>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -14,7 +16,9 @@
 #include "CrashDumpDiagnostics.h"
 #include "DumpWriterInternal.h"
 #include "HelperRuntimeTestUtils.h"
+#include "IncidentManifest.h"
 #include "SkyrimDiagHandle.h"
+#include "SourceGuardTestUtils.h"
 
 namespace {
 
@@ -217,6 +221,205 @@ struct DiagnosticsChild
   ChildProcess child{};
 };
 
+void TestWrittenCrashDumpCompleteness()
+{
+  const auto outBase = MakeTempDir(L"skydiag_dump_completeness");
+  const DiagnosticsChild child;
+  const auto proc = MakeAttachedProcessForChild(child.child, nullptr);
+  const auto cfg = MakeTestConfig();
+  const auto profile = skydiag::helper::ResolveDumpProfile(
+    cfg.dumpMode, skydiag::helper::CaptureKind::Crash, cfg.dumpAllModuleCode);
+
+  const auto dumpPath = outBase / L"child.dmp";
+  constexpr DWORD absentTid = 0xFFFFFFFFu;
+  std::wstring error;
+  skydiag::helper::DumpObjectMemoryStats dumpMemory{};
+  CrashDumpCompleteness completeness;
+  Require(WriteCrashDumpWithRetries(
+    proc, outBase, dumpPath.wstring(), nullptr, 0, profile, false, GetTickCount64(), nullptr, &error, &dumpMemory,
+    &completeness), "Write a live child's crash dump");
+  Require(completeness.attempt == 1 && !completeness.threads, "The writer records the attempt and leaves the file unchecked");
+  Require(completeness.process.exited == false && !completeness.process.exitCode, "The dumped child is still running");
+
+  completeness.threads = CheckCrashDumpThreads(dumpPath, absentTid, error);
+  Require(completeness.threads && completeness.threads->count > 0 && !completeness.threads->hasCrashThread,
+    "The missing tid is absent from the dump");
+  // Read the same dump through an ordinary path longer than MAX_PATH.
+  const auto longPath = outBase / std::wstring(128, L'a') / std::wstring(128, L'b') / dumpPath.filename();
+  std::error_code ec;
+  skydiag::CreateDirectoriesForIo(longPath.parent_path(), ec);
+  Require(!ec && longPath.native().size() >= MAX_PATH, "Create long dump path");
+  Require(CopyFileW(dumpPath.c_str(), skydiag::PathForIo(longPath).c_str(), TRUE) != FALSE, "Copy to long dump path");
+  const auto found = CheckCrashDumpThreads(longPath, child.child.pi.dwThreadId, error);
+  Require(found && found->hasCrashThread && found->count == completeness.threads->count,
+    "The minidump contains the child's primary thread");
+  const skydiag::UniqueHandle waitOnly(OpenProcess(SYNCHRONIZE, FALSE, proc.pid));
+  Require(waitOnly != nullptr, "Open the child with wait permission only");
+  // An exit code of STILL_ACTIVE is valid when the process handle is signaled.
+  child.Exit(STILL_ACTIVE);
+  completeness.process = ObserveProcessExitAfterDump(proc.process);
+  Require(completeness.process.exited == true && completeness.process.exitCode == STILL_ACTIVE,
+    "A signaled process returns its exact exit code");
+  const auto queryFailure = ObserveProcessExitAfterDump(waitOnly.get());
+  Require(queryFailure.exited == true && !queryFailure.exitCode && queryFailure.error == ERROR_ACCESS_DENIED,
+    "An exit code query failure preserves the signaled observation and the error code");
+  const auto waitFailure = ObserveProcessExitAfterDump(nullptr);
+  Require(!waitFailure.exited && !waitFailure.exitCode && waitFailure.error == ERROR_INVALID_HANDLE,
+    "A failed wait preserves its error code");
+
+  const auto manifest = MakeIncidentManifestV1(
+    "crash", L"20261207_205307_000", proc.pid, dumpPath, std::nullopt, std::nullopt, "", 0,
+    nlohmann::json::object(), &profile, nullptr, cfg, false, &completeness);
+  const auto& diagnostics = manifest.at("dump_diagnostics");
+  Require(diagnostics.at("process_exited_during_dump") == true &&
+    diagnostics.at("exit_code_after_dump") == STILL_ACTIVE &&
+    diagnostics.at("dump_thread_count") == found->count &&
+    diagnostics.at("checked_thread_id") == absentTid &&
+    diagnostics.at("dump_has_crash_thread") == false, "The manifest preserves the process and thread observations");
+
+  const auto invalidDump = outBase / L"invalid.dmp";
+  WriteAllTextUtf8(invalidDump, "not a dump");
+  Require(!CheckCrashDumpThreads(invalidDump, absentTid, error) &&
+    error == L"ReadFile returned short data for the minidump header (error 38)",
+    "A truncated file gives the ReadFile stage and the EOF error code");
+  skydiag::RemoveAllForIo(skydiag::ExtendedLengthPath(outBase), ec);
+  Require(!ec, "Remove long test directory");
+}
+
+void TestMalformedDumpThreadLists()
+{
+  const auto outBase = MakeTempDir(L"skydiag_malformed_thread_list");
+  const auto dumpPath = outBase / L"malformed.dmp";
+  constexpr RVA directoryStart = sizeof(MINIDUMP_HEADER) + 2 * sizeof(ULONG32);
+  constexpr RVA streamStart = directoryStart + sizeof(MINIDUMP_DIRECTORY);
+  constexpr ULONG32 countSize = sizeof(ULONG32);
+  constexpr ULONG32 fileSize = streamStart + countSize;
+
+  struct Case {
+    RVA directoryRva;
+    RVA streamRva;
+    ULONG32 streamBytes;
+    ULONG32 count;
+    std::wstring_view error;
+  };
+  const Case cases[] = {
+    {fileSize + 1, streamStart, countSize, 0, L"the minidump stream directory is truncated (error 38)"},
+    {directoryStart, fileSize + 1, countSize, 0, L"ThreadListStream is truncated (error 38)"},
+    {directoryStart, streamStart, 2 * countSize, 0, L"ThreadListStream is truncated (error 38)"},
+    {directoryStart, sizeof(MINIDUMP_HEADER), 3 * countSize, 0, L"ThreadListStream overlaps the stream directory (error 11)"},
+    {directoryStart, sizeof(MINIDUMP_HEADER) - countSize, countSize, 0, L"ThreadListStream overlaps the minidump header (error 11)"},
+    {directoryStart, streamStart, countSize, 1, L"ThreadListStream entries are truncated (error 38)"},
+    // The list may end exactly where the directory begins.
+    {directoryStart, directoryStart - countSize, countSize, 0, L""},
+  };
+  for (const auto& test : cases) {
+    MINIDUMP_HEADER header{};
+    header.Signature = MINIDUMP_SIGNATURE;
+    header.Version = MINIDUMP_VERSION;
+    header.NumberOfStreams = 1u;
+    header.StreamDirectoryRva = test.directoryRva;
+    const MINIDUMP_DIRECTORY directory{ThreadListStream, {test.streamBytes, test.streamRva}};
+    std::string bytes(fileSize, '\0');
+    if (test.streamRva <= fileSize - countSize) {
+      std::memcpy(bytes.data() + test.streamRva, &test.count, sizeof(test.count));
+    }
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + directoryStart, &directory, sizeof(directory));
+    WriteAllTextUtf8(dumpPath, bytes);
+
+    std::wstring error;
+    const auto threads = CheckCrashDumpThreads(dumpPath, 42u, error);
+    if (test.error.empty()) {
+      Require(threads && threads->count == 0 && !threads->hasCrashThread && error.empty(),
+        "A list adjacent to the directory can be read");
+    } else {
+      Require(!threads && error == test.error, "Malformed thread data returns its validation error");
+    }
+  }
+  std::filesystem::remove_all(outBase);
+}
+
+void TestCompletenessRunsAfterSettlement()
+{
+  namespace guard = skydiag::tests::source_guard;
+  const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+  const auto source = guard::ReadAllText(repoRoot / "helper" / "src" / "CrashCapture.cpp");
+  const auto write = guard::ExtractFunctionBody(source, "bool WriteCrashDumpWithRetries(");
+  guard::AssertOrdered(write, "WriteDumpWithStreams(", "ObserveProcessExitAfterDump(",
+    "The process is sampled after writing the dump");
+  guard::AssertOrdered(write, "ObserveProcessExitAfterDump(", "FormatCrashDumpAttemptWritten(",
+    "The process is sampled before the written log");
+  Require(write.find("CheckWrittenCrashDump(") == std::string::npos, "The writer never reads the dump for completeness");
+  const auto tick = guard::ExtractFunctionBody(source, "bool HandleCrashEventTick(");
+  guard::AssertOrdered(tick, "ProcessSecondFault(proc, outBase, info, dumpOk", "SetEvent(proc.dumpSettledEvent)",
+    "A posted B is settled before the A signal");
+  guard::AssertOrdered(tick, "SetEvent(proc.dumpSettledEvent)", "CheckWrittenCrashDump(",
+    "The dump is read after the A signal");
+  guard::AssertOrdered(tick, "FilterShutdownException(", "CheckWrittenCrashDump(",
+    "The shutdown verdict precedes the file check");
+  guard::AssertOrdered(tick, "FilterFirstChanceException(", "CheckWrittenCrashDump(",
+    "The first-chance verdict precedes the file check");
+  const auto lastSecondFault = tick.rfind("ProcessSecondFault(");
+  const auto check = tick.find("CheckWrittenCrashDump(");
+  Require(lastSecondFault != std::string::npos && lastSecondFault < check,
+    "The file check follows the final B handling");
+  const auto keep = guard::ExtractFunctionBody(tick, "if (verdict == FilterVerdict::kKeepDump) {");
+  guard::AssertContains(keep, "CheckWrittenCrashDump(", "Only the keep branch reads the written dump");
+  Require(check != std::string::npos && tick.find("CheckWrittenCrashDump(", check + 1) == std::string::npos,
+    "No other crash-event branch checks the file");
+  for (const auto* function : {"void ReleaseFilteredCrashDump(", "bool ThawCrashCapture("}) {
+    const auto release = guard::ExtractFunctionBody(source, function);
+    Require(release.find("CheckWrittenCrashDump(") == std::string::npos &&
+          release.find("CheckCrashDumpThreads(") == std::string::npos,
+      "The release and thaw paths leave the dump unread");
+  }
+  guard::AssertOrdered(tick, "CheckWrittenCrashDump(", "ReleaseFilteredCrashDump(",
+    "A's observations are available before retaining it for promotion");
+  guard::AssertOrdered(tick, "CheckWrittenCrashDump(", "ProcessValidCrashDump(",
+    "A's observations are available before the crash manifest is written");
+}
+
+std::optional<std::uint32_t> ParseDumpThreadId(std::string_view text)
+{
+  int base = 10;
+  if (text.starts_with("0x") || text.starts_with("0X")) {
+    base = 16;
+    text.remove_prefix(2);
+  }
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  std::uint32_t tid = 0;
+  const auto* end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, tid, base);
+  if (parsed.ec != std::errc{} || parsed.ptr != end) {
+    return std::nullopt;
+  }
+  return tid;
+}
+
+void TestDumpThreadIdArguments()
+{
+  Require(ParseDumpThreadId("113812") == 113812u && ParseDumpThreadId("0x1bc94") == 113812u &&
+    ParseDumpThreadId("0XFFFFFFFF") == 0xFFFFFFFFu, "Decimal and hexadecimal tids");
+  for (std::string_view invalid : {"", "0x", "44junk", "0x42zz", "-1", "4294967296", "0x100000000"}) {
+    Require(!ParseDumpThreadId(invalid), "Reject invalid, partial, and overflowing tids");
+  }
+}
+
+int CheckDumpFile(const std::filesystem::path& path, std::uint32_t tid)
+{
+  std::wstring error;
+  const auto result = CheckCrashDumpThreads(path, tid, error);
+  if (!result) {
+    std::wcerr << error << L'\n';
+    return 1;
+  }
+  std::cout << "tid=" << tid << " dump_thread_count=" << result->count
+            << " dump_has_crash_thread=" << std::boolalpha << result->hasCrashThread << '\n';
+  return 0;
+}
+
 void TestExitedProcessDumpFailureLog()
 {
   const auto outBase = MakeTempDir(L"skydiag_crash_dump_diagnostics");
@@ -337,6 +540,20 @@ int main(int argc, char* argv[])
   try {
     if (argc == 3 && std::string_view(argv[1]) == kChildMode) {
       return RunDiagnosticsChild(std::stoul(argv[2]));
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--check-completeness") {
+      SKYDIAG_RUN_TEST(TestWrittenCrashDumpCompleteness);
+      SKYDIAG_RUN_TEST(TestMalformedDumpThreadLists);
+      SKYDIAG_RUN_TEST(TestCompletenessRunsAfterSettlement);
+      SKYDIAG_RUN_TEST(TestDumpThreadIdArguments);
+      return 0;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--check-dump") {
+      if (const auto tid = ParseDumpThreadId(argv[3])) {
+        return CheckDumpFile(argv[2], *tid);
+      }
+      std::fputs("Invalid tid: expected a decimal or 0x-prefixed 32-bit thread ID.\n", stderr);
+      return 2;
     }
     SKYDIAG_RUN_TEST(TestTimingText);
     SKYDIAG_RUN_TEST(TestDumpRetryFailureText);
