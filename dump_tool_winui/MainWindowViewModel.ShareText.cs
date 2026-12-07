@@ -1,5 +1,3 @@
-using System.Linq;
-
 namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class MainWindowViewModel
@@ -12,7 +10,7 @@ internal sealed partial class MainWindowViewModel
     private string BuildSharedCandidateContext(AnalysisSummary summary)
     {
         var first = summary.ActionableCandidates[0];
-        var label = first.StatusId == "main_thread_waiter" || IsStrongStandaloneCallstackCandidate(first)
+        var label = first.StatusId == "main_thread_waiter" || first.StandaloneCallstack
             ? BuildCrashLoggerContextLabel(summary) : T("CrashLogger context", "CrashLogger 기준");
         return $"{label}: {BuildCrashLoggerContextSummary(summary)}";
     }
@@ -118,7 +116,7 @@ internal sealed partial class MainWindowViewModel
 
         if (!string.IsNullOrWhiteSpace(summary.ModulePlusOffset))
         {
-            lines.Add((_isKorean ? "Module+Offset: " : "Module+Offset: ") + summary.ModulePlusOffset);
+            lines.Add("Module+Offset: " + summary.ModulePlusOffset);
         }
 
         if (!string.IsNullOrWhiteSpace(summary.InferredModName))

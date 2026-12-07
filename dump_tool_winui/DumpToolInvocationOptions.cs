@@ -10,11 +10,6 @@ internal sealed class DumpToolInvocationOptions
     // null: neither --allow-online-symbols nor --no-online-symbols, so the
     // analyzer follows SKYRIMDIAG_ALLOW_ONLINE_SYMBOLS as the CLI does.
     public bool? AllowOnlineSymbols { get; set; }
-    // --simple-ui / --advanced-ui (sent by the helper from the deprecated
-    // AutoOpenViewerBeginnerMode key) are accepted for compatibility only:
-    // the viewer has a single layout and ignores them.
-    public bool ForceSimpleUi { get; set; }
-    public bool ForceAdvancedUi { get; set; }
 
     // The analyzer's tokens (I18nCore ParseLanguageTokenAscii): ko, kor, korean.
     public static bool IsKoreanLanguageToken(string? token) =>
@@ -67,20 +62,6 @@ internal sealed class DumpToolInvocationOptions
                 continue;
             }
 
-            if (string.Equals(a, "--simple-ui", StringComparison.OrdinalIgnoreCase))
-            {
-                options.ForceSimpleUi = true;
-                options.ForceAdvancedUi = false;
-                continue;
-            }
-
-            if (string.Equals(a, "--advanced-ui", StringComparison.OrdinalIgnoreCase))
-            {
-                options.ForceAdvancedUi = true;
-                options.ForceSimpleUi = false;
-                continue;
-            }
-
             if (string.Equals(a, "--help", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(a, "-h", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(a, "/?", StringComparison.OrdinalIgnoreCase))
@@ -88,6 +69,7 @@ internal sealed class DumpToolInvocationOptions
                 continue;
             }
 
+            // This also accepts the helper's legacy --simple-ui and --advanced-ui flags.
             if (a.StartsWith("-", StringComparison.Ordinal))
             {
                 continue;

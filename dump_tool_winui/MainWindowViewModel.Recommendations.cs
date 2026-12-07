@@ -87,22 +87,22 @@ internal sealed partial class MainWindowViewModel
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(summary.RecaptureTargetProfile))
         {
-            parts.Add(T("target_profile=", "target_profile=") + summary.RecaptureTargetProfile);
+            parts.Add("target_profile=" + summary.RecaptureTargetProfile);
         }
 
         if (summary.RecaptureEscalationLevel > 0)
         {
-            parts.Add(T("escalation_level=", "escalation_level=") + summary.RecaptureEscalationLevel);
+            parts.Add("escalation_level=" + summary.RecaptureEscalationLevel);
         }
 
         if (summary.RecaptureReasons.Count > 0)
         {
-            parts.Add(T("reasons=", "reasons=") + string.Join(", ", summary.RecaptureReasons));
+            parts.Add("reasons=" + string.Join(", ", summary.RecaptureReasons));
         }
 
         if (!string.IsNullOrWhiteSpace(summary.RecaptureKind))
         {
-            parts.Add(T("kind=", "kind=") + summary.RecaptureKind);
+            parts.Add("kind=" + summary.RecaptureKind);
         }
 
         RecaptureContextDetails = parts.Count == 0
@@ -204,7 +204,7 @@ internal sealed partial class MainWindowViewModel
                 "related" when hasHangThreadGroupFamily => T(
                     $"Synchronization stall: update or isolate {candidateName} first",
                     $"동기화 정지: {candidateName} 업데이트/격리를 먼저 확인"),
-                "related" when IsStrongStandaloneCallstackCandidate(primaryCandidate) => T(
+                "related" when primaryCandidate.StandaloneCallstack => T(
                     $"Tullius callstack: check {candidateName} before generic EXE/system triage",
                     $"Tullius 콜스택: 일반 EXE/시스템 점검보다 먼저 {candidateName} 확인"),
                 "related" when hasFrameFamily => T(
