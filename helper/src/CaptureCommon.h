@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "CrashDumpDiagnostics.h"
 #include "GpuDriverEvents.h"
 #include "HelperCommon.h"
 #include "HelperLog.h"
@@ -129,16 +130,18 @@ inline void WriteGpuDriverEventsSidecar(
 // after all (PromoteReleasedCrashDump): the game is gone by then, so this is
 // kept from the release. The plugin scan's inputs, and for the incident
 // manifest the capture's timestamp, the game's pid, the crash event's state
-// flags and the profile the dump was written with.
+// flags, original faulting thread, profile and process observation at write time.
 struct ReleasedDumpContext
 {
   PluginScanInputs pluginScan;
   std::wstring timestamp;
   DWORD pid = 0;
   std::uint32_t stateFlags = 0;
+  std::uint32_t faultingTid = 0;
   skydiag::helper::DumpProfile writtenProfile{};
   // ADR-0036: the crash incident's "second_fault", null without one.
   nlohmann::json secondFault;
+  CrashDumpCompleteness dumpCompleteness;
 };
 
 inline PluginScanInputs CollectPluginScanInputs(const skydiag::helper::AttachedProcess& proc)

@@ -1108,6 +1108,7 @@ void ProcessValidCrashDump(
   HANDLE unhandledEvent,
   const skydiag::ForcedCloseMatch& forcedClose,
   const skydiag::helper::DumpProfile& writtenProfile,
+  const CrashDumpCompleteness& dumpCompleteness,
   const PluginScanInputs& pluginScanInputs,
   nlohmann::json& secondFault,
   PendingCrashEtwCapture* pendingCrashEtw,
@@ -1199,7 +1200,8 @@ void ProcessValidCrashDump(
       &writtenProfile,
       /*recaptureDecision=*/nullptr,
       cfg,
-      cfg.incidentManifestIncludeConfigSnapshot);
+      cfg.incidentManifestIncludeConfigSnapshot,
+      &dumpCompleteness);
     WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
     AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
   }
@@ -2079,7 +2081,47 @@ CrashDumpFailureState ObserveCrashDumpFailure(
   return state;
 }
 
+void LogCrashDumpProcessExit(const std::filesystem::path& outBase, const CrashDumpCompleteness& completeness)
+{
+  if (!completeness.process.error && !completeness.process.exited.value_or(false)) {
+    return;
+  }
+  const auto attempt = std::to_wstring(completeness.attempt);
+  if (completeness.process.error) {
+    AppendLogLine(outBase, L"Crash dump attempt " + attempt + L" process check: " +
+      (completeness.process.exited.has_value() ? L"GetExitCodeProcess" : L"WaitForSingleObject") +
+      L" failed (error " + std::to_wstring(*completeness.process.error) + L").");
+  }
+  if (completeness.process.exited.value_or(false)) {
+    const auto code = completeness.process.exitCode;
+    AppendLogLine(outBase,
+      L"The game had already ended when crash dump attempt " + attempt +
+      L" finished (exit code " + (code ? std::to_wstring(*code) : L"unknown") +
+      L"); the dump may be missing the crashing thread and other threads.");
+  }
+}
+
 }  // namespace
+
+void CheckWrittenCrashDump(
+  const std::filesystem::path& outBase,
+  const std::wstring& dumpPath,
+  std::uint32_t faultingTid,
+  CrashDumpCompleteness& completeness) noexcept
+{
+  try {
+    std::wstring error;
+    completeness.threads = CheckCrashDumpThreads(dumpPath, faultingTid, error);
+    if (!completeness.threads) {
+      AppendLogLine(outBase, L"Crash dump check: could not read the dump thread list (" + error + L").");
+    } else if (!completeness.threads->hasCrashThread) {
+      AppendLogLine(outBase,
+        L"Crash dump check: the dump does not contain the crashing thread (tid " + std::to_wstring(faultingTid) +
+        L"); it holds " + std::to_wstring(completeness.threads->count) + L" thread(s).");
+    }
+  } catch (...) {  // NOLINT(bugprone-empty-catch): diagnostics must not interrupt reporting a crash
+  }
+}
 
 // The crash event was already consumed and reset, and the game has committed
 // its record and will not signal again for this fault. Nothing would drive a
@@ -2096,7 +2138,8 @@ bool WriteCrashDumpWithRetries(
   std::uint64_t crashReceivedTick,
   HANDLE unhandled,
   std::wstring* dumpErrOut,
-  skydiag::helper::DumpObjectMemoryStats* dumpMemoryOut)
+  skydiag::helper::DumpObjectMemoryStats* dumpMemoryOut,
+  CrashDumpCompleteness* completeness)
 {
   std::wstring dumpErr = exitedBeforeDump ? L"the game process had already exited" : L"";
   bool dumpOk = false;
@@ -2146,6 +2189,10 @@ bool WriteCrashDumpWithRetries(
       nullptr,
       &gameImageBase);
     timing.durationMs = GetTickCount64() - writeStart;
+    if (dumpOk && completeness) {
+      completeness->process = ObserveProcessExitAfterDump(proc.process);
+      completeness->attempt = attempt + 1;
+    }
     try {
       if (dumpOk) {
         AppendLogLine(outBase, FormatCrashDumpAttemptWritten(attempt + 1, timing));
@@ -2241,6 +2288,7 @@ void ReleaseFilteredCrashDump(
   const PluginScanInputs& pluginScanInputs,
   std::wstring_view ts,
   const skydiag::helper::DumpProfile& writtenProfile,
+  const CrashDumpCompleteness& dumpCompleteness,
   CrashCaptureState* crashState,
   std::wstring* lastCrashDumpPath,
   nlohmann::json& secondFault)
@@ -2385,8 +2433,10 @@ void ReleaseFilteredCrashDump(
         std::wstring(ts),
         proc.pid,
         info.stateFlags,
+        info.faultingTid,
         writtenProfile,
         std::move(secondFault),
+        dumpCompleteness,
       });
       StartLateRecovery(
         &crashState->releasedDumpRecovery,
@@ -2572,9 +2622,10 @@ bool HandleCrashEventTick(
     cfg.dumpAllModuleCode);
   std::wstring dumpErr;
   skydiag::helper::DumpObjectMemoryStats dumpMemory{};
+  CrashDumpCompleteness dumpCompleteness{};
   const bool dumpOk = WriteCrashDumpWithRetries(
     proc, outBase, dumpPath, dumpSnapshot, dumpSnapshotBytes, dumpProfile, exitedBeforeDump, crashReceivedTick,
-    UnhandledEventFor(proc, info, crashState), &dumpErr, &dumpMemory);
+    UnhandledEventFor(proc, info, crashState), &dumpErr, &dumpMemory, &dumpCompleteness);
   const SecondFaultFilter secondFaultFilter{
     proc, outBase, info, &dumpProfile, info.crashSeq, cfg.maxSecondFaultDumps != 0u, &secondFault};
   std::optional<PluginScanInputs> scanBeforeSettlement;
@@ -2679,23 +2730,33 @@ bool HandleCrashEventTick(
                                                      : "a_released",
       nullptr,
       &secondFault);
-    if (verdict != FilterVerdict::kKeepDump) {
-      ReleaseFilteredCrashDump(
-        cfg,
-        proc,
-        outBase,
-        dumpPath,
-        info,
-        forcedClose,
-        verdict,
-        pluginScanInputs,
-        ts,
-        WrittenDumpProfile(dumpProfile, dumpMemory),
-        crashState,
-        lastCrashDumpPath,
-        secondFault);
-      return true;
-    }
+  }
+  try {
+    LogCrashDumpProcessExit(outBase, dumpCompleteness);
+  } catch (...) {  // NOLINT(bugprone-empty-catch): diagnostics must not interrupt crash capture
+  }
+  // A released fault may still signal UNHANDLED before thaw. Leave reading
+  // that dump to the exit path if it is promoted.
+  if (verdict == FilterVerdict::kKeepDump) {
+    CheckWrittenCrashDump(outBase, dumpPath, info.faultingTid, dumpCompleteness);
+  }
+  if (verdict != FilterVerdict::kKeepDump) {
+    ReleaseFilteredCrashDump(
+      cfg,
+      proc,
+      outBase,
+      dumpPath,
+      info,
+      forcedClose,
+      verdict,
+      pluginScanInputs,
+      ts,
+      WrittenDumpProfile(dumpProfile, dumpMemory),
+      dumpCompleteness,
+      crashState,
+      lastCrashDumpPath,
+      secondFault);
+    return true;
   }
   // A kept crash takes the exit's viewer from an earlier hang capture. One
   // released above as a handled exception does not: the hang's viewer was
@@ -2717,6 +2778,7 @@ bool HandleCrashEventTick(
     UnhandledEventFor(proc, info, crashState),
     forcedClose,
     writtenProfile,
+    dumpCompleteness,
     pluginScanInputs,
     secondFault,
     pendingCrashEtw,

@@ -130,6 +130,13 @@ std::string BuildReportText(
   }
   rpt << (en ? "Dump: " : "덤프: ") << WideToUtf8(MaybeRedactPath(r.dump_path, redactPaths)) << "\n";
   rpt << (en ? "Summary: " : "결론: ") << WideToUtf8(r.summary_sentence) << "\n";
+  if (r.dump_missing_exception_thread) {
+    if (en) {
+      rpt << "Dump completeness: the exception's thread is missing (" << r.dump_thread_count << " thread(s))\n";
+    } else {
+      rpt << "덤프 완전성: 예외 기록의 스레드 없음(스레드 " << r.dump_thread_count << "개)\n";
+    }
+  }
   if (r.forced_close.detected) {
     // ADR-0022: classified as a forced close, not a CTD.
     char seconds[32]{};

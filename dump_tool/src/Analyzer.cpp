@@ -1014,6 +1014,16 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   if (!out.is_second_fault_capture) {
     RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
   }
+  const bool recaptureName = nameCrash &&
+    (dumpNameLower.ends_with(L"_richer.dmp") || dumpNameLower.ends_with(L"_full.dmp"));
+  if (out.exc_code != 0u && out.exc_tid != 0u &&
+      out.incident_capture_kind != "crash_recapture" && !recaptureName) {
+    if (const auto threads = minidump::ReadThreadList(dumpBase, dumpSize)) {
+      out.dump_thread_count = static_cast<std::uint32_t>(threads->size());
+      out.dump_missing_exception_thread =
+        std::ranges::none_of(*threads, [&](const MINIDUMP_THREAD& thread) { return thread.ThreadId == out.exc_tid; });
+    }
+  }
 
   // Suspects (prefer callstack/stackwalk; fallback to stack scan)
   std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView> sharedDumpMemory;

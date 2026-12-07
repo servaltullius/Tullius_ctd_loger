@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -122,6 +123,7 @@ struct ThreadRecord
   MINIDUMP_LOCATION_DESCRIPTOR context{};
 };
 
+std::optional<std::span<const MINIDUMP_THREAD>> ReadThreadList(void* dumpBase, std::uint64_t dumpSize);
 std::vector<ThreadRecord> LoadThreads(void* dumpBase, std::uint64_t dumpSize);
 // Thread id -> start address, from the ThreadInfoList stream (empty without it).
 std::vector<std::pair<std::uint32_t, std::uint64_t>> LoadThreadStartAddresses(void* dumpBase, std::uint64_t dumpSize);
