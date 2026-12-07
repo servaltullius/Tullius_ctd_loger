@@ -62,6 +62,7 @@ using skydiag::tests::runtime::MakeTestConfig;
 using skydiag::tests::runtime::OpenSelfProcessHandle;
 using skydiag::tests::runtime::ReadAllTextUtf8;
 using skydiag::tests::runtime::Require;
+using skydiag::tests::runtime::ScopedTestDesktop;
 using skydiag::tests::runtime::TerminateChildProcess;
 
 namespace {
@@ -406,7 +407,7 @@ enum class BeforeExit
 
 // A close request the plugin recorded before the freeze (none: no event).
 HeldHangExit CaptureHangThenExit(
-  skydiag::helper::HelperConfig cfg,
+  const skydiag::helper::HelperConfig& cfg,
   DWORD exitCode,
   const wchar_t* dirPrefix,
   std::uint32_t stateFlags = skydiag::kState_InMenu,
@@ -813,7 +814,8 @@ INT_PTR CALLBACK CountGetTextDialogProc(HWND, UINT message, WPARAM, LPARAM)
 // counts the WM_GETTEXT it gets while CaptureModalDialogs reads it.
 void TestCaptureModalDialogsSendsNoMessageToOwnDialogs()
 {
-  constexpr wchar_t kTitle[] = L"SkyrimDiag probe text test";
+  static constexpr wchar_t kTitle[] = L"SkyrimDiag probe text test";
+  const ScopedTestDesktop desktop(L"probe-text");
   struct alignas(4) Template
   {
     DLGTEMPLATE dialog;
@@ -833,6 +835,7 @@ void TestCaptureModalDialogsSendsNoMessageToOwnDialogs()
   DWORD dialogTid = 0;
   HWND dialog = nullptr;
   std::thread dialogThread([&]() {
+    desktop.AttachDialogThread();
     dialogTid = GetCurrentThreadId();
     dialog = CreateDialogIndirectParamW(
       GetModuleHandleW(nullptr), &tmpl.dialog, nullptr, CountGetTextDialogProc, 0);
@@ -858,8 +861,7 @@ void TestCaptureModalDialogsSendsNoMessageToOwnDialogs()
   bool found = false;
   int getTextDuringProbe = 0;
   if (dialog) {
-    // Other programs can read a new window's title with WM_GETTEXT right
-    // after it appears; wait until 100 ms pass without one.
+    // Let any WM_GETTEXT from dialog startup settle before measuring the probe.
     for (int attempt = 0; attempt < 50; ++attempt) {
       g_probeTextGetTextCount = 0;
       Sleep(100);
@@ -884,8 +886,10 @@ void TestCaptureModalDialogsSendsNoMessageToOwnDialogs()
 void TestCaptureModalDialogsFindsMessageBoxOwnerThread()
 {
   constexpr wchar_t kTitle[] = L"SkyrimDiag modal probe test";
+  const ScopedTestDesktop desktop(L"probe-owner");
   DWORD dialogTid = 0;
   std::thread dialogThread([&]() {
+    desktop.AttachDialogThread();
     dialogTid = GetCurrentThreadId();
     MessageBoxW(nullptr, L"Plugin failed to load.\nSee C:\\Users\\Tester\\log.txt", kTitle, MB_OK | MB_SETFOREGROUND);
   });
@@ -1332,6 +1336,7 @@ void TestHandleHangTick_LeavesAnExitDuringTheGraceWaitToTheExitTick()
 void TestHandleHangTick_NotesADialogBeforeTheGraceWait()
 {
   constexpr wchar_t kTitle[] = L"SkyrimDiag hang grace period dialog";
+  const ScopedTestDesktop desktop(L"hang-grace");
   for (const bool showDialog : { false, true }) {
     const auto outBase = MakeTempDir(L"skydiag_hang_grace_dialog_exit");
     ClearLog(outBase);
@@ -1347,7 +1352,10 @@ void TestHandleHangTick_NotesADialogBeforeTheGraceWait()
     std::thread dialog;
     bool dialogVisible = false;
     if (showDialog) {
-      dialog = std::thread([&] { MessageBoxW(nullptr, L"Plugin failed to load.", kTitle, MB_OK); });
+      dialog = std::thread([&] {
+        desktop.AttachDialogThread();
+        MessageBoxW(nullptr, L"Plugin failed to load.", kTitle, MB_OK);
+      });
       for (int attempt = 0; attempt < 200 && !dialogVisible; ++attempt) {
         const HWND hwnd = FindWindowW(L"#32770", kTitle);
         dialogVisible = hwnd && IsWindowVisible(hwnd);
