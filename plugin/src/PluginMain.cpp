@@ -11,242 +11,30 @@
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <vector>
 
-#include <spdlog/sinks/basic_file_sink.h>
-#include <spdlog/sinks/null_sink.h>
-
+#include "PluginMainInternal.h"
 #include "SkyrimDiag/Blackbox.h"
 #include "SkyrimDiag/CloseRequestHooks.h"
 #include "SkyrimDiag/CrashHandler.h"
-#include "SkyrimDiag/CrashHookConfig.h"
 #include "SkyrimDiag/EventSinks.h"
 #include "SkyrimDiag/Heartbeat.h"
-#include "SkyrimDiag/HelperWatchdog.h"
 #include "SkyrimDiag/ResourceLog.h"
 #include "SkyrimDiag/SharedMemory.h"
-#include "SkyrimDiagIniText.h"
-#include "SkyrimDiagLongPath.h"
-#include "SkyrimDiagProtocol.h"
-#include "SkyrimDiagSessionLogs.h"
 #include "SkyrimDiag/OwnedJThread.h"
-#include "SkyrimDiagUtf.h"
 
 namespace {
 
-struct PluginConfig
-{
-  std::uint32_t heartbeatIntervalMs = 100;
-  std::uint32_t crashHookMode = 1;
-  std::uint32_t unhandledCrashHoldMs = skydiag::plugin::kDefaultUnhandledCrashHoldMs;
-  bool logMenus = true;
-  bool autoStartHelper = true;
-  std::wstring helperExe = L"SkyrimDiagHelper.exe";
-  bool enableTestHotkeys = false;
-  bool enableResourceLog = true;
-  bool enableAdaptiveResourceLogThrottle = true;
-  std::uint32_t resourceLogThrottleHighWatermarkPerSec = 1500;
-  std::uint32_t resourceLogThrottleMaxSampleDivisor = 8;
-  bool enablePerfHitchLog = true;
-  std::uint32_t perfHitchThresholdMs = 250;
-  std::uint32_t perfHitchCooldownMs = 3000;
-  bool enableCloseRequestLog = true;
-};
+using skydiag::plugin::internal::LoadConfig;
+using skydiag::plugin::internal::PluginConfig;
+using skydiag::plugin::internal::SetupLog;
+using skydiag::plugin::internal::StartHelperIfConfigured;
+using skydiag::plugin::internal::StartHelperWatchdogIfConfigured;
 
 PluginConfig g_cfg{};
-
-std::filesystem::path GetThisModulePath();
-std::string PathForLog(const std::filesystem::path& path);
-
-std::filesystem::path ResolvePluginIniPath()
-{
-  const auto dllPath = GetThisModulePath();
-  if (!dllPath.empty()) {
-    return dllPath.parent_path() / L"SkyrimDiag.ini";
-  }
-  return std::filesystem::path(L"Data\\SKSE\\Plugins\\SkyrimDiag.ini");
-}
-
-skydiag::ini::IniDocument LoadIniDocument(const std::filesystem::path& path, bool* outLoaded)
-{
-  if (outLoaded) {
-    *outLoaded = false;
-  }
-  std::ifstream in(skydiag::PathForIo(path), std::ios::binary);
-  if (!in) {
-    return {};
-  }
-  const auto bytes = skydiag::ini::ReadIniBytes(in);
-  if (outLoaded) {
-    *outLoaded = true;
-  }
-  return skydiag::ini::IniDocument::Parse(skydiag::ini::DecodeIniBytes(bytes, &skydiag::utf::AnsiToWide));
-}
-
-using skydiag::ini::ReadIniString;
-
-using skydiag::ini::ReadIniUint32Clamped;
-
-PluginConfig LoadConfig()
-{
-  PluginConfig cfg{};
-
-  // Read beside SkyrimDiag.dll (not relative to CWD) through IniDocument so
-  // UTF-8 BOM, non-ASCII paths and MO2 long paths work without silently
-  // falling back to defaults.
-  const auto iniPath = ResolvePluginIniPath();
-  bool iniLoaded = false;
-  const auto ini = LoadIniDocument(iniPath, &iniLoaded);
-  if (iniLoaded) {
-    spdlog::info("SkyrimDiag: loaded config from {}", PathForLog(iniPath));
-  } else {
-    spdlog::info("SkyrimDiag: config not found at {}; using defaults", PathForLog(iniPath));
-  }
-
-  cfg.heartbeatIntervalMs = ReadIniUint32Clamped(
-    ini, L"SkyrimDiag", L"HeartbeatIntervalMs", 100, 10, 5000);
-
-  {
-    // Read as text: numeric INI reads turn "abc" into 0 (the crash hook off)
-    // and 3 or 99 used to become mode 2 without its consent setting.
-    const auto modeText = ReadIniString(ini, L"SkyrimDiag", L"CrashHookMode", L"");
-    const auto consentText = ReadIniString(ini, L"SkyrimDiag", L"EnableUnsafeCrashHookMode2", L"");
-    const auto setting = skydiag::plugin::ResolveCrashHookMode(modeText, consentText);
-    cfg.crashHookMode = setting.mode;
-    if (setting.invalid_value) {
-      spdlog::warn("SkyrimDiag: CrashHookMode is not 0, 1 or 2; using 1 (fatal exceptions)");
-    } else if (setting.mode2_refused) {
-      spdlog::warn("SkyrimDiag: CrashHookMode=2 needs EnableUnsafeCrashHookMode2=1; using 1 (fatal exceptions)");
-    }
-  }
-  cfg.unhandledCrashHoldMs = ReadIniUint32Clamped(
-    ini,
-    L"SkyrimDiag",
-    L"UnhandledCrashHoldMs",
-    static_cast<int>(skydiag::plugin::kDefaultUnhandledCrashHoldMs),
-    0,
-    skydiag::plugin::kMaxUnhandledCrashHoldMs);
-  cfg.logMenus = skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"LogMenus", 1) != 0;
-  cfg.autoStartHelper = skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"AutoStartHelper", 1) != 0;
-  cfg.helperExe = ReadIniString(ini, L"SkyrimDiag", L"HelperExe", L"SkyrimDiagHelper.exe");
-  cfg.enableTestHotkeys = skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"EnableTestHotkeys", 0) != 0;
-  cfg.enableResourceLog = skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"EnableResourceLog", 1) != 0;
-  cfg.enableAdaptiveResourceLogThrottle =
-    skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"EnableAdaptiveResourceLogThrottle", 1) != 0;
-  cfg.resourceLogThrottleHighWatermarkPerSec = ReadIniUint32Clamped(
-    ini, L"SkyrimDiag", L"ResourceLogThrottleHighWatermarkPerSec", 1500, 1, 100000);
-  cfg.resourceLogThrottleMaxSampleDivisor = ReadIniUint32Clamped(
-    ini, L"SkyrimDiag", L"ResourceLogThrottleMaxSampleDivisor", 8, 1, 64);
-  cfg.enablePerfHitchLog = skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"EnablePerfHitchLog", 1) != 0;
-  cfg.perfHitchThresholdMs = ReadIniUint32Clamped(
-    ini, L"SkyrimDiag", L"PerfHitchThresholdMs", 250, 1, 10000);
-  cfg.perfHitchCooldownMs = ReadIniUint32Clamped(
-    ini, L"SkyrimDiag", L"PerfHitchCooldownMs", 3000, 0, 60000);
-  cfg.enableCloseRequestLog = skydiag::ini::ReadIniProfileInt(ini, L"SkyrimDiag", L"EnableCloseRequestLog", 1) != 0;
-
-  return cfg;
-}
-
-void InstallFallbackLogger() noexcept
-{
-  try {
-    auto sink = std::make_shared<spdlog::sinks::null_sink_mt>();
-    auto logger = std::make_shared<spdlog::logger>("SkyrimDiag fallback", std::move(sink));
-    spdlog::set_default_logger(std::move(logger));
-    spdlog::set_level(spdlog::level::info);
-  } catch (...) {
-    // Plugin loading must not fail merely because even the no-op logger could
-    // not be allocated. OutputDebugStringW is the last allocation-free notice.
-    OutputDebugStringW(L"SkyrimDiag: failed to install fallback logger.\n");
-  }
-}
-
-// path::string() converts to the ANSI code page and throws for a character
-// outside it (a Korean user name on an English Windows). Log text is UTF-8.
-std::string PathForLog(const std::filesystem::path& path)
-{
-  try {
-    const auto u8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-  } catch (...) {
-    return "(path)";
-  }
-}
-
-std::optional<std::string> WideToAnsiExact(const std::wstring& wide)
-{
-  const UINT codePage = GetACP();
-  BOOL lossy = FALSE;
-  // CP_UTF8 takes neither flag nor the lossy check.
-  const DWORD flags = codePage == CP_UTF8 ? 0u : WC_NO_BEST_FIT_CHARS;
-  BOOL* lossyOut = codePage == CP_UTF8 ? nullptr : &lossy;
-  const int n = WideCharToMultiByte(codePage, flags, wide.c_str(), -1, nullptr, 0, nullptr, lossyOut);
-  if (n <= 0 || lossy) {
-    return std::nullopt;
-  }
-  std::string out(static_cast<std::size_t>(n), '\0');
-  WideCharToMultiByte(codePage, flags, wide.c_str(), -1, out.data(), n, nullptr, nullptr);
-  out.resize(static_cast<std::size_t>(n - 1));
-  return out;
-}
-
-// spdlog opens its file by an ANSI name. A folder outside the ANSI code page
-// has none; its short 8.3 name, where the volume keeps them, does.
-std::optional<std::string> AnsiFileName(const std::filesystem::path& path)
-{
-  if (auto name = WideToAnsiExact(path.wstring())) {
-    return name;
-  }
-  wchar_t shortDir[MAX_PATH * 2]{};
-  const DWORD n = GetShortPathNameW(path.parent_path().c_str(), shortDir, static_cast<DWORD>(std::size(shortDir)));
-  if (n == 0 || n >= std::size(shortDir)) {
-    return std::nullopt;
-  }
-  return WideToAnsiExact((std::filesystem::path(shortDir) / path.filename()).wstring());
-}
-
-// Earlier sessions' SkyrimDiag.log kept as SkyrimDiag.previous.log,
-// SkyrimDiag.previous.2.log, and so on. A
-// test such as a quit after a freeze is often followed by another launch
-// before anyone reads the log, which then started over (2026-10-31).
-constexpr std::uint32_t kPluginSessionLogsToKeep = 5;
-
-bool SetupLog() noexcept
-{
-  try {
-    auto path = SKSE::log::log_directory();
-    if (!path) {
-      InstallFallbackLogger();
-      return false;
-    }
-
-    *path /= "SkyrimDiag.log";
-    // A log that cannot be moved is started over below, as before.
-    skydiag::KeepSessionLog(*path, kPluginSessionLogsToKeep);
-    const auto fileName = AnsiFileName(*path);
-    if (!fileName) {
-      InstallFallbackLogger();
-      OutputDebugStringW(L"SkyrimDiag: the log folder has no ANSI name; using no-op fallback.\n");
-      return false;
-    }
-    auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(*fileName, true);
-    auto logger = std::make_shared<spdlog::logger>("global log", std::move(sink));
-    spdlog::set_default_logger(std::move(logger));
-    spdlog::set_level(spdlog::level::info);
-    spdlog::flush_on(spdlog::level::info);
-    return true;
-  } catch (...) {
-    InstallFallbackLogger();
-    OutputDebugStringW(L"SkyrimDiag: file logger setup failed; using no-op fallback.\n");
-    return false;
-  }
-}
 
 skydiag::plugin::HeartbeatConfig HeartbeatConfigFrom(const PluginConfig& cfg) noexcept
 {
@@ -378,16 +166,6 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
   }
 }
 
-HMODULE GetThisModule() noexcept
-{
-  HMODULE mod{};
-  GetModuleHandleExW(
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    reinterpret_cast<LPCWSTR>(&GetThisModule),
-    &mod);
-  return mod;
-}
-
 bool PinThisModuleForWorkerLifetime() noexcept
 {
   HMODULE pinnedModule{};
@@ -396,118 +174,6 @@ bool PinThisModuleForWorkerLifetime() noexcept
              GET_MODULE_HANDLE_EX_FLAG_PIN,
            reinterpret_cast<LPCWSTR>(&PinThisModuleForWorkerLifetime),
            &pinnedModule) != FALSE;
-}
-
-std::filesystem::path GetThisModulePath()
-{
-  std::vector<wchar_t> buf(32768, L'\0');
-  const HMODULE mod = GetThisModule();
-  const DWORD n = GetModuleFileNameW(mod, buf.data(), static_cast<DWORD>(buf.size()));
-  if (n == 0 || n >= buf.size()) {
-    return {};
-  }
-  return std::filesystem::path(buf.data(), buf.data() + n);
-}
-
-using skydiag::protocol::MakeKernelName;
-
-bool IsHelperSingletonPresent(std::uint32_t pid)
-{
-  thread_local std::uint32_t cachedPid = 0;
-  thread_local std::wstring cachedMutexName;
-  if (cachedPid != pid || cachedMutexName.empty()) {
-    cachedMutexName = MakeKernelName(pid, skydiag::protocol::kKernelObjectSuffix_HelperMutex);
-    cachedPid = pid;
-  }
-  HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, cachedMutexName.c_str());
-  if (!h) {
-    return false;
-  }
-  CloseHandle(h);
-  return true;
-}
-
-std::filesystem::path ResolveHelperPath(const std::wstring& helperExe)
-{
-  const auto dllPath = GetThisModulePath();
-  const auto dllDir = dllPath.parent_path();
-  std::filesystem::path helperPath(helperExe);
-  if (helperPath.is_relative()) {
-    helperPath = dllDir / helperPath;
-  }
-  return helperPath;
-}
-
-bool StartHelperProcess(const std::filesystem::path& helperPath, std::uint32_t pid, DWORD* helperPidOut = nullptr)
-{
-  if (helperPidOut) {
-    *helperPidOut = 0;
-  }
-
-  std::error_code pathEc;
-  if (!std::filesystem::exists(helperPath, pathEc)) {
-    spdlog::warn("SkyrimDiag: helper path does not exist: {}", PathForLog(helperPath));
-    if (pathEc) {
-      spdlog::warn("SkyrimDiag: helper path check error={} for {}", pathEc.value(), PathForLog(helperPath));
-    }
-    return false;
-  }
-
-  std::wstring cmd = L"\"";
-  cmd += helperPath.wstring();
-  cmd += L"\" --pid ";
-  cmd += std::to_wstring(pid);
-
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi{};
-
-  const BOOL ok = CreateProcessW(
-    helperPath.c_str(),
-    cmd.data(),
-    nullptr,
-    nullptr,
-    FALSE,
-    CREATE_NO_WINDOW,
-    nullptr,
-    helperPath.parent_path().c_str(),
-    &si,
-    &pi);
-
-  if (!ok) {
-    const DWORD le = GetLastError();
-    spdlog::warn("SkyrimDiag: failed to start helper (err={})", le);
-    return false;
-  }
-
-  if (helperPidOut) {
-    *helperPidOut = pi.dwProcessId;
-  }
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-  return true;
-}
-
-bool StartHelperIfConfigured(const PluginConfig& cfg)
-{
-  if (!cfg.autoStartHelper) {
-    return true;
-  }
-
-  const auto pid = GetCurrentProcessId();
-  if (IsHelperSingletonPresent(pid)) {
-    spdlog::info("SkyrimDiag: helper already active (pid={})", pid);
-    return true;
-  }
-
-  DWORD helperPid = 0;
-  const auto helperPath = ResolveHelperPath(cfg.helperExe);
-  if (!StartHelperProcess(helperPath, pid, &helperPid)) {
-    return false;
-  }
-
-  spdlog::info("SkyrimDiag: helper started (helperPid={})", helperPid);
-  return true;
 }
 
 // These workers are heap-owned so CRT detach never joins them while holding the
@@ -611,122 +277,6 @@ void StartTopLevelFilterKeeper()
     // Without the keeper the filter is still taken back for fatal codes.
     g_topLevelFilterKeeperStarted.store(false);
     spdlog::warn("SkyrimDiag: could not start the top-level exception filter keeper");
-  }
-}
-
-void StartHelperWatchdogIfConfigured(const PluginConfig& cfg)
-{
-  if (!cfg.autoStartHelper) {
-    return;
-  }
-
-  if (g_watchdogStarted.exchange(true)) {
-    return;
-  }
-
-  try {
-    g_watchdogThread = new std::jthread(
-      [helperExe = cfg.helperExe](const std::stop_token &stopToken) noexcept {
-        try {
-          constexpr std::uint32_t kLoopSleepMs = 1000;
-          constexpr int kHelperConfirmPollCount = 15;
-          constexpr std::uint32_t kHelperConfirmPollSleepMs = 100;
-
-          using skydiag::plugin::HelperWatchdogPolicy;
-          const auto pid = GetCurrentProcessId();
-          // When to start the helper again, and when to stop trying
-          // (HelperWatchdog.h).
-          HelperWatchdogPolicy policy(GetTickCount64());
-          const auto logPolicyEvent = [&policy]() {
-            switch (policy.LastEvent()) {
-              case HelperWatchdogPolicy::Event::kHelperExitedEarly:
-                spdlog::warn(
-                  "SkyrimDiag: helper exited {} ms after it started; retry in {} ms (failed start {} of {})",
-                  policy.LastRunMs(), policy.RetryInMs(), policy.FailedStarts(),
-                  HelperWatchdogPolicy::kMaxFailedStarts);
-                break;
-              case HelperWatchdogPolicy::Event::kStartFailed:
-                spdlog::warn(
-                  "SkyrimDiag: helper watchdog launch unconfirmed; retry in {} ms (failed start {} of {})",
-                  policy.RetryInMs(), policy.FailedStarts(), HelperWatchdogPolicy::kMaxFailedStarts);
-                break;
-              case HelperWatchdogPolicy::Event::kGaveUp:
-                spdlog::error(
-                  "SkyrimDiag: the helper did not stay running after {} starts in a row; not starting it again "
-                  "this session. Crashes and freezes are not captured until the game is restarted. "
-                  "SkyrimDiagHelper.log in the output folder may say why it exits; security software that ends "
-                  "SkyrimDiagHelper.exe does this too.",
-                  policy.FailedStarts());
-                break;
-              default:
-                break;
-            }
-          };
-
-          while (!stopToken.stop_requested()) {
-            try {
-              const auto action = policy.Tick(GetTickCount64(), IsHelperSingletonPresent(pid));
-              logPolicyEvent();
-              if (policy.GaveUp()) {
-                break;
-              }
-              if (action == HelperWatchdogPolicy::Action::kLaunch) {
-                DWORD helperPid = 0;
-                bool confirmed = false;
-                if (StartHelperProcess(ResolveHelperPath(helperExe), pid, &helperPid)) {
-                  for (int i = 0; i < kHelperConfirmPollCount && !stopToken.stop_requested(); ++i) {
-                    if (IsHelperSingletonPresent(pid)) {
-                      confirmed = true;
-                      break;
-                    }
-                    Sleep(kHelperConfirmPollSleepMs);
-                  }
-                }
-                if (stopToken.stop_requested()) {
-                  break;  // the game is closing: not a failed start
-                }
-                policy.NoteLaunch(GetTickCount64(), confirmed);
-                if (confirmed) {
-                  spdlog::info("SkyrimDiag: helper watchdog confirmed helper "
-                               "running (helperPid={})",
-                               helperPid);
-                }
-                logPolicyEvent();
-                if (policy.GaveUp()) {
-                  break;
-                }
-              }
-
-              Sleep(kLoopSleepMs);
-            } catch (...) {
-              // A watchdog failure must not unwind across the thread entry
-              // point or permanently disable helper recovery after one
-              // transient exception. It counts as a failed start, so a
-              // failure that repeats ends in the policy's stop, not a loop.
-              policy.NoteLaunch(GetTickCount64(), /*confirmed=*/false);
-              try {
-                logPolicyEvent();
-              } catch (...) {
-                OutputDebugStringW(L"SkyrimDiag: helper watchdog could not log policy state.\n");
-              }
-              if (policy.GaveUp()) {
-                break;
-              }
-              OutputDebugStringW(L"SkyrimDiag: helper watchdog iteration "
-                                 L"failed; retry scheduled.\n");
-              Sleep(kLoopSleepMs);
-            }
-          }
-        } catch (...) {
-          // Preserve the noexcept thread boundary even if an unexpected failure
-          // occurs outside the per-iteration recovery scope.
-          OutputDebugStringW(L"SkyrimDiag: helper watchdog stopped after an "
-                             L"unexpected failure.\n");
-        }
-      });
-  } catch (...) {
-    g_watchdogStarted.store(false);
-    throw;
   }
 }
 
@@ -850,7 +400,7 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
     skydiag::plugin::StartHeartbeatScheduler(HeartbeatConfigFrom(g_cfg));
 
     StartHelperIfConfigured(g_cfg);
-    StartHelperWatchdogIfConfigured(g_cfg);
+    StartHelperWatchdogIfConfigured(g_cfg, g_watchdogThread, g_watchdogStarted);
     StartTestHotkeysIfEnabled(g_cfg);
     if (g_cfg.enableResourceLog) {
       skydiag::plugin::ConfigureResourceLogThrottle(

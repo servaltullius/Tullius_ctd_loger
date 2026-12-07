@@ -313,6 +313,311 @@ nlohmann::json ToJson(const PreflightCheck& c)
   };
 }
 
+void AppendCrashLoggerHotkeyCheck(
+  const std::filesystem::path& pluginsDir,
+  const skydiag::helper::HelperConfig& cfg,
+  std::vector<PreflightCheck>& checks)
+{
+  // Crash Logger's thread dump on the manual capture hotkey suspends the
+  // game's threads one at a time and can deadlock the game (2026-10-18).
+  const auto crashLoggerHotkey = CheckCrashLoggerThreadDumpHotkey(pluginsDir, cfg.manualCaptureHotkey);
+  const bool collides = cfg.enableManualCaptureHotkey && crashLoggerHotkey.firesOnManualCapture;
+  const std::string crashLoggerKeys = WideToUtf8(FormatVirtualKeyList(crashLoggerHotkey.threadDump.keys));
+  const std::string manualKeys = WideToUtf8(FormatManualCaptureHotkey(cfg.manualCaptureHotkey));
+  checks.push_back(PreflightCheck{
+    "CRASH_LOGGER_HOTKEY_COLLISION",
+    collides ? "warn" : "ok",
+    collides ? "high" : "low",
+    collides
+      ? ("Crash Logger의 스레드 덤프 단축키(" + crashLoggerKeys + ")가 수동 캡처 단축키(" + manualKeys +
+          ")를 누를 때 함께 동작합니다. 스레드 덤프는 게임 스레드를 하나씩 멈추며 게임을 멈추게(교착) 할 수 있습니다. "
+          "SkyrimDiagHelper.ini의 ManualCaptureHotkey를 다른 조합으로 바꾸거나, CrashLogger.ini [Debug]의 "
+          "Enable Thread Dump Hotkey를 false로 설정하세요.")
+      : (cfg.enableManualCaptureHotkey
+          ? "수동 캡처 단축키(" + manualKeys + ")가 Crash Logger 스레드 덤프를 동작시키지 않습니다."
+          : "수동 캡처 단축키가 꺼져 있습니다."),
+    collides
+      ? WideToUtf8(CrashLoggerHotkeyCollisionWarning(crashLoggerHotkey, cfg.manualCaptureHotkey))
+      : (cfg.enableManualCaptureHotkey
+          ? "The manual capture hotkey (" + manualKeys + ") does not trigger Crash Logger's thread dump."
+          : "The manual capture hotkey is disabled."),
+  });
+}
+
+void AppendSymbolChecks(
+  const SymbolRuntimeHealth& symbolHealth,
+  const skydiag::helper::HelperConfig& cfg,
+  std::vector<PreflightCheck>& checks)
+{
+  checks.push_back(PreflightCheck{
+    "SYMBOL_POLICY",
+    cfg.allowOnlineSymbols ? "warn" : "ok",
+    cfg.allowOnlineSymbols ? "medium" : "low",
+    cfg.allowOnlineSymbols
+      ? "온라인 심볼 소스가 허용되어 있습니다. 개인정보/재현성 정책을 점검하세요."
+      : "오프라인 심볼 정책(권장)이 적용되어 있습니다.",
+    cfg.allowOnlineSymbols
+      ? "Online symbol source is enabled; review privacy/reproducibility policy."
+      : "Offline symbol policy (recommended) is active.",
+  });
+
+  checks.push_back(PreflightCheck{
+    "DBGHELP_RUNTIME",
+    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty()) ? "ok" : "warn",
+    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty()) ? "low" : "high",
+    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty())
+      ? ("dbghelp.dll 런타임 확인: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.dbghelpPath.wstring())))
+      : "dbghelp.dll 런타임을 확인하지 못했습니다. 스택워크 품질이 저하될 수 있습니다.",
+    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty())
+      ? ("dbghelp.dll runtime detected: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.dbghelpPath.wstring())))
+      : "Failed to resolve dbghelp.dll runtime; stackwalk quality may be degraded.",
+  });
+
+  checks.push_back(PreflightCheck{
+    "MSDIA_RUNTIME",
+    symbolHealth.msdiaAvailable ? "ok" : "warn",
+    symbolHealth.msdiaAvailable ? "low" : "medium",
+    symbolHealth.msdiaAvailable
+      ? ("msdia140.dll 사용 가능: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.msdiaPath.wstring())))
+      : "msdia140.dll을 찾지 못했습니다. 소스 라인 해석이 제한될 수 있습니다.",
+    symbolHealth.msdiaAvailable
+      ? ("msdia140.dll available: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.msdiaPath.wstring())))
+      : "msdia140.dll not found; source line resolution may be limited.",
+  });
+
+  checks.push_back(PreflightCheck{
+    "SYMBOL_PATH_HEALTH",
+    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch) ? "ok" : "warn",
+    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch) ? "low" : "medium",
+    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch)
+      ? "심볼 검색 경로가 설정되어 있습니다."
+      : (symbolHealth.policyMismatch
+          ? "온라인 심볼 비허용 정책인데 검색 경로에 원격 심볼 서버가 포함되어 있습니다."
+          : "심볼 검색 경로가 비어 있어 분석 품질이 저하될 수 있습니다."),
+    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch)
+      ? "Symbol search path is configured."
+      : (symbolHealth.policyMismatch
+          ? "Symbol path includes a remote source while online symbol policy is disabled."
+          : "Symbol search path is empty; analysis quality may be limited."),
+  });
+
+  checks.push_back(PreflightCheck{
+    "SYMBOL_CACHE_HEALTH",
+    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady) ? "ok" : "warn",
+    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady) ? "low" : "medium",
+    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady)
+      ? "심볼 캐시 경로가 준비되어 있습니다."
+      : "심볼 캐시 경로를 만들지 못했습니다. 로컬 캐시 기반 심볼화가 제한될 수 있습니다.",
+    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady)
+      ? "Symbol cache path is ready."
+      : "Failed to prepare symbol cache directory; local-cache symbolization may be limited.",
+  });
+}
+
+void AppendSlotLimitCheck(
+  const skydiag::helper::PluginScanResult& pluginScan,
+  std::vector<PreflightCheck>& checks)
+{
+  // Non-ESL (full) plugin slot limit check.
+  std::size_t fullPluginCount = 0;
+  std::size_t unknownSlotCount = 0;
+  for (const auto& p : pluginScan.plugins) {
+    if (!p.is_active) {
+      continue;
+    }
+    if (!p.slot_type_known) {
+      ++unknownSlotCount;
+      continue;
+    }
+    if (!p.is_esl) {
+      ++fullPluginCount;
+    }
+  }
+  const bool countReliable = (unknownSlotCount == 0);
+  const bool nearLimit = countReliable && (fullPluginCount >= 240);
+  checks.push_back(PreflightCheck{
+    "FULL_PLUGIN_SLOT_LIMIT",
+    nearLimit ? "warn" : (countReliable ? "ok" : "warn"),
+    nearLimit ? "high" : (countReliable ? "low" : "medium"),
+    nearLimit
+      ? ("비-ESL 플러그인 " + std::to_string(fullPluginCount) + "개 — 254 슬롯 한계에 근접합니다.")
+      : (countReliable
+          ? ("비-ESL 플러그인 " + std::to_string(fullPluginCount) + "개 — 슬롯 여유 있음.")
+          : ("비-ESL 슬롯 분류 미완전: " + std::to_string(fullPluginCount) +
+              "개만 확인됐고 " + std::to_string(unknownSlotCount) +
+              "개는 헤더를 읽지 못해 슬롯 한계 점검이 대략적입니다.")),
+    nearLimit
+      ? ("Non-ESL plugin count " + std::to_string(fullPluginCount) + " — approaching 254 slot limit.")
+      : (countReliable
+          ? ("Non-ESL plugin count " + std::to_string(fullPluginCount) + " — within safe range.")
+          : ("Non-ESL slot classification incomplete: " + std::to_string(fullPluginCount) +
+              " confirmed, " + std::to_string(unknownSlotCount) +
+              " plugin headers unavailable, so the slot-limit check is approximate.")),
+  });
+}
+
+void AppendIncompatibleModCheck(
+  const std::vector<std::wstring>& moduleNames,
+  std::vector<PreflightCheck>& checks)
+{
+  // Known incompatible mod combinations.
+  const bool hasMultiplePhysics =
+    HasModuleAny(moduleNames, { L"hdtssephysics.dll" }) &&
+    HasModuleAny(moduleNames, { L"hdtsmp64.dll" });
+  const bool hasIncompatCombo = hasMultiplePhysics;
+  std::string detailKo = "알려진 비호환 모드 조합이 감지되지 않았습니다.";
+  std::string detailEn = "No known incompatible mod combinations detected.";
+  if (hasMultiplePhysics) {
+    detailKo = "HDT-SMP와 HDT-SMP (Faster) 물리 모드가 동시 로드 — 충돌 가능성이 높습니다.";
+    detailEn = "HDT-SMP and HDT-SMP (Faster) physics mods loaded simultaneously — likely conflict.";
+  }
+  checks.push_back(PreflightCheck{
+    "KNOWN_INCOMPATIBLE_COMBO",
+    hasIncompatCombo ? "warn" : "ok",
+    hasIncompatCombo ? "high" : "low",
+    detailKo,
+    detailEn,
+  });
+}
+
+void AppendBinaryVersionCheck(
+  const std::filesystem::path& pluginsDir,
+  std::vector<PreflightCheck>& checks)
+{
+  // Component binary version consistency: detects partial updates / stale DLLs
+  // left behind from manual overwrites in MO2.
+  const auto helperExePath = HelperExePath();
+  const std::string helperVersion = !helperExePath.empty() ? QueryFileVersionString(helperExePath) : std::string{};
+  const std::filesystem::path helperDir = helperExePath.parent_path();
+  std::vector<std::string> mismatches;
+  if (!helperVersion.empty() && !helperDir.empty()) {
+    for (const wchar_t* siblingName :
+         { L"SkyrimDiag.dll", L"SkyrimDiagDumpToolCli.exe", L"SkyrimDiagDumpToolNative.dll" }) {
+      std::filesystem::path candidate = helperDir / siblingName;
+      std::error_code ec;
+      if (!skydiag::ExistsForIo(candidate, ec) || ec) {
+        candidate = pluginsDir / siblingName;
+        if (!skydiag::ExistsForIo(candidate, ec) || ec) {
+          if (std::wstring_view(siblingName) != L"SkyrimDiagDumpToolNative.dll") {
+            continue;
+          }
+          candidate = pluginsDir / L"SkyrimDiagWinUI" / L"app" / siblingName;
+          if (!skydiag::ExistsForIo(candidate, ec) || ec) {
+            continue;
+          }
+        }
+      }
+      const std::string ver = QueryFileVersionString(candidate);
+      if (!ver.empty() && ver != helperVersion) {
+        mismatches.push_back(WideToUtf8(siblingName) + "=" + ver);
+      }
+    }
+  }
+  const bool hasMismatch = !mismatches.empty();
+  std::string mismatchList;
+  for (std::size_t i = 0; i < mismatches.size(); ++i) {
+    mismatchList += (i == 0 ? "" : ", ") + mismatches[i];
+  }
+  checks.push_back(PreflightCheck{
+    "BINARY_VERSION_CONSISTENCY",
+    hasMismatch ? "warn" : "ok",
+    hasMismatch ? "high" : "low",
+    hasMismatch
+      ? ("툴리우스 CTD 로거 구성 파일 버전이 섞여 있습니다(Helper=" + helperVersion + ", 불일치: " +
+          mismatchList + "). ZIP 전체를 깨끗하게 다시 설치하세요.")
+      : ("툴리우스 CTD 로거 구성 파일 버전이 일치합니다(" +
+          (helperVersion.empty() ? std::string("unknown") : helperVersion) + ")."),
+    hasMismatch
+      ? ("Tullius CTD Logger binaries have mismatched versions (Helper=" + helperVersion +
+          ", mismatched: " + mismatchList + "). Reinstall the full release ZIP cleanly.")
+      : ("Tullius CTD Logger binaries have matching versions (" +
+          (helperVersion.empty() ? std::string("unknown") : helperVersion) + ")."),
+  });
+}
+
+void AppendAddressLibraryCheck(
+  const skydiag::helper::AttachedProcess& proc,
+  std::vector<PreflightCheck>& checks)
+{
+  // Address Library presence for game-frame ID resolution (ADR-0027) and
+  // FormID pointer lookup (ADR-0033). Cached per process in AddressLibraryFile.
+  const auto addressLibrary = skydiag::helper::internal::GameAddressLibraryBytes(proc.pid);
+  const bool present = !addressLibrary.empty();
+  checks.push_back(PreflightCheck{
+    "ADDRESS_LIBRARY_PRESENT",
+    present ? "ok" : "warn",
+    present ? "low" : "medium",
+    present
+      ? ("Address Library 확인됨(" + std::to_string(addressLibrary.size()) + " bytes).")
+      : "현재 게임 버전에 맞는 Address Library 파일이 Data\\SKSE\\Plugins에 없어 게임 프레임 ID 및 FormID 조회가 비활성화됩니다.",
+    present
+      ? ("Address Library detected (" + std::to_string(addressLibrary.size()) + " bytes).")
+      : "Address Library file for this game version was not found in Data\\SKSE\\Plugins; game-frame ID and FormID lookup are disabled.",
+  });
+}
+
+void WritePreflightJson(
+  const skydiag::helper::HelperConfig& cfg,
+  const skydiag::helper::AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& gameExeDir,
+  const skydiag::helper::PluginScanResult& pluginScan,
+  const std::vector<std::wstring>& moduleNames,
+  const SymbolRuntimeHealth& symbolHealth,
+  const std::vector<PreflightCheck>& checks)
+{
+  int warnCount = 0;
+  int errorCount = 0;
+  for (const auto& c : checks) {
+    if (c.status == "warn") {
+      ++warnCount;
+      AppendLogLine(outBase, L"[Preflight] WARN " + skydiag::utf::Utf8ToWide(c.id) + L": " + skydiag::utf::Utf8ToWide(c.messageEn));
+    } else if (c.status == "error") {
+      ++errorCount;
+      AppendLogLine(outBase, L"[Preflight] ERROR " + skydiag::utf::Utf8ToWide(c.id) + L": " + skydiag::utf::Utf8ToWide(c.messageEn));
+    }
+  }
+
+  nlohmann::json out = nlohmann::json::object();
+  out["schema"] = { { "name", "SkyrimDiagPreflight" }, { "version", 1 } };
+  out["pid"] = proc.pid;
+  out["game_exe_dir"] = WideToUtf8(skydiag::helper::RedactPath(gameExeDir.wstring()));
+  out["game_exe_version"] = pluginScan.game_exe_version;
+  out["plugins_source"] = pluginScan.plugins_source;
+  out["mo2_detected"] = pluginScan.mo2_detected;
+  out["loaded_module_count"] = moduleNames.size();
+  out["symbol_runtime"] = {
+    { "dbghelp_path", WideToUtf8(skydiag::helper::RedactPath(symbolHealth.dbghelpPath.wstring())) },
+    { "dbghelp_version", symbolHealth.dbghelpVersion },
+    { "msdia_path", WideToUtf8(skydiag::helper::RedactPath(symbolHealth.msdiaPath.wstring())) },
+    { "msdia_available", symbolHealth.msdiaAvailable },
+    // Users attach this file to reports. A search path from _NT_SYMBOL_PATH or
+    // SKYRIMDIAG_SYMBOL_PATH and the default cache under %LOCALAPPDATA% name
+    // the user's folders: mask them as the dump tool's summaries do.
+    { "search_path", WideToUtf8(skydiag::helper::RedactSymbolSearchPath(symbolHealth.symbolSearchPath)) },
+    { "cache_path", WideToUtf8(skydiag::helper::RedactPath(symbolHealth.symbolCachePath.wstring())) },
+    { "cache_ready", symbolHealth.symbolCacheReady },
+    { "online_symbol_source_allowed", cfg.allowOnlineSymbols },
+    { "search_path_uses_remote", symbolHealth.searchPathUsesRemote },
+    { "policy_mismatch", symbolHealth.policyMismatch },
+  };
+  out["checks"] = nlohmann::json::array();
+  for (const auto& c : checks) {
+    out["checks"].push_back(ToJson(c));
+  }
+  out["summary"] = {
+    { "warn_count", warnCount },
+    { "error_count", errorCount },
+  };
+
+  const auto preflightPath = outBase / L"SkyrimDiag_Preflight.json";
+  WriteTextFileUtf8(preflightPath, DumpJsonForFile(out));
+  AppendLogLine(
+    outBase,
+    L"Compatibility preflight written: " + preflightPath.wstring() +
+      L" (warn=" + std::to_wstring(warnCount) + L", error=" + std::to_wstring(errorCount) + L")");
+}
+
 void RunPreflightChecks(
   const skydiag::helper::HelperConfig& cfg,
   const skydiag::helper::AttachedProcess& proc,
@@ -380,32 +685,7 @@ void RunPreflightChecks(
       : "No duplicate crash logger binaries detected.",
   });
 
-  // Crash Logger's thread dump on the manual capture hotkey suspends the
-  // game's threads one at a time and can deadlock the game (2026-10-18).
-  {
-    const auto crashLoggerHotkey = CheckCrashLoggerThreadDumpHotkey(pluginsDir, cfg.manualCaptureHotkey);
-    const bool collides = cfg.enableManualCaptureHotkey && crashLoggerHotkey.firesOnManualCapture;
-    const std::string crashLoggerKeys = WideToUtf8(FormatVirtualKeyList(crashLoggerHotkey.threadDump.keys));
-    const std::string manualKeys = WideToUtf8(FormatManualCaptureHotkey(cfg.manualCaptureHotkey));
-    checks.push_back(PreflightCheck{
-      "CRASH_LOGGER_HOTKEY_COLLISION",
-      collides ? "warn" : "ok",
-      collides ? "high" : "low",
-      collides
-        ? ("Crash Logger의 스레드 덤프 단축키(" + crashLoggerKeys + ")가 수동 캡처 단축키(" + manualKeys +
-            ")를 누를 때 함께 동작합니다. 스레드 덤프는 게임 스레드를 하나씩 멈추며 게임을 멈추게(교착) 할 수 있습니다. "
-            "SkyrimDiagHelper.ini의 ManualCaptureHotkey를 다른 조합으로 바꾸거나, CrashLogger.ini [Debug]의 "
-            "Enable Thread Dump Hotkey를 false로 설정하세요.")
-        : (cfg.enableManualCaptureHotkey
-            ? "수동 캡처 단축키(" + manualKeys + ")가 Crash Logger 스레드 덤프를 동작시키지 않습니다."
-            : "수동 캡처 단축키가 꺼져 있습니다."),
-      collides
-        ? WideToUtf8(CrashLoggerHotkeyCollisionWarning(crashLoggerHotkey, cfg.manualCaptureHotkey))
-        : (cfg.enableManualCaptureHotkey
-            ? "The manual capture hotkey (" + manualKeys + ") does not trigger Crash Logger's thread dump."
-            : "The manual capture hotkey is disabled."),
-    });
-  }
+  AppendCrashLoggerHotkeyCheck(pluginsDir, cfg, checks);
 
   checks.push_back(PreflightCheck{
     "BEES_RUNTIME_COMPAT",
@@ -419,250 +699,17 @@ void RunPreflightChecks(
       : "No BEES-related runtime compatibility risk detected.",
   });
 
-  checks.push_back(PreflightCheck{
-    "SYMBOL_POLICY",
-    cfg.allowOnlineSymbols ? "warn" : "ok",
-    cfg.allowOnlineSymbols ? "medium" : "low",
-    cfg.allowOnlineSymbols
-      ? "온라인 심볼 소스가 허용되어 있습니다. 개인정보/재현성 정책을 점검하세요."
-      : "오프라인 심볼 정책(권장)이 적용되어 있습니다.",
-    cfg.allowOnlineSymbols
-      ? "Online symbol source is enabled; review privacy/reproducibility policy."
-      : "Offline symbol policy (recommended) is active.",
-  });
+  AppendSymbolChecks(symbolHealth, cfg, checks);
 
-  checks.push_back(PreflightCheck{
-    "DBGHELP_RUNTIME",
-    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty()) ? "ok" : "warn",
-    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty()) ? "low" : "high",
-    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty())
-      ? ("dbghelp.dll 런타임 확인: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.dbghelpPath.wstring())))
-      : "dbghelp.dll 런타임을 확인하지 못했습니다. 스택워크 품질이 저하될 수 있습니다.",
-    (!symbolHealth.dbghelpPath.empty() && !symbolHealth.dbghelpVersion.empty())
-      ? ("dbghelp.dll runtime detected: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.dbghelpPath.wstring())))
-      : "Failed to resolve dbghelp.dll runtime; stackwalk quality may be degraded.",
-  });
+  AppendSlotLimitCheck(pluginScan, checks);
 
-  checks.push_back(PreflightCheck{
-    "MSDIA_RUNTIME",
-    symbolHealth.msdiaAvailable ? "ok" : "warn",
-    symbolHealth.msdiaAvailable ? "low" : "medium",
-    symbolHealth.msdiaAvailable
-      ? ("msdia140.dll 사용 가능: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.msdiaPath.wstring())))
-      : "msdia140.dll을 찾지 못했습니다. 소스 라인 해석이 제한될 수 있습니다.",
-    symbolHealth.msdiaAvailable
-      ? ("msdia140.dll available: " + WideToUtf8(skydiag::helper::RedactPath(symbolHealth.msdiaPath.wstring())))
-      : "msdia140.dll not found; source line resolution may be limited.",
-  });
+  AppendIncompatibleModCheck(moduleNames, checks);
 
-  checks.push_back(PreflightCheck{
-    "SYMBOL_PATH_HEALTH",
-    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch) ? "ok" : "warn",
-    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch) ? "low" : "medium",
-    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch)
-      ? "심볼 검색 경로가 설정되어 있습니다."
-      : (symbolHealth.policyMismatch
-          ? "온라인 심볼 비허용 정책인데 검색 경로에 원격 심볼 서버가 포함되어 있습니다."
-          : "심볼 검색 경로가 비어 있어 분석 품질이 저하될 수 있습니다."),
-    (symbolHealth.symbolPathHealthy && !symbolHealth.policyMismatch)
-      ? "Symbol search path is configured."
-      : (symbolHealth.policyMismatch
-          ? "Symbol path includes a remote source while online symbol policy is disabled."
-          : "Symbol search path is empty; analysis quality may be limited."),
-  });
+  AppendBinaryVersionCheck(pluginsDir, checks);
 
-  checks.push_back(PreflightCheck{
-    "SYMBOL_CACHE_HEALTH",
-    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady) ? "ok" : "warn",
-    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady) ? "low" : "medium",
-    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady)
-      ? "심볼 캐시 경로가 준비되어 있습니다."
-      : "심볼 캐시 경로를 만들지 못했습니다. 로컬 캐시 기반 심볼화가 제한될 수 있습니다.",
-    (symbolHealth.symbolCachePath.empty() || symbolHealth.symbolCacheReady)
-      ? "Symbol cache path is ready."
-      : "Failed to prepare symbol cache directory; local-cache symbolization may be limited.",
-  });
+  AppendAddressLibraryCheck(proc, checks);
 
-  // Non-ESL (full) plugin slot limit check.
-  {
-    std::size_t fullPluginCount = 0;
-    std::size_t unknownSlotCount = 0;
-    for (const auto& p : pluginScan.plugins) {
-      if (!p.is_active) {
-        continue;
-      }
-      if (!p.slot_type_known) {
-        ++unknownSlotCount;
-        continue;
-      }
-      if (!p.is_esl) {
-        ++fullPluginCount;
-      }
-    }
-    const bool countReliable = (unknownSlotCount == 0);
-    const bool nearLimit = countReliable && (fullPluginCount >= 240);
-    checks.push_back(PreflightCheck{
-      "FULL_PLUGIN_SLOT_LIMIT",
-      nearLimit ? "warn" : (countReliable ? "ok" : "warn"),
-      nearLimit ? "high" : (countReliable ? "low" : "medium"),
-      nearLimit
-        ? ("비-ESL 플러그인 " + std::to_string(fullPluginCount) + "개 — 254 슬롯 한계에 근접합니다.")
-        : (countReliable
-            ? ("비-ESL 플러그인 " + std::to_string(fullPluginCount) + "개 — 슬롯 여유 있음.")
-            : ("비-ESL 슬롯 분류 미완전: " + std::to_string(fullPluginCount) +
-                "개만 확인됐고 " + std::to_string(unknownSlotCount) +
-                "개는 헤더를 읽지 못해 슬롯 한계 점검이 대략적입니다.")),
-      nearLimit
-        ? ("Non-ESL plugin count " + std::to_string(fullPluginCount) + " — approaching 254 slot limit.")
-        : (countReliable
-            ? ("Non-ESL plugin count " + std::to_string(fullPluginCount) + " — within safe range.")
-            : ("Non-ESL slot classification incomplete: " + std::to_string(fullPluginCount) +
-                " confirmed, " + std::to_string(unknownSlotCount) +
-                " plugin headers unavailable, so the slot-limit check is approximate.")),
-    });
-  }
-
-  // Known incompatible mod combinations.
-  {
-    const bool hasMultiplePhysics =
-      HasModuleAny(moduleNames, { L"hdtssephysics.dll" }) &&
-      HasModuleAny(moduleNames, { L"hdtsmp64.dll" });
-    const bool hasIncompatCombo = hasMultiplePhysics;
-    std::string detailKo = "알려진 비호환 모드 조합이 감지되지 않았습니다.";
-    std::string detailEn = "No known incompatible mod combinations detected.";
-    if (hasMultiplePhysics) {
-      detailKo = "HDT-SMP와 HDT-SMP (Faster) 물리 모드가 동시 로드 — 충돌 가능성이 높습니다.";
-      detailEn = "HDT-SMP and HDT-SMP (Faster) physics mods loaded simultaneously — likely conflict.";
-    }
-    checks.push_back(PreflightCheck{
-      "KNOWN_INCOMPATIBLE_COMBO",
-      hasIncompatCombo ? "warn" : "ok",
-      hasIncompatCombo ? "high" : "low",
-      detailKo,
-      detailEn,
-    });
-  }
-
-  // Component binary version consistency: detects partial updates / stale DLLs
-  // left behind from manual overwrites in MO2.
-  {
-    const auto helperExePath = HelperExePath();
-    const std::string helperVersion = !helperExePath.empty() ? QueryFileVersionString(helperExePath) : std::string{};
-    const std::filesystem::path helperDir = helperExePath.parent_path();
-    std::vector<std::string> mismatches;
-    if (!helperVersion.empty() && !helperDir.empty()) {
-      for (const wchar_t* siblingName :
-           { L"SkyrimDiag.dll", L"SkyrimDiagDumpToolCli.exe", L"SkyrimDiagDumpToolNative.dll" }) {
-        std::filesystem::path candidate = helperDir / siblingName;
-        std::error_code ec;
-        if (!skydiag::ExistsForIo(candidate, ec) || ec) {
-          candidate = pluginsDir / siblingName;
-          if (!skydiag::ExistsForIo(candidate, ec) || ec) {
-            if (std::wstring_view(siblingName) != L"SkyrimDiagDumpToolNative.dll") {
-              continue;
-            }
-            candidate = pluginsDir / L"SkyrimDiagWinUI" / L"app" / siblingName;
-            if (!skydiag::ExistsForIo(candidate, ec) || ec) {
-              continue;
-            }
-          }
-        }
-        const std::string ver = QueryFileVersionString(candidate);
-        if (!ver.empty() && ver != helperVersion) {
-          mismatches.push_back(WideToUtf8(siblingName) + "=" + ver);
-        }
-      }
-    }
-    const bool hasMismatch = !mismatches.empty();
-    std::string mismatchList;
-    for (std::size_t i = 0; i < mismatches.size(); ++i) {
-      mismatchList += (i == 0 ? "" : ", ") + mismatches[i];
-    }
-    checks.push_back(PreflightCheck{
-      "BINARY_VERSION_CONSISTENCY",
-      hasMismatch ? "warn" : "ok",
-      hasMismatch ? "high" : "low",
-      hasMismatch
-        ? ("툴리우스 CTD 로거 구성 파일 버전이 섞여 있습니다(Helper=" + helperVersion + ", 불일치: " +
-            mismatchList + "). ZIP 전체를 깨끗하게 다시 설치하세요.")
-        : ("툴리우스 CTD 로거 구성 파일 버전이 일치합니다(" +
-            (helperVersion.empty() ? std::string("unknown") : helperVersion) + ")."),
-      hasMismatch
-        ? ("Tullius CTD Logger binaries have mismatched versions (Helper=" + helperVersion +
-            ", mismatched: " + mismatchList + "). Reinstall the full release ZIP cleanly.")
-        : ("Tullius CTD Logger binaries have matching versions (" +
-            (helperVersion.empty() ? std::string("unknown") : helperVersion) + ")."),
-    });
-  }
-
-  // Address Library presence for game-frame ID resolution (ADR-0027) and
-  // FormID pointer lookup (ADR-0033). Cached per process in AddressLibraryFile.
-  {
-    const auto addressLibrary = skydiag::helper::internal::GameAddressLibraryBytes(proc.pid);
-    const bool present = !addressLibrary.empty();
-    checks.push_back(PreflightCheck{
-      "ADDRESS_LIBRARY_PRESENT",
-      present ? "ok" : "warn",
-      present ? "low" : "medium",
-      present
-        ? ("Address Library 확인됨(" + std::to_string(addressLibrary.size()) + " bytes).")
-        : "현재 게임 버전에 맞는 Address Library 파일이 Data\\SKSE\\Plugins에 없어 게임 프레임 ID 및 FormID 조회가 비활성화됩니다.",
-      present
-        ? ("Address Library detected (" + std::to_string(addressLibrary.size()) + " bytes).")
-        : "Address Library file for this game version was not found in Data\\SKSE\\Plugins; game-frame ID and FormID lookup are disabled.",
-    });
-  }
-
-  int warnCount = 0;
-  int errorCount = 0;
-  for (const auto& c : checks) {
-    if (c.status == "warn") {
-      ++warnCount;
-      AppendLogLine(outBase, L"[Preflight] WARN " + skydiag::utf::Utf8ToWide(c.id) + L": " + skydiag::utf::Utf8ToWide(c.messageEn));
-    } else if (c.status == "error") {
-      ++errorCount;
-      AppendLogLine(outBase, L"[Preflight] ERROR " + skydiag::utf::Utf8ToWide(c.id) + L": " + skydiag::utf::Utf8ToWide(c.messageEn));
-    }
-  }
-
-  nlohmann::json out = nlohmann::json::object();
-  out["schema"] = { { "name", "SkyrimDiagPreflight" }, { "version", 1 } };
-  out["pid"] = proc.pid;
-  out["game_exe_dir"] = WideToUtf8(skydiag::helper::RedactPath(gameExeDir.wstring()));
-  out["game_exe_version"] = pluginScan.game_exe_version;
-  out["plugins_source"] = pluginScan.plugins_source;
-  out["mo2_detected"] = pluginScan.mo2_detected;
-  out["loaded_module_count"] = moduleNames.size();
-  out["symbol_runtime"] = {
-    { "dbghelp_path", WideToUtf8(skydiag::helper::RedactPath(symbolHealth.dbghelpPath.wstring())) },
-    { "dbghelp_version", symbolHealth.dbghelpVersion },
-    { "msdia_path", WideToUtf8(skydiag::helper::RedactPath(symbolHealth.msdiaPath.wstring())) },
-    { "msdia_available", symbolHealth.msdiaAvailable },
-    // Users attach this file to reports. A search path from _NT_SYMBOL_PATH or
-    // SKYRIMDIAG_SYMBOL_PATH and the default cache under %LOCALAPPDATA% name
-    // the user's folders: mask them as the dump tool's summaries do.
-    { "search_path", WideToUtf8(skydiag::helper::RedactSymbolSearchPath(symbolHealth.symbolSearchPath)) },
-    { "cache_path", WideToUtf8(skydiag::helper::RedactPath(symbolHealth.symbolCachePath.wstring())) },
-    { "cache_ready", symbolHealth.symbolCacheReady },
-    { "online_symbol_source_allowed", cfg.allowOnlineSymbols },
-    { "search_path_uses_remote", symbolHealth.searchPathUsesRemote },
-    { "policy_mismatch", symbolHealth.policyMismatch },
-  };
-  out["checks"] = nlohmann::json::array();
-  for (const auto& c : checks) {
-    out["checks"].push_back(ToJson(c));
-  }
-  out["summary"] = {
-    { "warn_count", warnCount },
-    { "error_count", errorCount },
-  };
-
-  const auto preflightPath = outBase / L"SkyrimDiag_Preflight.json";
-  WriteTextFileUtf8(preflightPath, DumpJsonForFile(out));
-  AppendLogLine(
-    outBase,
-    L"Compatibility preflight written: " + preflightPath.wstring() +
-      L" (warn=" + std::to_wstring(warnCount) + L", error=" + std::to_wstring(errorCount) + L")");
+  WritePreflightJson(cfg, proc, outBase, gameExeDir, pluginScan, moduleNames, symbolHealth, checks);
 }
 
 }  // namespace

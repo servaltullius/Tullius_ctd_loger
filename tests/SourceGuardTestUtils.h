@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <span>
 #include <sstream>
 #include <string>
 
@@ -69,29 +70,59 @@ inline bool TryReadAllText(const std::filesystem::path& path, std::string* out)
   return true;
 }
 
+inline std::span<const wchar_t* const> SplitSourceParts(const std::wstring& name)
+{
+  static constexpr const wchar_t* analyzer[] = {
+    L"Analyzer.CaptureInputs.cpp", L"Analyzer.History.cpp",
+  };
+  static constexpr const wchar_t* outputWriter[] = {
+    L"OutputWriter.Summary.cpp", L"OutputWriter.Report.cpp",
+  };
+  static constexpr const wchar_t* evidence[] = {
+    L"EvidenceBuilderEvidence.Context.cpp", L"EvidenceBuilderEvidence.Crash.cpp", L"EvidenceBuilderEvidence.Freeze.cpp",
+  };
+  static constexpr const wchar_t* helperMain[] = {
+    L"HelperMain.Startup.cpp", L"HelperMain.ExitDrain.cpp", L"HelperMain.Process.cpp", L"HelperMain.Exit.cpp",
+    L"HelperMain.Loop.cpp",
+  };
+  static constexpr const wchar_t* pluginMain[] = {
+    // The header goes last: ExtractFunctionBody takes the first match, which
+    // must stay the definition, not the header's declaration.
+    L"PluginConfig.cpp", L"PluginLog.cpp", L"HelperLauncher.cpp", L"PluginMainInternal.h",
+  };
+  static constexpr const wchar_t* pluginScanner[] = {
+    L"PluginScanner.Mo2.cpp", L"PluginScanner.Process.cpp",
+  };
+  if (name == L"Analyzer.cpp") {
+    return analyzer;
+  }
+  if (name == L"OutputWriter.cpp") {
+    return outputWriter;
+  }
+  if (name == L"EvidenceBuilderEvidence.cpp") {
+    return evidence;
+  }
+  if (name == L"main.cpp") {
+    return helperMain;
+  }
+  if (name == L"PluginMain.cpp") {
+    return pluginMain;
+  }
+  if (name == L"PluginScanner.cpp") {
+    return pluginScanner;
+  }
+  return {};
+}
+
 inline std::string ReadSplitAwareText(const std::filesystem::path& path)
 {
   std::ostringstream ss;
   ss << ReadAllText(path);
 
-  const auto name = path.filename().wstring();
   const auto dir = path.parent_path();
-  if (name == L"Analyzer.cpp") {
-    ss << ReadAllText(dir / "Analyzer.CaptureInputs.cpp");
-    ss << ReadAllText(dir / "Analyzer.History.cpp");
-  } else if (name == L"OutputWriter.cpp") {
-    ss << ReadAllText(dir / "OutputWriter.Summary.cpp");
-    ss << ReadAllText(dir / "OutputWriter.Report.cpp");
-  } else if (name == L"EvidenceBuilderEvidence.cpp") {
-    ss << ReadAllText(dir / "EvidenceBuilderEvidence.Context.cpp");
-    ss << ReadAllText(dir / "EvidenceBuilderEvidence.Crash.cpp");
-    ss << ReadAllText(dir / "EvidenceBuilderEvidence.Freeze.cpp");
-  } else if (name == L"main.cpp") {
-    ss << ReadAllText(dir / "HelperMain.Startup.cpp");
-    ss << ReadAllText(dir / "HelperMain.Process.cpp");
-    ss << ReadAllText(dir / "HelperMain.Loop.cpp");
+  for (const auto* part : SplitSourceParts(path.filename().wstring())) {
+    ss << ReadAllText(dir / part);
   }
-
   return ss.str();
 }
 
@@ -104,49 +135,9 @@ inline bool TryReadSplitAwareText(const std::filesystem::path& path, std::string
   }
   ss << chunk;
 
-  const auto name = path.filename().wstring();
   const auto dir = path.parent_path();
-  if (name == L"Analyzer.cpp") {
-    if (!TryReadAllText(dir / "Analyzer.CaptureInputs.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-    if (!TryReadAllText(dir / "Analyzer.History.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-  } else if (name == L"OutputWriter.cpp") {
-    if (!TryReadAllText(dir / "OutputWriter.Summary.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-    if (!TryReadAllText(dir / "OutputWriter.Report.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-  } else if (name == L"EvidenceBuilderEvidence.cpp") {
-    if (!TryReadAllText(dir / "EvidenceBuilderEvidence.Context.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-    if (!TryReadAllText(dir / "EvidenceBuilderEvidence.Crash.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-    if (!TryReadAllText(dir / "EvidenceBuilderEvidence.Freeze.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-  } else if (name == L"main.cpp") {
-    if (!TryReadAllText(dir / "HelperMain.Startup.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-    if (!TryReadAllText(dir / "HelperMain.Process.cpp", &chunk)) {
-      return false;
-    }
-    ss << chunk;
-    if (!TryReadAllText(dir / "HelperMain.Loop.cpp", &chunk)) {
+  for (const auto* part : SplitSourceParts(path.filename().wstring())) {
+    if (!TryReadAllText(dir / part, &chunk)) {
       return false;
     }
     ss << chunk;
@@ -155,6 +146,7 @@ inline bool TryReadSplitAwareText(const std::filesystem::path& path, std::string
   if (out) {
     *out = ss.str();
   }
+
   return true;
 }
 

@@ -7,6 +7,7 @@
 #include "SourceGuardTestUtils.h"
 
 using skydiag::tests::source_guard::ReadAllText;
+using skydiag::tests::source_guard::ReadSplitAwareText;
 
 static void AssertContains(const std::string& haystack, const char* needle, const char* message)
 {
@@ -38,7 +39,7 @@ int main()
   const std::filesystem::path crashHandlerPath = repoRoot / "plugin" / "src" / "CrashHandler.cpp";
   assert(std::filesystem::exists(pluginMainPath) && "plugin/src/PluginMain.cpp not found");
   assert(std::filesystem::exists(crashHandlerPath) && "plugin/src/CrashHandler.cpp not found");
-  const std::string pluginMain = ReadAllText(pluginMainPath);
+  const std::string pluginMain = ReadSplitAwareText(pluginMainPath);
   const std::string crashHandler = ReadAllText(crashHandlerPath);
   AssertContains(pluginMain, "EnableUnsafeCrashHookMode2", "Plugin config loader must read unsafe mode guard key");
   AssertContains(pluginMain, "ResolveCrashHookMode(", "Plugin config must resolve the mode through ResolveCrashHookMode");

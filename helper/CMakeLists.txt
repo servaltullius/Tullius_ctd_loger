@@ -30,6 +30,8 @@ add_executable(${PROJECT_NAME}
   src/HelperCommon.cpp
   src/HelperLog.cpp
   src/HelperMain.Startup.cpp
+  src/HelperMain.Exit.cpp
+  src/HelperMain.ExitDrain.cpp
   src/HelperMain.Process.cpp
   src/HelperMain.Loop.cpp
   src/HookPageRecord.cpp
@@ -44,6 +46,8 @@ add_executable(${PROJECT_NAME}
   src/PendingCrashAnalysis.Execute.cpp
   src/PssSnapshot.cpp
   src/PluginScanner.cpp
+  src/PluginScanner.Mo2.cpp
+  src/PluginScanner.Process.cpp
   src/ProcessAttach.cpp
   src/ProcessUtil.cpp
   src/QuitRequestWatcher.cpp
