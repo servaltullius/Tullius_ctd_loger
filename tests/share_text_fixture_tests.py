@@ -198,6 +198,11 @@ def test_freeze_scan_preserves_the_referenced_esp() -> None:
     assert _run_harness(fixture, "mod-name") == "Referenced mod: A.esp"
     community = _run_harness(fixture, "community")
     assert "📌 Referenced mod (ESP): A.esp [0x0A000800]" in community.splitlines(), community
+    clipboard = _run_harness(fixture, "clipboard")
+    assert "Referenced mod: A.esp" in clipboard.splitlines(), clipboard
+    assert "Inferred mod:" not in clipboard, clipboard
+    clipboard_ko = _run_harness(fixture, "clipboard-ko")
+    assert "참조 모드: A.esp" in clipboard_ko.splitlines(), clipboard_ko
 
 
 def test_freeze_scan_without_a_quick_answer_suspect_shows_the_empty_list_message() -> None:
@@ -243,6 +248,7 @@ def test_gpu_driver_freeze_with_an_esp_reference_omits_the_dll_suspect_line() ->
     assert "📌 Referenced mod (ESP): A.esp [0x0A000800]" in community.splitlines(), community
     clipboard = _run_harness_on_modified(fixture, with_esp_ref, "clipboard")
     assert "A.esp [0x0A000800]" in clipboard, clipboard
+    assert "Referenced mod: A.esp" in clipboard.splitlines(), clipboard
     for shared in (community, clipboard):
         assert "DLL suspect:" not in shared and "Primary suspect" not in shared, shared
 
@@ -451,6 +457,60 @@ def test_ctd_named_freeze_stays_a_ctd() -> None:
     assert community.split("\n")[0] == "🔴 Skyrim CTD Report — SkyrimDiag", community
 
 
+def test_community_incident_type_follows_quick_answer() -> None:
+    fixture = "quick_answer_summary.json"
+
+    def with_hang_signal(summary: dict) -> None:
+        summary["analysis"]["is_hang_like"] = True
+
+    community = _run_harness_on_modified(fixture, with_hang_signal, "community").splitlines()
+    assert community[0] == "🔴 Skyrim CTD Report — SkyrimDiag", community
+    assert "🔍 Type: CTD-precision-direct-fault" in community, community
+
+    for kind in ("freeze", "loading"):
+        def with_freeze_answer(summary: dict) -> None:
+            summary["quick_answer"]["kind"] = kind
+
+        community = _run_harness_on_modified(fixture, with_freeze_answer, "community").splitlines()
+        assert community[0] == "🟠 Skyrim Freeze/ILS Report — SkyrimDiag", community
+        assert "🔍 Type: HANG" in community, community
+
+    def without_quick_answer(summary: dict) -> None:
+        with_hang_signal(summary)
+        summary.pop("quick_answer")
+
+    community = _run_harness_on_modified(fixture, without_quick_answer, "community").splitlines()
+    assert community[0] == "🟠 Skyrim Freeze/ILS Report — SkyrimDiag", community
+    assert "🔍 Type: HANG" in community, community
+
+
+def test_freeze_named_module_controls_confidence_and_shared_dll() -> None:
+    fixture = "freeze_scan_esp_reference_summary.json"
+
+    def matching_stack_module(summary: dict) -> None:
+        summary["quick_answer"].update(kind="freeze", case="blocked_thread",
+            suspect_file="EXAMPLEMOD.dll", likelihood="medium")
+        summary["suspects"] = [
+            {"module_filename": "FirstOnStack.dll", "confidence": "High"},
+            {"module_filename": "ExampleMod.dll", "confidence": "Low"},
+        ]
+
+    community = _run_harness_on_modified(fixture, matching_stack_module, "community")
+    assert "🔧 DLL suspect: EXAMPLEMOD.dll (Medium)" in community.splitlines(), community
+    assert _run_harness_on_modified(fixture, matching_stack_module, "confidence") == "Medium"
+    community_ko = _run_harness_on_modified(fixture, matching_stack_module, "community-ko")
+    assert "🔧 DLL 후보: EXAMPLEMOD.dll (중간)" in community_ko.splitlines(), community_ko
+    assert _run_harness_on_modified(fixture, matching_stack_module, "confidence-ko") == "중간"
+
+    def off_stack_lock_owner(summary: dict) -> None:
+        matching_stack_module(summary)
+        summary["quick_answer"].update(case="lock_owner", suspect_file="Owner.dll")
+
+    community = _run_harness_on_modified(fixture, off_stack_lock_owner, "community")
+    assert "🔧 DLL suspect: Owner.dll (Medium)" in community.splitlines(), community
+    assert _run_harness_on_modified(fixture, off_stack_lock_owner, "confidence") == "Medium"
+
+
 def test_callstack_label_follows_the_analyzer() -> None:
     # The analyzer's standalone_callstack decides (its stack weight); the
     # viewer's own rule compared the total score, history included.
@@ -575,6 +635,8 @@ if __name__ == "__main__":
     test_slow_shutdown_is_not_shared_as_a_freeze()
     test_ambiguous_crash_logger_log_names_no_mod()
     test_ctd_named_freeze_stays_a_ctd()
+    test_community_incident_type_follows_quick_answer()
+    test_freeze_named_module_controls_confidence_and_shared_dll()
     test_callstack_label_follows_the_analyzer()
     test_viewer_options_match_the_analyzer()
     test_viewer_survives_fields_of_another_type()

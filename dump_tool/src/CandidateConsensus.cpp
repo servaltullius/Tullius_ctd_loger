@@ -1,6 +1,7 @@
 #include "CandidateConsensus.h"
 
 #include "AnalyzerScoringPolicy.h"
+#include "SkyrimDiagStringUtil.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -11,7 +12,6 @@
 
 #include <algorithm>
 #include <cwctype>
-#include <limits>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -361,71 +361,6 @@ bool IsStandaloneCandidateAllowed(const ActionableCandidate& candidate)
     return false;
   }
   return !candidate.status_id.empty();
-}
-
-constexpr wchar_t PortableInvariantLower(wchar_t ch) noexcept
-{
-  if (ch >= L'A' && ch <= L'Z') {
-    return static_cast<wchar_t>(ch + (L'a' - L'A'));
-  }
-  if ((ch >= 0x00C0 && ch <= 0x00D6) || (ch >= 0x00D8 && ch <= 0x00DE)) {
-    return static_cast<wchar_t>(ch + 0x20);
-  }
-  if ((ch >= 0x0391 && ch <= 0x03A1) || (ch >= 0x03A3 && ch <= 0x03AB)) {
-    return static_cast<wchar_t>(ch + 0x20);
-  }
-  if (ch >= 0x0410 && ch <= 0x042F) {
-    return static_cast<wchar_t>(ch + 0x20);
-  }
-  if (ch == 0x0401) {
-    return static_cast<wchar_t>(0x0451);
-  }
-  if (ch >= 0xFF21 && ch <= 0xFF3A) {
-    return static_cast<wchar_t>(ch + 0x20);
-  }
-  return ch;
-}
-
-std::wstring InvariantLower(std::wstring_view value)
-{
-#ifdef _WIN32
-  if (!value.empty() && value.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-    const std::wstring nullTerminatedValue(value);
-    const int length = static_cast<int>(value.size());
-    const int required = LCMapStringEx(
-      LOCALE_NAME_INVARIANT,
-      LCMAP_LOWERCASE,
-      nullTerminatedValue.c_str(),
-      length,
-      nullptr,
-      0,
-      nullptr,
-      nullptr,
-      0);
-    if (required > 0) {
-      std::wstring lowered(static_cast<std::size_t>(required), L'\0');
-      if (LCMapStringEx(
-            LOCALE_NAME_INVARIANT,
-            LCMAP_LOWERCASE,
-            nullTerminatedValue.c_str(),
-            length,
-            lowered.data(),
-            required,
-            nullptr,
-            nullptr,
-            0) == required) {
-        return lowered;
-      }
-    }
-  }
-#endif
-
-  std::wstring lowered;
-  lowered.reserve(value.size());
-  for (const wchar_t ch : value) {
-    lowered.push_back(PortableInvariantLower(ch));
-  }
-  return lowered;
 }
 
 bool IsUnicodeSeparatorOrPunctuation(wchar_t ch) noexcept

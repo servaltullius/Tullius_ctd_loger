@@ -1292,6 +1292,37 @@ void TestCrashHistoryBucketCandidateStats()
   assert(noStats.empty());
 }
 
+void TestCrashHistoryCombinesModuleSpellings()
+{
+  CrashHistory history;
+  CrashHistoryEntry newer{};
+  newer.timestamp_utc = "2026-02-23T01:00:00Z";
+  newer.bucket_key = "case-bucket";
+  newer.top_suspect = "EXAMPLEMOD.dll";
+  newer.all_suspects = { "ExampleMod.dll", "EXAMPLEMOD.dll" };
+  newer.candidate_keys = { "EXAMPLEMOD", "\xC3\x84RGER", "\xC3\xA4rger" };
+  history.AddEntry(std::move(newer));
+
+  CrashHistoryEntry older{};
+  older.timestamp_utc = "2026-02-23T00:00:00Z";
+  older.bucket_key = "case-bucket";
+  older.top_suspect = "ExampleMod.dll";
+  older.all_suspects = { "ExampleMod.dll" };
+  older.candidate_keys = { "examplemod", "\xC3\x84rger" };
+  history.AddEntry(std::move(older));
+
+  const auto modules = history.GetModuleStats();
+  assert(modules.size() == 1u);
+  assert(modules.front().module_name == "EXAMPLEMOD.dll");
+  assert(modules.front().as_top_suspect == 2u);
+  assert(modules.front().total_appearances == 2u);
+
+  const auto candidates = history.GetBucketCandidateStats("case-bucket");
+  assert(candidates.size() == 2u);
+  assert(candidates[0].candidate_key == "examplemod" && candidates[0].count == 2u);
+  assert(candidates[1].candidate_key == "\xC3\xA4rger" && candidates[1].count == 2u);
+}
+
 void TestCrashHistoryCandidateKeyVersionMigration()
 {
   const auto historyPath =
@@ -2210,6 +2241,7 @@ int main()
   TestCrashHistoryRuntime();
   TestCrashHistoryBucketCorrelation();
   TestCrashHistoryBucketCandidateStats();
+  TestCrashHistoryCombinesModuleSpellings();
   TestCrashHistoryCandidateKeyVersionMigration();
   TestCrashHistorySameDumpIsIdempotent();
   TestCrashHistorySameStemIdentityIsolation();

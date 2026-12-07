@@ -219,7 +219,7 @@ void RemoveFrozenCrashRearmMarkers(const AttachedProcess& proc, const std::files
     const std::wstring name = entry.path.filename().wstring();
     if (name.rfind(prefix, 0) == 0) {
       std::error_code ec;
-      std::filesystem::remove(entry.path, ec);
+      std::filesystem::remove(skydiag::PathForIo(entry.path), ec);
     }
   }
 }

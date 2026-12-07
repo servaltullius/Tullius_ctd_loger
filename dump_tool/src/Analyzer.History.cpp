@@ -148,15 +148,8 @@ void AppendHistoryCandidateKey(
 
 std::string QuickAnswerConfidence(std::string_view likelihood, i18n::Language language)
 {
-  using i18n::ConfidenceLevel;
-  auto level = ConfidenceLevel::kUnknown;
-  if (likelihood == "high") {
-    level = ConfidenceLevel::kHigh;
-  } else if (likelihood == "medium") {
-    level = ConfidenceLevel::kMedium;
-  } else if (likelihood == "low") {
-    level = ConfidenceLevel::kLow;
-  } else {
+  const auto level = internal::QuickAnswerConfidenceLevel(likelihood);
+  if (level == i18n::ConfidenceLevel::kUnknown) {
     return {};
   }
   return WideToUtf8(i18n::ConfidenceText(language, level));
@@ -415,21 +408,17 @@ void AppendCrashHistoryEntry(
   const auto& answer = out.quick_answer;
   if (answer.kind == "freeze" || answer.kind == "loading") {
     if (!internal::IsFreezeWithNonModuleCause(answer)) {
-      // Spelled as in the suspects when it is one, so the history stats count
-      // the top and the appearances under one name.
-      const std::wstring wanted = minidump::WideLower(answer.suspect_file);
-      const auto suspect = std::find_if(out.suspects.begin(), out.suspects.end(), [&](const SuspectItem& s) {
-        return minidump::WideLower(s.module_filename) == wanted;
-      });
-      const std::wstring& file = suspect != out.suspects.end() ? suspect->module_filename : answer.suspect_file;
+      // Keep the spelling the stack list shows when the module is present.
+      const auto* suspect = internal::FindStackSuspectForModule(out, answer.suspect_file);
+      const std::wstring& file = suspect ? suspect->module_filename : answer.suspect_file;
       entry.top_suspect = WideToUtf8(file);
       const auto* candidate = FindActionableCandidateForModule(out, file);
-      if (candidate && !candidate->confidence.empty()) {
-        entry.confidence = WideToUtf8(candidate->confidence);
-      } else if (suspect != out.suspects.end()) {
-        entry.confidence = WideToUtf8(suspect->confidence);
-      } else if (!candidate) {
+      if (!candidate) {
         entry.confidence = QuickAnswerConfidence(answer.likelihood, out.language);
+      } else if (!candidate->confidence.empty()) {
+        entry.confidence = WideToUtf8(candidate->confidence);
+      } else if (suspect) {
+        entry.confidence = WideToUtf8(suspect->confidence);
       }
     }
   } else if (!out.suspects.empty()) {

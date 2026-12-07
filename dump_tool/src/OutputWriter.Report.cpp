@@ -11,6 +11,7 @@
 #include "MemorySnapshot.h"
 #include "ModNames.h"
 #include "SkyrimDiagShared.h"
+#include "SkyrimDiagStringUtil.h"
 #include "ProblematicModules.h"
 #include "NextAction.h"
 #include "OutputWriterInternals.h"
@@ -730,31 +731,47 @@ std::string BuildReportText(
   }
   if (!r.suspects.empty()) {
     const char* source = r.suspects_from_stackwalk ? "callstack" : "stack scan";
-    if (internal::IsFreezeWithNonModuleCause(r.quick_answer)) {
+    const bool freezeWithModule = internal::IsFreezeWithModuleCause(r.quick_answer);
+    const auto* freezeTop = freezeWithModule
+      ? internal::FindStackSuspectForModule(r, r.quick_answer.suspect_file) : nullptr;
+    if (internal::IsFreezeWithNonModuleCause(r.quick_answer) || (freezeWithModule && !freezeTop)) {
       rpt << (en ? "\nModules on the stack (" : "\n스택에서 본 모듈(") << source
           << (en ? ", not cause candidates):\n" : ", 원인 후보 아님):\n");
     } else {
       rpt << (en ? "\nSuspects (" : "\n후보(") << source << "):\n";
     }
-    for (const auto& s : r.suspects) {
-      // The grade shown is the candidate list's (same as the quick answer's
-      // candidate); the callstack-only grade follows when it differs.
-      const auto* candidate = FindActionableCandidateForModule(r, s.module_filename);
-      const bool regraded = candidate && !candidate->confidence.empty() &&
-        candidate->confidence_level != s.confidence_level;
-      rpt << "- [" << WideToUtf8(regraded ? candidate->confidence : s.confidence) << "] "
-          << WideToUtf8(s.module_filename);
+    const auto writeSuspect = [&](const SuspectItem& s) {
+      auto confidence = s.confidence;
+      auto level = s.confidence_level;
+      if (&s == freezeTop) {
+        level = internal::QuickAnswerConfidenceLevel(r.quick_answer.likelihood);
+        confidence = i18n::ConfidenceText(r.language, level);
+      } else if (const auto* candidate = FindActionableCandidateForModule(r, s.module_filename);
+                 candidate && !candidate->confidence.empty() && candidate->confidence_level != level) {
+        level = candidate->confidence_level;
+        confidence = candidate->confidence;
+      }
+      rpt << "- [" << WideToUtf8(confidence) << "] " << WideToUtf8(s.module_filename);
       if (!s.inferred_mod_name.empty()) {
         rpt << " (" << WideToUtf8(s.inferred_mod_name) << ")";
       }
       rpt << " score=" << s.score;
-      if (regraded) {
+      if (level != s.confidence_level) {
         rpt << (en ? " (callstack alone: " : " (콜스택만 보면 ") << WideToUtf8(s.confidence) << ")";
       }
       rpt << "\n";
       rpt << "  " << WideToUtf8(s.reason) << "\n";
       if (!s.module_path.empty()) {
         rpt << "  path=" << WideToUtf8(MaybeRedactPath(s.module_path, redactPaths)) << "\n";
+      }
+    };
+    const auto freezeTopKey = freezeTop ? InvariantLower(freezeTop->module_filename) : std::wstring{};
+    if (freezeTop) {
+      writeSuspect(*freezeTop);
+    }
+    for (const auto& s : r.suspects) {
+      if (freezeTopKey.empty() || InvariantLower(s.module_filename) != freezeTopKey) {
+        writeSuspect(s);
       }
     }
   }
