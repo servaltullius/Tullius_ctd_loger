@@ -706,6 +706,30 @@ const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r, const Evide
   return actionable == r.suspects.end() ? nullptr : &*actionable;
 }
 
+const SuspectItem* FindStackSuspectForModule(const AnalysisResult& r, std::wstring_view filename)
+{
+  const auto wanted = InvariantLower(filename);
+  const auto suspect = std::find_if(r.suspects.begin(), r.suspects.end(), [&](const SuspectItem& s) {
+    return InvariantLower(s.module_filename) == wanted;
+  });
+  return suspect == r.suspects.end() ? nullptr : &*suspect;
+}
+
+i18n::ConfidenceLevel QuickAnswerConfidenceLevel(std::string_view likelihood)
+{
+  using i18n::ConfidenceLevel;
+  if (likelihood == "high") {
+    return ConfidenceLevel::kHigh;
+  }
+  if (likelihood == "medium") {
+    return ConfidenceLevel::kMedium;
+  }
+  if (likelihood == "low") {
+    return ConfidenceLevel::kLow;
+  }
+  return ConfidenceLevel::kUnknown;
+}
+
 std::wstring DialogNamedModuleDisplay(const ModalDialogWaitInfo& modal)
 {
   if (modal.named_mod_name.empty() || modal.named_mod_name == modal.named_module_filename) {

@@ -2,6 +2,8 @@
 #include "JsonValue.h"
 #include "SkyrimDiagHash.h"
 #include "SkyrimDiagLongPath.h"
+#include "SkyrimDiagStringUtil.h"
+#include "Utf.h"
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -25,7 +27,7 @@ namespace {
 
 std::atomic<std::uint64_t> g_historyTempCounter{ 0u };
 
-std::string NormalizeStoredCandidateKey(std::string_view value)
+std::string_view TrimStoredKey(std::string_view value)
 {
   while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) {
     value.remove_prefix(1);
@@ -33,7 +35,12 @@ std::string NormalizeStoredCandidateKey(std::string_view value)
   while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) {
     value.remove_suffix(1);
   }
-  std::string key(value);
+  return value;
+}
+
+std::string NormalizeStoredCandidateKey(std::string_view value)
+{
+  std::string key(TrimStoredKey(value));
   for (char& ch : key) {
     if (ch >= 'A' && ch <= 'Z') {
       ch = static_cast<char>(ch - 'A' + 'a');
@@ -322,32 +329,45 @@ std::vector<ModuleStats> CrashHistory::GetModuleStats(std::size_t lastN) const
   const std::size_t count = (lastN == 0 || lastN > m_entries.size()) ? m_entries.size() : lastN;
   const std::size_t begin = m_entries.size() - count;
 
-  std::unordered_map<std::string, ModuleStats> byModule;
+  struct ModuleTally
+  {
+    ModuleStats stats;
+    std::string_view lastSeen;
+  };
+  std::unordered_map<std::wstring, ModuleTally> byModule;
 
   for (std::size_t i = begin; i < m_entries.size(); ++i) {
     const auto& entry = m_entries[i];
 
-    if (!entry.top_suspect.empty()) {
-      auto& s = byModule[entry.top_suspect];
-      s.module_name = entry.top_suspect;
-      s.as_top_suspect += 1;
-      s.total_crashes = count;
-    }
+    const auto tally = [&](const std::wstring& key, const std::string& spelling) -> ModuleStats& {
+      auto& row = byModule[key];
+      if (row.stats.module_name.empty() || entry.timestamp_utc >= row.lastSeen) {
+        row.stats.module_name = spelling;
+        row.lastSeen = entry.timestamp_utc;
+      }
+      row.stats.total_crashes = count;
+      return row.stats;
+    };
 
+    std::unordered_set<std::wstring> seenInEntry;
     for (const auto& mod : entry.all_suspects) {
       if (mod.empty()) {
         continue;
       }
-      auto& s = byModule[mod];
-      s.module_name = mod;
-      s.total_appearances += 1;
-      s.total_crashes = count;
+      const auto key = InvariantLower(Utf8ToWide(mod));
+      if (seenInEntry.insert(key).second) {
+        tally(key, mod).total_appearances += 1;
+      }
+    }
+    // Prefer the top-suspect spelling when the same entry lists both forms.
+    if (!entry.top_suspect.empty()) {
+      tally(InvariantLower(Utf8ToWide(entry.top_suspect)), entry.top_suspect).as_top_suspect += 1;
     }
   }
 
   result.reserve(byModule.size());
-  for (auto& [_, stats] : byModule) {
-    result.push_back(std::move(stats));
+  for (auto& [_, row] : byModule) {
+    result.push_back(std::move(row.stats));
   }
 
   std::sort(result.begin(), result.end(), [](const ModuleStats& a, const ModuleStats& b) {
@@ -398,7 +418,7 @@ std::vector<BucketCandidateStats> CrashHistory::GetBucketCandidateStats(const st
     std::unordered_set<std::string> seenInEntry;
     if (e.candidate_key_version >= 2u && !e.candidate_keys.empty()) {
       for (const auto& rawKey : e.candidate_keys) {
-        const auto key = NormalizeStoredCandidateKey(rawKey);
+        const auto key = WideToUtf8(InvariantLower(Utf8ToWide(TrimStoredKey(rawKey))));
         if (!key.empty() && seenInEntry.insert(key).second) {
           auto& row = byKey[key];
           row.candidate_key = key;

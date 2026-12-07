@@ -6,12 +6,17 @@ internal static class Program
     {
         if (args.Length != 2)
         {
-            Console.Error.WriteLine("usage: ShareTextFixtureHarness <summary.json> <community|clipboard|cleared|groups|classification|mod-name|suspect-list|confidence>");
+            Console.Error.WriteLine("usage: ShareTextFixtureHarness <summary.json> <mode> (append -ko for Korean UI labels)");
             return 2;
         }
 
         var summaryPath = Path.GetFullPath(args[0]);
         var mode = args[1].Trim().ToLowerInvariant();
+        var isKorean = mode.EndsWith("-ko", StringComparison.Ordinal);
+        if (isKorean)
+        {
+            mode = mode[..^3];
+        }
 
         // The OutputDir the viewer reads from a SkyrimDiagHelper.ini (args[0]).
         if (mode == "ini-outputdir")
@@ -40,7 +45,7 @@ internal static class Program
         }
 
         var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
-        var vm = new MainWindowViewModel(isKorean: false)
+        var vm = new MainWindowViewModel(isKorean)
         {
             CurrentDumpPath = "/tmp/" + Path.GetFileNameWithoutExtension(summaryPath) + ".dmp",
         };

@@ -152,6 +152,10 @@ void TestMainThreadHookWaiter(const AnalysisResult& capture, const std::filesyst
           missing.actionable_candidates.size() == 4u && missing.actionable_candidates.front().module_filename == wait.waiting_module &&
           missing.actionable_candidates[1].status_id == "reference_clue",
     "the wait DLL still leads when absent from the ranked stack list, even with a highly ranked outer caller");
+  const auto evidence = std::ranges::find(missing.evidence, L"Top suspect (callstack-based)", &EvidenceItem::title);
+  Require(evidence != missing.evidence.end() && evidence->confidence_level == ConfidenceLevel::kMedium &&
+            evidence->confidence == L"Medium" && evidence->details.starts_with(L"Community Shaders (CommunityShaders.dll), "),
+    "the callstack evidence leads with the Medium wait candidate even when the ranked stack omits it");
 }
 
 void TestOrdinaryPluginWaitReason(const AnalysisResult& capture)
