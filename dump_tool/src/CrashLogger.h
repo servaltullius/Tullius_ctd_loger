@@ -12,6 +12,15 @@
 
 namespace skydiag::dump_tool {
 
+namespace internal {
+
+std::wstring NormalizeCrashLoggerModuleFilename(std::wstring_view module);
+std::wstring CanonicalizeCrashLoggerModule(
+  std::string_view moduleUtf8,
+  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower);
+
+}  // namespace internal
+
 struct Mo2FolderCache;
 struct Mo2Index;
 
@@ -60,16 +69,11 @@ std::optional<std::string> ReadWholeFileUtf8(
 
 // Parse "PROBABLE CALL STACK:" section and return modules sorted by frequency.
 // canonicalByFilenameLower maps lowercased filename (e.g. "hdtsmp64.dll") to a canonical display filename (e.g. "hdtSMP64.dll").
-// isSystemNamedMod tells a mod named like a Windows DLL (ENB d3d11.dll) from
-// the Windows DLL; an empty function ranks by name alone.
+// rawSignals contains frames parsed from logUtf8. A mod named like a Windows
+// DLL (ENB d3d11.dll) can keep its frame contribution in the module ranking.
 std::vector<std::wstring> ParseCrashLoggerTopModulesFromSignals(
   std::string_view logUtf8,
   const crashlogger_core::CrashLoggerFrameSignals& rawSignals,
   const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower);
-
-std::vector<std::wstring> ParseCrashLoggerTopModules(
-  std::string_view logUtf8,
-  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower,
-  const crashlogger_core::CrashLoggerSystemNamedModFn& isSystemNamedMod);
 
 }  // namespace skydiag::dump_tool

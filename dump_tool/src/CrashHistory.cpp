@@ -1,4 +1,5 @@
 #include "CrashHistory.h"
+#include "FileRead.h"
 #include "JsonValue.h"
 #include "SkyrimDiagHash.h"
 #include "SkyrimDiagLongPath.h"
@@ -138,13 +139,13 @@ std::optional<std::int64_t> ParseUtcSeconds(std::string_view text)
 CrashHistoryLoad CrashHistory::Load(const std::filesystem::path& path)
 {
   try {
-    std::ifstream f(skydiag::PathForIo(path));
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(skydiag::PathForIo(path), /*allowExceptions=*/false);
+    if (!document) {
       std::error_code ec;
       const bool exists = skydiag::ExistsForIo(path, ec);
       return (!exists && !ec) ? CrashHistoryLoad::kMissing : CrashHistoryLoad::kUnreadable;
     }
-    const auto j = nlohmann::json::parse(f, nullptr, /*allow_exceptions=*/false);
+    const auto& j = *document;
     if (j.is_discarded() || !j.is_object() || !j.contains("entries") || !j["entries"].is_array()) {
       return CrashHistoryLoad::kDamaged;
     }

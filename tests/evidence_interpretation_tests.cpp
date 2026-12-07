@@ -304,8 +304,9 @@ void TestEnbD3d11CrashLoggerFramesAreAMod()
 
   const std::unordered_map<std::wstring, std::wstring> noCanonical;
   const auto log = CrashLoggerLogWithD3d11Top("7FF90000");
-  const auto top = skydiag::dump_tool::ParseCrashLoggerTopModules(
-    log, noCanonical, skydiag::dump_tool::CrashLoggerSystemNamedModTest(modules));
+  const auto top = skydiag::dump_tool::ParseCrashLoggerTopModulesFromSignals(
+    log, skydiag::dump_tool::crashlogger_core::ParseCrashLoggerFrameSignalsAscii(
+      log, skydiag::dump_tool::CrashLoggerSystemNamedModTest(modules)), noCanonical);
   Require(!top.empty() && top.front() == L"d3d11.dll", "and ranks first among the log's modules");
 
   // The same frames in the Windows copy stay a system DLL.
@@ -315,9 +316,10 @@ void TestEnbD3d11CrashLoggerFramesAreAMod()
             !windows.crash_logger_first_actionable_probable_eligible,
     "no first actionable frame");
   Require(!windows.crash_logger_probable_streak_eligible, "no streak");
-  Require(skydiag::dump_tool::ParseCrashLoggerTopModules(
-            CrashLoggerLogWithD3d11Top("7FFA0000"), noCanonical,
-            skydiag::dump_tool::CrashLoggerSystemNamedModTest(modules)).empty(),
+  const auto windowsLog = CrashLoggerLogWithD3d11Top("7FFA0000");
+  Require(skydiag::dump_tool::ParseCrashLoggerTopModulesFromSignals(
+            windowsLog, skydiag::dump_tool::crashlogger_core::ParseCrashLoggerFrameSignalsAscii(
+              windowsLog, skydiag::dump_tool::CrashLoggerSystemNamedModTest(modules)), noCanonical).empty(),
     "nor a top module");
   std::error_code ec;
   std::filesystem::remove(logPath, ec);
@@ -526,7 +528,8 @@ void TestCrashLoggerDepthWeightedTopModulesAndHookFrameworkRescan()
     { L"directfault.dll", L"DirectFault.dll" },
     { L"deepcaller.dll", L"DeepCaller.dll" },
   };
-  const auto topModules = skydiag::dump_tool::ParseCrashLoggerTopModules(depthLog, canonical, {});
+  const auto topModules = skydiag::dump_tool::ParseCrashLoggerTopModulesFromSignals(
+    depthLog, skydiag::dump_tool::crashlogger_core::ParseCrashLoggerFrameSignalsAscii(depthLog), canonical);
   Require(topModules.size() == 2u && topModules[0] == L"DirectFault.dll" && topModules[1] == L"DeepCaller.dll",
           "ParseCrashLoggerTopModules must rank depth-0 DirectFault.dll ahead of depth-7..11 DeepCaller.dll");
 

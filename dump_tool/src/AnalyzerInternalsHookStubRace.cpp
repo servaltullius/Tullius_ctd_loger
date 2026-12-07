@@ -27,13 +27,8 @@ HookStubRaceInfo DetectHookStubRace(
 
   // The dump's own memory only: what the stub holds now.
   MinidumpMemoryView ownedMem;
-  const MinidumpMemoryView* memPtr = sharedDumpMemory;
+  const MinidumpMemoryView* memPtr = DumpMemoryOrOwn(sharedDumpMemory, ownedMem, dumpBase, dumpSize, threads);
   if (!memPtr) {
-    if (!ownedMem.Init(dumpBase, dumpSize, &threads)) {
-      return info;
-    }
-    memPtr = &ownedMem;
-  } else if (memPtr->ActiveRanges().empty()) {
     return info;
   }
   const MinidumpMemoryView& mem = *memPtr;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -8,6 +9,30 @@
 #include "Analyzer.h"
 
 namespace skydiag::dump_tool {
+
+namespace internal {
+
+inline bool CandidateHasFamily(const ActionableCandidate& candidate, std::string_view familyId)
+{
+  return std::find(candidate.supporting_families.begin(), candidate.supporting_families.end(), familyId) !=
+         candidate.supporting_families.end();
+}
+
+inline std::wstring PickCandidateName(const ActionableCandidate& candidate)
+{
+  if (!candidate.display_name.empty()) {
+    return candidate.display_name;
+  }
+  if (!candidate.plugin_name.empty()) {
+    return candidate.plugin_name;
+  }
+  if (!candidate.mod_name.empty()) {
+    return candidate.mod_name;
+  }
+  return candidate.module_filename;
+}
+
+}  // namespace internal
 
 struct CandidateSignal
 {

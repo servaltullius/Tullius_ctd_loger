@@ -1,10 +1,10 @@
 #include "GraphicsInjectionDiag.h"
+#include "FileRead.h"
 #include "MinidumpUtil.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cwctype>
-#include <fstream>
 #include <iterator>
 #include <string_view>
 #include <unordered_set>
@@ -35,21 +35,6 @@ std::vector<std::wstring> ParseStringArrayAsWideLower(const nlohmann::json& j)
   return out;
 }
 
-i18n::ConfidenceLevel ParseConfidenceLevel(std::string_view s)
-{
-  const std::string lower = AsciiLower(s);
-  if (lower == "high") {
-    return i18n::ConfidenceLevel::kHigh;
-  }
-  if (lower == "medium") {
-    return i18n::ConfidenceLevel::kMedium;
-  }
-  if (lower == "low") {
-    return i18n::ConfidenceLevel::kLow;
-  }
-  return i18n::ConfidenceLevel::kUnknown;
-}
-
 bool HasAny(const std::unordered_set<std::wstring>& present, const std::vector<std::wstring>& requiredAny)
 {
   if (requiredAny.empty()) {
@@ -78,11 +63,11 @@ bool HasAll(const std::unordered_set<std::wstring>& present, const std::vector<s
 bool GraphicsInjectionDiag::LoadRules(const std::filesystem::path& jsonPath)
 {
   try {
-    std::ifstream f(jsonPath);
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(jsonPath, /*allowExceptions=*/true);
+    if (!document) {
       return false;
     }
-    const auto j = nlohmann::json::parse(f, nullptr, true);
+    const auto& j = *document;
     if (!j.is_object()) {
       return false;
     }
@@ -230,7 +215,7 @@ std::optional<GraphicsDiagResult> GraphicsInjectionDiag::Diagnose(
     out.rule_id = rule.id;
     out.cause = useKorean ? rule.cause_ko : rule.cause_en;
     out.recommendations = useKorean ? rule.recommendations_ko : rule.recommendations_en;
-    out.confidence_level = ParseConfidenceLevel(rule.confidence);
+    out.confidence_level = i18n::ParseConfidenceLevelAscii(rule.confidence);
     out.confidence = std::wstring(i18n::ConfidenceLabel(
       useKorean ? i18n::Language::kKorean : i18n::Language::kEnglish,
       out.confidence_level));

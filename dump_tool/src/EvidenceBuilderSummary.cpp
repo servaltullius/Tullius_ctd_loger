@@ -1,4 +1,5 @@
 #include "EvidenceBuilderPrivate.h"
+#include "AnalyzerInternals.h"
 #include "EvidenceBuilderEvidencePipeline.h"
 
 #include <algorithm>
@@ -86,7 +87,7 @@ std::wstring SecondFaultLocation(const AnalysisResult& r)
     return {};
   }
   const auto& second = *r.incident_second_fault;
-  return second.module_plus_offset.empty() ? Hex64(second.address) : second.module_plus_offset;
+  return second.module_plus_offset.empty() ? WideHexUpper(second.address) : second.module_plus_offset;
 }
 
 std::wstring SecondFaultThread(const AnalysisResult& r, bool en)
@@ -105,7 +106,7 @@ std::wstring SecondFaultLeadDetails(const AnalysisResult& r, bool en)
   const auto& second = *r.incident_second_fault;
   const auto thread = SecondFaultThread(r, en);
   const auto interval = SecondFaultInterval(r, en);
-  const auto earlier = r.fault_module_plus_offset.empty() ? Hex64(r.exc_addr) : r.fault_module_plus_offset;
+  const auto earlier = r.fault_module_plus_offset.empty() ? WideHexUpper(r.exc_addr) : r.fault_module_plus_offset;
   const auto file = Utf8ToWide(second.dump_filename);
   const auto logFile = std::filesystem::path(r.crash_logger_log_path).filename().wstring();
   // With another crash in the Crash Logger log, B only may have ended the game.
@@ -178,38 +179,14 @@ bool CandidateHasObjectRefSupport(const ActionableCandidate& candidate)
   return CandidateHasFamily(candidate, "crash_logger_object_ref");
 }
 
-bool CandidateHasScorableFirstChanceSupport(const AnalysisResult& r, const ActionableCandidate& candidate)
-{
-  return CandidateHasFamily(candidate, "first_chance_context") &&
-         HasScorableFirstChanceContext(r.first_chance_summary);
-}
-
-bool CandidateHasScorableHistorySupport(const AnalysisResult& r, const ActionableCandidate& candidate)
-{
-  return CandidateHasFamily(candidate, "history_repeat") &&
-         (r.history_correlation.count > 1 || !r.bucket_candidate_repeats.empty());
-}
-
 bool CandidateHasResourceSupport(const ActionableCandidate& candidate)
 {
   return CandidateHasFamily(candidate, "resource_provider");
 }
 
-std::wstring JoinWaitPath(const std::vector<std::wstring>& names)
-{
-  std::wstring out;
-  for (const auto& name : names) {
-    if (!out.empty()) {
-      out += L", ";
-    }
-    out += name;
-  }
-  return out;
-}
-
 std::wstring DescribeBlockedPlugin(const MainThreadWaitInfo& wait)
 {
-  return wait.blocked_mod_name.empty() ? wait.blocked_module : (wait.blocked_mod_name + L" (" + wait.blocked_module + L")");
+  return NameWithFile(wait.blocked_mod_name, wait.blocked_module);
 }
 
 // "was waiting inside" / "코드 안에서 대기 중이었습니다" and so on.
@@ -240,12 +217,12 @@ std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang,
           L") 안에서 대기 중이었습니다. 스택에서 보이는 모듈보다는 GPU 쪽(드라이버 자체, ENB·ReShade·업스케일러·셰이더 모드 같은 "
           L"그래픽 모드, 비디오 메모리)을 가리킵니다. (신뢰도: " + conf + L")");
   }
-  const std::wstring path = wait.path_modules.empty() ? std::wstring{} : JoinWaitPath(wait.path_modules);
+  const std::wstring path = wait.path_modules.empty() ? std::wstring{} : JoinCommaSeparated(wait.path_modules);
   if (HasCallPathGameThread(wait)) {
     // Engine code was running on that thread; the plugins below it only
     // started the call (kCallPathPluginDepth).
     const std::wstring tid = std::to_wstring(wait.blocked_thread_tid);
-    const std::wstring below = wait.blocked_path_modules.empty() ? std::wstring{} : JoinWaitPath(wait.blocked_path_modules);
+    const std::wstring below = wait.blocked_path_modules.empty() ? std::wstring{} : JoinCommaSeparated(wait.blocked_path_modules);
     return en
       ? (L"The game main thread was waiting inside the game engine (" + wait.waiting_module + api +
           L") for another game thread to finish. That thread (tid " + tid + L") was running game engine code (top: " +
@@ -324,7 +301,7 @@ std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang,
   const std::wstring where = wait.waiting_module.empty()
     ? wait.wait_api
     : (wait.waiting_module + (wait.wait_api.empty() ? std::wstring{} : (L", " + wait.wait_api)));
-  const std::wstring path = wait.path_modules.empty() ? std::wstring{} : JoinWaitPath(wait.path_modules);
+  const std::wstring path = wait.path_modules.empty() ? std::wstring{} : JoinCommaSeparated(wait.path_modules);
   // A confirmed owner inside the graphics driver points at the GPU side.
   const bool ownerInGraphics = IsLockOwnerInGraphicsStack(owner);
   return en
@@ -363,7 +340,7 @@ std::wstring DescribeCrashLoggerThreadDumpDeadlock(const AnalysisResult& r, i18n
   const std::wstring conf =
     ConfidenceText(lang, CrashLoggerThreadDumpDeadlockConfidence(owner, r.crash_logger_thread_dump_deadlock));
   const auto& path = r.main_thread_wait.path_modules;
-  const std::wstring mods = path.empty() ? std::wstring{} : JoinWaitPath(path);
+  const std::wstring mods = path.empty() ? std::wstring{} : JoinCommaSeparated(path);
   return en
     ? (L"Crash Logger's thread dump deadlocked and froze the game. It suspended " + DescribeLockOwnerThread(owner, en) +
         L" and then appears to have needed, while reading PDB symbols, a lock that suspended thread held, so it never "
@@ -386,7 +363,7 @@ std::wstring DescribeEngineSpinNan(const AnalysisResult& r, i18n::Language lang,
   const auto& spin = r.engine_spin;
   const std::wstring conf = ConfidenceText(lang, i18n::ConfidenceLevel::kMedium);
   const std::wstring reg(spin.nan_register.begin(), spin.nan_register.end());  // ASCII
-  const std::wstring mods = spin.call_path_modules.empty() ? std::wstring{} : JoinWaitPath(spin.call_path_modules);
+  const std::wstring mods = spin.call_path_modules.empty() ? std::wstring{} : JoinCommaSeparated(spin.call_path_modules);
   const std::wstring who = spin.is_main_thread
     ? (en ? std::wstring(L"The main thread") : std::wstring(L"메인 스레드"))
     : (en ? (L"Game thread " + std::to_wstring(spin.tid)) : (L"게임 스레드 " + std::to_wstring(spin.tid)));
@@ -490,9 +467,7 @@ std::wstring DescribeModalDialogWait(const ModalDialogWaitInfo& modal, i18n::Lan
     : i18n::ConfidenceLevel::kMedium;
   const std::wstring conf = ConfidenceText(lang, level);
   const std::wstring title = modal.dialog_title.empty() ? std::wstring{} : (L" \"" + modal.dialog_title + L"\"");
-  const std::wstring caller = !modal.caller_inferred_mod_name.empty()
-    ? (modal.caller_inferred_mod_name + L" (" + modal.caller_module_filename + L")")
-    : modal.caller_module_filename;
+  const std::wstring caller = NameWithFile(modal.caller_inferred_mod_name, modal.caller_module_filename);
 
   std::wstring owner;
   if (modal.caller_kind == "plugin" && !caller.empty()) {
@@ -556,28 +531,13 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
 
   const bool hasSuspect = !r.suspects.empty();
   const SuspectItem* topSuspect = hasSuspect ? &r.suspects[0] : nullptr;
-  const SuspectItem* firstNonHookSuspect = nullptr;
-  if (hasSuspect) {
-    for (const auto& s : r.suspects) {
-      if (IsActionableSuspect(s)) {
-        firstNonHookSuspect = &s;
-        break;
-      }
-    }
-  }
-
-  auto suspectDisplayName = [&](const SuspectItem& s) {
-    if (!s.inferred_mod_name.empty()) {
-      return s.inferred_mod_name + L" (" + s.module_filename + L")";
-    }
-    return s.module_filename;
-  };
+  const SuspectItem* firstNonHookSuspect = FirstActionableSuspect(r);
 
   std::wstring suspectWho;
   std::wstring suspectConf;
   if (topSuspect) {
     suspectConf = topSuspect->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : topSuspect->confidence;
-    suspectWho = suspectDisplayName(*topSuspect);
+    suspectWho = NameWithFile(topSuspect->inferred_mod_name, topSuspect->module_filename);
   }
 
   std::wstring nonHookSuspectWho;
@@ -585,7 +545,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
   if (firstNonHookSuspect) {
     nonHookSuspectConf =
       firstNonHookSuspect->confidence.empty() ? ConfidenceText(lang, i18n::ConfidenceLevel::kMedium) : firstNonHookSuspect->confidence;
-    nonHookSuspectWho = suspectDisplayName(*firstNonHookSuspect);
+    nonHookSuspectWho = NameWithFile(firstNonHookSuspect->inferred_mod_name, firstNonHookSuspect->module_filename);
   }
   // A crash names a stack suspect at the grade of its actionable candidate
   // (CrashSuspectLevel), as the quick answer does; a freeze keeps the stack grade.
@@ -603,20 +563,8 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     : ConfidenceText(lang, topCandidate ? topCandidate->confidence_level : i18n::ConfidenceLevel::kUnknown);
   const bool topCandidateHasFrame = topCandidate && CandidateHasFrameSupport(*topCandidate);
   const bool topCandidateHasObjectRef = topCandidate && CandidateHasFamily(*topCandidate, "crash_logger_object_ref");
-  const bool topCandidateBackedByFrame =
-    topCandidate &&
-    ((r.crash_logger_direct_fault_eligible &&
-      CandidateMatchesModule(*topCandidate, r.crash_logger_direct_fault_module)) ||
-     (r.crash_logger_first_actionable_probable_eligible &&
-      CandidateMatchesModule(*topCandidate, r.crash_logger_first_actionable_probable_module)) ||
-     (r.crash_logger_probable_streak_eligible &&
-      CandidateMatchesModule(*topCandidate, r.crash_logger_probable_streak_module)));
-  const bool topCandidateIsActionableNonHookDll =
-    topCandidate &&
-    !topCandidate->module_filename.empty() &&
-    !minidump::IsKnownHookFramework(topCandidate->module_filename) &&
-    !DumpModuleIsSystemish(r, topCandidate->module_filename) &&
-    !minidump::IsGameExeModule(topCandidate->module_filename);
+  const bool topCandidateBackedByFrame = topCandidate && CandidateBackedByCrashLoggerFrame(r, *topCandidate);
+  const bool topCandidateIsActionableNonHookDll = topCandidate && IsActionableDllCandidate(r, *topCandidate);
 
   std::wstring who;
   if (!r.inferred_mod_name.empty()) {
@@ -679,9 +627,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
   } else if (r.hook_stub_race.detected) {
     // ADR-0016: the dump shows the hook stub complete where the CPU ran int3.
     const auto& race = r.hook_stub_race;
-    const std::wstring owner = race.target_mod_name.empty()
-      ? race.target_module
-      : (race.target_mod_name + L" (" + race.target_module + L")");
+    const std::wstring owner = NameWithFile(race.target_mod_name, race.target_module);
     summary = en
       ? (L"A hook into " + owner + L" was being installed while the game ran: another thread took the patched "
          L"call before the jump code was complete and hit its unwritten bytes (int3). The mod that jump goes to "
@@ -692,8 +638,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     // CrashLogger is on the hook-framework list, but a fault inside it is a
     // secondary fault from its memory probes while it reported another crash
     // (the [Interpretation] recommendation says the same).
-    const std::wstring faultLower = minidump::WideLower(r.fault_module_filename);
-    const bool faultIsCrashLogger = faultLower == L"crashlogger.dll" || faultLower == L"crashloggersse.dll";
+    const bool faultIsCrashLogger = IsCrashLoggerModuleName(r.fault_module_filename);
     const std::wstring frameworkLabel = faultIsCrashLogger
       ? (en ? L"Crash Logger itself" : L"Crash Logger 자체")
       : (en ? L"known hook framework" : L"알려진 훅 프레임워크");
@@ -1163,14 +1108,14 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
   } else {
     if (isHangLike) {
       const auto* freezeSuspect = FindFreezeDisplaySuspect(r, ctx);
-      const std::wstring freezeSuspectWho = freezeSuspect ? suspectDisplayName(*freezeSuspect) : std::wstring{};
+      const std::wstring freezeSuspectWho = freezeSuspect ? NameWithFile(freezeSuspect->inferred_mod_name, freezeSuspect->module_filename) : std::wstring{};
       std::wstring hangPrefix = en ? L"Likely a freeze/infinite loading." : L"프리징/무한로딩으로 추정됩니다.";
       if (wct && wct->has_capture && wct->thresholdSec > 0u) {
         // No fixed buffer: the capture kind and heartbeat age come from the
         // dump's WCT stream and have no length limit.
         // Hang-like can also come from a WCT cycle alone, under the threshold.
         const bool overThreshold = wct->secondsSinceHeartbeat >= static_cast<double>(wct->thresholdSec);
-        hangPrefix = (en ? L"Hang detected (capture=" : L"프리징 감지(capture=") + ToWideAscii(wct->capture_kind) +
+        hangPrefix = (en ? L"Hang detected (capture=" : L"프리징 감지(capture=") + WidenBytes(wct->capture_kind) +
           L", heartbeatAge=" + FormatDecimal(wct->secondsSinceHeartbeat, 1) +
           (overThreshold ? L"s >= " : (en ? L"s, threshold " : L"s, 기준 ")) + std::to_wstring(wct->thresholdSec) +
           L"s).";
@@ -1257,9 +1202,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         // The helper's record names whose hook the freed code was (ADR-0024).
         const auto& freed = r.freed_hook;
         const std::wstring freedCaller = FaultCallSiteModule(r);
-        const std::wstring owner = freed.owner_mod_name.empty()
-          ? freed.owner_module
-          : (freed.owner_mod_name + L" (" + freed.owner_module + L")");
+        const std::wstring owner = NameWithFile(freed.owner_mod_name, freed.owner_module);
         summary = en
           ? (L"The crash jumped into a hook of " + owner + L" after it had been freed (recorded while the game ran)." +
               (freedCaller.empty() ? std::wstring{} : (L" " + freedCaller + L" called it after it was freed.")) +
@@ -1299,15 +1242,15 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         : (en ? (L" Its fix (" + sig.fix_module + L") was already loaded when this happened.")
               : (L" 이를 고치는 파일(" + sig.fix_module + L")이 이때 이미 로드되어 있었습니다."));
       return en
-        ? (L"Known root-cause pattern [" + ToWideAscii(sig.id) + L"]: " + sig.cause + fixLoaded +
+        ? (L"Known root-cause pattern [" + WidenBytes(sig.id) + L"]: " + sig.cause + fixLoaded +
            L" (Root-cause confidence: " + sig.confidence + L"). " + summary)
-        : (L"알려진 근본 원인 패턴 [" + ToWideAscii(sig.id) + L"]: " + sig.cause + fixLoaded +
+        : (L"알려진 근본 원인 패턴 [" + WidenBytes(sig.id) + L"]: " + sig.cause + fixLoaded +
            L" (근본 원인 신뢰도: " + sig.confidence + L"). " + summary);
     }
     return en
-      ? (L"Known crash mechanism [" + ToWideAscii(sig.id) + L"]: " + sig.cause +
+      ? (L"Known crash mechanism [" + WidenBytes(sig.id) + L"]: " + sig.cause +
          L" (Pattern-match confidence: " + sig.confidence + L"). Root-cause assessment: " + summary)
-      : (L"알려진 크래시 메커니즘 [" + ToWideAscii(sig.id) + L"]: " + sig.cause +
+      : (L"알려진 크래시 메커니즘 [" + WidenBytes(sig.id) + L"]: " + sig.cause +
          L" (패턴 일치 신뢰도: " + sig.confidence + L"). 근본 원인 후보 판단: " + summary);
   }
 

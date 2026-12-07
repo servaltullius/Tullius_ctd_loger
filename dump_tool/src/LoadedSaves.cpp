@@ -1,6 +1,6 @@
 #include "LoadedSaves.h"
+#include "FileRead.h"
 
-#include <fstream>
 
 #include <nlohmann/json.hpp>
 
@@ -19,11 +19,11 @@ std::vector<LoadedSave> ReadLoadedSaves(const std::filesystem::path& path)
 {
   std::vector<LoadedSave> loads;
   try {
-    std::ifstream f(skydiag::PathForIo(path));
-    if (!f.is_open()) {
+    const auto document = ReadJsonFile(skydiag::PathForIo(path), /*allowExceptions=*/false);
+    if (!document) {
       return loads;
     }
-    const auto j = nlohmann::json::parse(f, nullptr, /*allow_exceptions=*/false);
+    const auto& j = *document;
     if (j.is_discarded() || JsonValueOr(j, "version", 0u) != 1u || !j.contains("loads") || !j["loads"].is_array()) {
       return loads;
     }

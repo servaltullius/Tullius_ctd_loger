@@ -34,10 +34,4 @@ bool ComputeDumpIdentity(
   DumpIdentity* out,
   std::wstring* err);
 
-bool ReadDumpFileMetadata(
-  void* dumpFileHandle,
-  std::uint64_t* sizeBytes,
-  std::uint64_t* lastWriteTimeUtc100ns,
-  std::wstring* err);
-
 }  // namespace skydiag::dump_tool

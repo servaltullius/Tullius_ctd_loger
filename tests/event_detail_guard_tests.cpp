@@ -4,6 +4,7 @@
 
 #include "SourceGuardTestUtils.h"
 
+using skydiag::tests::source_guard::ExtractFunctionBody;
 using skydiag::tests::source_guard::ReadProjectText;
 
 static void TestEventRowHasDetailField()
@@ -74,7 +75,9 @@ static void TestPluginStoresMenuNameInPayload()
 static void TestAnalyzerExtractsMenuNameFromPayload()
 {
   const auto src = ReadProjectText("dump_tool/src/AnalyzerInternals.cpp");
-  assert(src.find("menuBuf") != std::string::npos);
+  const auto detail = ExtractFunctionBody(src, "std::wstring FormatEventDetail(");
+  const auto menu = ExtractFunctionBody(detail, "case EventType::kMenuClose: {");
+  assert(menu.find("DecodePackedShortText(b, c, d)") != std::string::npos);
 }
 
 int main()

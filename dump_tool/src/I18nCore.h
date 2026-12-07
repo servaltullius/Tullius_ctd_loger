@@ -37,6 +37,17 @@ inline std::string AsciiLower(std::string_view s)
   return out;
 }
 
+inline std::wstring WideAsciiLower(std::wstring_view value)
+{
+  std::wstring out(value);
+  for (auto& ch : out) {
+    if (ch >= L'A' && ch <= L'Z') {
+      ch = static_cast<wchar_t>(ch + (L'a' - L'A'));
+    }
+  }
+  return out;
+}
+
 inline Language ParseLanguageTokenAscii(std::string_view token)
 {
   const std::string t = AsciiLower(token);
@@ -56,6 +67,25 @@ enum class ConfidenceLevel : std::uint8_t {
   kLow = 3,
 };
 
+inline ConfidenceLevel ConfidenceLevelFromLower(std::string_view lower)
+{
+  if (lower == "high") {
+    return ConfidenceLevel::kHigh;
+  }
+  if (lower == "medium") {
+    return ConfidenceLevel::kMedium;
+  }
+  if (lower == "low") {
+    return ConfidenceLevel::kLow;
+  }
+  return ConfidenceLevel::kUnknown;
+}
+
+inline ConfidenceLevel ParseConfidenceLevelAscii(std::string_view value)
+{
+  return ConfidenceLevelFromLower(AsciiLower(value));
+}
+
 inline std::wstring_view ConfidenceLabel(Language lang, ConfidenceLevel level)
 {
   if (lang == Language::kEnglish) {
@@ -73,16 +103,6 @@ inline std::wstring_view ConfidenceLabel(Language lang, ConfidenceLevel level)
     case ConfidenceLevel::kLow: return L"낮음";
     default: return L"(알 수 없음)";
   }
-}
-
-inline std::wstring_view LanguageLabel(Language lang)
-{
-  return (lang == Language::kKorean) ? L"한국어" : L"English";
-}
-
-inline std::wstring_view LanguageCode(Language lang)
-{
-  return (lang == Language::kKorean) ? L"ko" : L"en";
 }
 
 // Convenience: return ConfidenceLabel as owning wstring (replaces duplicated ConfidenceText helpers).

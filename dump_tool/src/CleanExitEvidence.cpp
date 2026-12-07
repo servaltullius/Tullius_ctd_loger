@@ -1,7 +1,8 @@
 #include "CleanExitEvidence.h"
 
 #include "Analyzer.h"
-#include "OutputWriterInternals.h"
+#include "JsonValue.h"
+#include "FileRead.h"
 #include "SkyrimDiagLongPath.h"
 #include "Utf.h"
 #include "SkyrimDiagStringUtil.h"
@@ -32,15 +33,13 @@ bool HasEvidenceFilename(const std::filesystem::path& path)
          name.ends_with(L".json");
 }
 
-bool ReadUnsigned(const nlohmann::json& root, std::string_view key, std::uint64_t* out)
+bool ReadUnsigned(const nlohmann::json& root, const char* key, std::uint64_t* out)
 {
-  const auto it = root.find(std::string(key));
-  if (it == root.end() || !it->is_number_unsigned()) {
+  const auto value = JsonUnsigned(root, key);
+  if (!value) {
     return false;
   }
-  if (out) {
-    *out = it->get<std::uint64_t>();
-  }
+  *out = *value;
   return true;
 }
 
@@ -161,7 +160,7 @@ bool TryConsumeCleanExitEvidence(
       }
 
       std::string text;
-      if (!internal::output_writer::ReadTextFileUtf8(entry.path(), &text)) {
+      if (!ReadTextFileUtf8(skydiag::PathForIo(entry.path()), &text)) {
         continue;
       }
       const auto root = nlohmann::json::parse(text, nullptr, false);

@@ -324,22 +324,14 @@ std::vector<DumpObject> ReadDumpObjects(
   const internal::stackwalk_internal::MinidumpMemoryView* sharedDumpMemory)
 {
   internal::stackwalk_internal::MinidumpMemoryView ownedMemory;
-  const internal::stackwalk_internal::MinidumpMemoryView* memoryPtr = sharedDumpMemory;
+  const internal::stackwalk_internal::MinidumpMemoryView* memoryPtr = internal::stackwalk_internal::DumpMemoryOrOwn(sharedDumpMemory, ownedMemory, dumpBase, dumpSize, threads);
   if (!memoryPtr) {
-    if (!ownedMemory.Init(dumpBase, dumpSize, &threads)) {
-      return {};
-    }
-    memoryPtr = &ownedMemory;
-  } else if (memoryPtr->ActiveRanges().empty()) {
     return {};
   }
   const auto& memory = *memoryPtr;
   // Dump memory only: the local module files must not stand in for what the
   // game held at the crash.
-  const auto read = [&memory](std::uint64_t address, void* destination, std::size_t size) {
-    std::size_t got = 0;
-    return memory.ReadDump(address, destination, size, got) && got == size;
-  };
+  const auto read = internal::stackwalk_internal::DumpOnlyReader(memory);
 
   std::vector<DumpObject> objects;
   std::unordered_map<std::uint64_t, std::size_t> indexByObject;
@@ -386,21 +378,13 @@ std::optional<DumpObject> ReadDumpFormById(
     return std::nullopt;
   }
   internal::stackwalk_internal::MinidumpMemoryView ownedMemory;
-  const internal::stackwalk_internal::MinidumpMemoryView* memoryPtr = sharedDumpMemory;
+  const internal::stackwalk_internal::MinidumpMemoryView* memoryPtr = internal::stackwalk_internal::DumpMemoryOrOwn(sharedDumpMemory, ownedMemory, dumpBase, dumpSize, threads);
   if (!memoryPtr) {
-    if (!ownedMemory.Init(dumpBase, dumpSize, &threads)) {
-      return std::nullopt;
-    }
-    memoryPtr = &ownedMemory;
-  } else if (memoryPtr->ActiveRanges().empty()) {
     return std::nullopt;
   }
   const auto& memory = *memoryPtr;
   // Dump memory only, as ReadDumpObjects.
-  const auto read = [&memory](std::uint64_t address, void* destination, std::size_t size) {
-    std::size_t got = 0;
-    return memory.ReadDump(address, destination, size, got) && got == size;
-  };
+  const auto read = internal::stackwalk_internal::DumpOnlyReader(memory);
   const auto form = skydiag::form_map::FindForm(read, allFormsSlot, formId);
   if (!form) {
     return std::nullopt;

@@ -1,4 +1,5 @@
 #include "EvidenceBuilderPrivate.h"
+#include "EvidenceBuilderEvidencePipeline.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -48,9 +49,8 @@ void PopulateFrameSignalCandidate(const AnalysisResult& r, std::wstring_view mod
       continue;
     }
 
-    signal->candidate_key = CanonicalCandidateKey(
-      !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename);
     signal->display_name = !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename;
+    signal->candidate_key = CanonicalCandidateKey(signal->display_name);
     signal->mod_name = suspect.inferred_mod_name;
     signal->module_filename = suspect.module_filename;
     return;
@@ -153,20 +153,6 @@ std::uint32_t HistoryWeight(std::size_t priorCount)
   return 0u;
 }
 
-bool HasDenseFirstChanceLoadingWindow(const FirstChanceSummary& summary)
-{
-  return summary.recent_count >= 3u &&
-         summary.loading_window_count >= 2u &&
-         summary.loading_window_count * 2u >= summary.recent_count;
-}
-
-bool HasScorableFirstChanceContext(const FirstChanceSummary& summary)
-{
-  return summary.has_context &&
-         !summary.recent_non_system_modules.empty() &&
-         (summary.repeated_signature_count > 0u || HasDenseFirstChanceLoadingWindow(summary));
-}
-
 std::uint32_t FirstChanceWeight(const FirstChanceSummary& summary)
 {
   if (summary.repeated_signature_count > 0u) {
@@ -238,8 +224,8 @@ void AddStackSignals(const AnalysisResult& r, const EvidenceBuildContext& ctx, s
 
     CandidateSignal signal{};
     signal.family_id = "actionable_stack";
-    signal.candidate_key = CanonicalCandidateKey(!suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename);
     signal.display_name = !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename;
+    signal.candidate_key = CanonicalCandidateKey(signal.display_name);
     signal.mod_name = suspect.inferred_mod_name;
     signal.module_filename = suspect.module_filename;
     signal.detail = ctx.en
@@ -400,9 +386,8 @@ void AddHangThreadGroupSignal(const AnalysisResult& r, bool en, std::vector<Cand
   signal.module_filename = consensus.module_filename;
   for (const auto& suspect : r.suspects) {
     if (skydiag::WideLower(suspect.module_filename) == skydiag::WideLower(consensus.module_filename)) {
-      signal.candidate_key = CanonicalCandidateKey(
-        !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename);
       signal.display_name = !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename;
+      signal.candidate_key = CanonicalCandidateKey(signal.display_name);
       signal.mod_name = suspect.inferred_mod_name;
       break;
     }
@@ -623,11 +608,11 @@ void AddFirstChanceSignals(
       if (suspectModuleKey != moduleKey && suspectModKey != moduleKey) {
         continue;
       }
-      const auto candidateKey = CanonicalCandidateKey(
-        !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename);
+      const auto& displayName = suspect.inferred_mod_name.empty() ? suspect.module_filename : suspect.inferred_mod_name;
+      const auto candidateKey = CanonicalCandidateKey(displayName);
       AddFirstChanceSignalForCandidate(
         candidateKey,
-        !suspect.inferred_mod_name.empty() ? suspect.inferred_mod_name : suspect.module_filename,
+        displayName,
         L"",
         suspect.inferred_mod_name,
         suspect.module_filename,
@@ -757,9 +742,7 @@ void BuildActionableCandidates(AnalysisResult& r, i18n::Language lang, const Evi
       continue;
     }
 
-    const bool hasStackSupport =
-      std::find(candidate.supporting_families.begin(), candidate.supporting_families.end(), "actionable_stack") !=
-      candidate.supporting_families.end();
+    const bool hasStackSupport = CandidateHasFamily(candidate, "actionable_stack");
     std::wstring ownKey;
     for (const auto& signal : signals) {
       if (signal.family_id == "crash_logger_frame" &&

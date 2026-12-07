@@ -11,13 +11,9 @@
 #include <ShlObj.h>
 
 #include <algorithm>
-#include <cctype>
-#include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <optional>
-#include <sstream>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +22,7 @@ namespace skydiag::dump_tool {
 namespace {
 
 using minidump::WideLower;
+using internal::CanonicalizeCrashLoggerModule;
 using minidump::IsSystemishModule;
 using minidump::IsGameExeModule;
 using minidump::IsExternalSoftwareModule;
@@ -44,10 +41,6 @@ std::wstring CrashLoggerDirectoryKey(const std::filesystem::path& dir)
 
 struct NormalizedCrashLoggerFrameSignals
 {
-  std::wstring direct_fault_module;
-  std::wstring first_actionable_probable_module;
-  std::wstring probable_streak_module;
-  std::uint32_t probable_streak_length = 0;
   std::vector<std::wstring> probable_modules_in_order;
   std::vector<std::size_t> probable_frame_depths;
   std::vector<bool> probable_frame_is_thread_entry_hook;  // ThreadEntryHooks.h
@@ -88,41 +81,11 @@ bool IsKnownArtifactKindMismatch(
   return false;
 }
 
-std::wstring NormalizeCrashLoggerModuleFilename(std::wstring_view module)
-{
-  if (module.empty()) {
-    return {};
-  }
-
-  const std::size_t pathPos = module.find_last_of(L"\\/");
-  if (pathPos == std::wstring_view::npos) {
-    return std::wstring(module);
-  }
-
-  return std::wstring(module.substr(pathPos + 1));
-}
-
-std::wstring CanonicalizeCrashLoggerModule(
-  std::string_view moduleUtf8,
-  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower)
-{
-  const std::wstring module = NormalizeCrashLoggerModuleFilename(Utf8ToWide(std::string(moduleUtf8)));
-  const std::wstring key = WideLower(module);
-  if (const auto it = canonicalByFilenameLower.find(key); it != canonicalByFilenameLower.end()) {
-    return it->second;
-  }
-  return module;
-}
-
 NormalizedCrashLoggerFrameSignals BuildNormalizedCrashLoggerFrameSignals(
   const crashlogger_core::CrashLoggerFrameSignals& raw,
   const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower)
 {
   NormalizedCrashLoggerFrameSignals normalized{};
-  if (!raw.direct_fault_module.empty()) {
-    normalized.direct_fault_module = CanonicalizeCrashLoggerModule(raw.direct_fault_module, canonicalByFilenameLower);
-  }
-
   normalized.probable_modules_in_order.reserve(raw.probable_modules_in_order.size());
   normalized.probable_frame_depths = raw.probable_frame_depths;
   while (normalized.probable_frame_depths.size() < raw.probable_modules_in_order.size()) {
@@ -132,54 +95,9 @@ NormalizedCrashLoggerFrameSignals BuildNormalizedCrashLoggerFrameSignals(
   normalized.probable_frame_is_thread_entry_hook.resize(raw.probable_modules_in_order.size(), false);
   normalized.probable_frame_in_system_named_mod = raw.probable_frame_in_system_named_mod;
   normalized.probable_frame_in_system_named_mod.resize(raw.probable_modules_in_order.size(), false);
-  std::wstring currentLower;
-  std::wstring currentModule;
-  std::uint32_t currentLength = 0;
-  std::size_t prevDepth = 0;
-  bool hasPrevDepth = false;
-  for (std::size_t i = 0; i < raw.probable_modules_in_order.size(); ++i) {
-    std::wstring module = CanonicalizeCrashLoggerModule(raw.probable_modules_in_order[i], canonicalByFilenameLower);
-    normalized.probable_modules_in_order.push_back(module);
-    // A plugin that only wraps the thread's entry is neither actionable nor a streak.
-    const bool threadEntryHook = normalized.probable_frame_is_thread_entry_hook[i];
-    // A mod named like a Windows DLL (review H4) is judged by its frame.
-    const bool systemish =
-      IsSystemishModule(module) && !normalized.probable_frame_in_system_named_mod[i];
-
-    if (normalized.first_actionable_probable_module.empty() &&
-        !threadEntryHook &&
-        !systemish &&
-        !IsExternalSoftwareModule(module) &&
-        !IsGameExeModule(module)) {
-      normalized.first_actionable_probable_module = module;
-    }
-
-    if (threadEntryHook || systemish || IsExternalSoftwareModule(module) || IsGameExeModule(module)) {
-      currentLower.clear();
-      currentModule.clear();
-      currentLength = 0;
-      hasPrevDepth = false;
-      continue;
-    }
-
-    const std::wstring moduleLower = WideLower(module);
-    const std::size_t depth = normalized.probable_frame_depths[i];
-    if (moduleLower == currentLower && hasPrevDepth && depth == prevDepth + 1u) {
-      currentLength++;
-    } else {
-      currentLower = moduleLower;
-      currentModule = module;
-      currentLength = 1;
-    }
-    prevDepth = depth;
-    hasPrevDepth = true;
-
-    if (currentLength > normalized.probable_streak_length) {
-      normalized.probable_streak_length = currentLength;
-      normalized.probable_streak_module = currentModule;
-    }
+  for (const auto& module : raw.probable_modules_in_order) {
+    normalized.probable_modules_in_order.push_back(CanonicalizeCrashLoggerModule(module, canonicalByFilenameLower));
   }
-
   return normalized;
 }
 
@@ -278,28 +196,63 @@ std::uint64_t BestEffortDumpTimestampFileTimeUtc(const std::filesystem::path& du
   return FileTimeToU64(now);
 }
 
-std::optional<std::string> ReadFilePrefixUtf8(const std::filesystem::path& path, std::size_t maxBytes, std::wstring* err)
+enum class LogReadMode { kPrefix, kWhole };
+
+std::optional<std::string> ReadLogBytes(
+  const std::filesystem::path& path, std::uint64_t maxBytes, LogReadMode mode, std::wstring* err)
 {
-  HANDLE file =
-    CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE file = CreateFileW(
+    path.c_str(),
+    GENERIC_READ,
+    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    nullptr,
+    OPEN_EXISTING,
+    FILE_ATTRIBUTE_NORMAL,
+    nullptr);
   if (file == INVALID_HANDLE_VALUE) {
     if (err) *err = L"CreateFileW failed: " + std::to_wstring(GetLastError());
     return std::nullopt;
   }
 
-  std::string out;
-  out.resize(maxBytes);
+  std::size_t bytes = static_cast<std::size_t>(maxBytes);
+  if (mode == LogReadMode::kWhole) {
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(file, &sz) || sz.QuadPart <= 0) {
+      const DWORD le = GetLastError();
+      CloseHandle(file);
+      if (err) *err = L"GetFileSizeEx failed: " + std::to_wstring(le);
+      return std::nullopt;
+    }
+    if (maxBytes > 0u && static_cast<std::uint64_t>(sz.QuadPart) > maxBytes) {
+      CloseHandle(file);
+      if (err) {
+        *err = L"File exceeds size limit (" + std::to_wstring(sz.QuadPart) + L" > " +
+          std::to_wstring(maxBytes) + L" bytes)";
+      }
+      return std::nullopt;
+    }
+    bytes = static_cast<std::size_t>(sz.QuadPart);
+  }
 
-  DWORD got = 0;
-  if (!ReadFile(file, out.data(), static_cast<DWORD>(out.size()), &got, nullptr)) {
-    const DWORD le = GetLastError();
-    CloseHandle(file);
-    if (err) *err = L"ReadFile failed: " + std::to_wstring(le);
-    return std::nullopt;
+  std::string out(bytes, '\0');
+  std::size_t off = 0;
+  while (off < out.size()) {
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(std::min<std::size_t>(out.size() - off, 1u << 20));
+    if (!ReadFile(file, out.data() + off, want, &got, nullptr)) {
+      const DWORD le = GetLastError();
+      CloseHandle(file);
+      if (err) *err = L"ReadFile failed: " + std::to_wstring(le);
+      return std::nullopt;
+    }
+    off += got;
+    if (got == 0 || mode == LogReadMode::kPrefix) {
+      break;
+    }
   }
 
   CloseHandle(file);
-  out.resize(static_cast<std::size_t>(got));
+  out.resize(off);
   if (err) err->clear();
   return out;
 }
@@ -520,6 +473,36 @@ std::optional<std::filesystem::path> TryReadCrashLoggerCrashlogDirFromIni(
 
 }  // namespace
 
+namespace internal {
+
+std::wstring NormalizeCrashLoggerModuleFilename(std::wstring_view module)
+{
+  if (module.empty()) {
+    return {};
+  }
+
+  const std::size_t pathPos = module.find_last_of(L"\\/");
+  if (pathPos == std::wstring_view::npos) {
+    return std::wstring(module);
+  }
+
+  return std::wstring(module.substr(pathPos + 1));
+}
+
+std::wstring CanonicalizeCrashLoggerModule(
+  std::string_view moduleUtf8,
+  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower)
+{
+  const std::wstring module = NormalizeCrashLoggerModuleFilename(Utf8ToWide(std::string(moduleUtf8)));
+  const std::wstring key = WideLower(module);
+  if (const auto it = canonicalByFilenameLower.find(key); it != canonicalByFilenameLower.end()) {
+    return it->second;
+  }
+  return module;
+}
+
+}  // namespace internal
+
 std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   const std::filesystem::path& dumpPath,
   const std::optional<std::filesystem::path>& mo2BaseDir,
@@ -635,7 +618,7 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
       }
 
       std::wstring prefixErr;
-      auto prefix = ReadFilePrefixUtf8(p, std::size_t{256} * 1024u, &prefixErr);
+      auto prefix = ReadLogBytes(p, std::size_t{256} * 1024u, LogReadMode::kPrefix, &prefixErr);
       if (!prefix) {
         continue;
       }
@@ -716,58 +699,7 @@ std::optional<std::string> ReadWholeFileUtf8(
   std::wstring* err,
   std::uint64_t maxBytes)
 {
-  HANDLE file = CreateFileW(
-    path.c_str(),
-    GENERIC_READ,
-    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-    nullptr,
-    OPEN_EXISTING,
-    FILE_ATTRIBUTE_NORMAL,
-    nullptr);
-  if (file == INVALID_HANDLE_VALUE) {
-    if (err) *err = L"CreateFileW failed: " + std::to_wstring(GetLastError());
-    return std::nullopt;
-  }
-
-  LARGE_INTEGER sz{};
-  if (!GetFileSizeEx(file, &sz) || sz.QuadPart <= 0) {
-    const DWORD le = GetLastError();
-    CloseHandle(file);
-    if (err) *err = L"GetFileSizeEx failed: " + std::to_wstring(le);
-    return std::nullopt;
-  }
-  if (maxBytes > 0u && static_cast<std::uint64_t>(sz.QuadPart) > maxBytes) {
-    CloseHandle(file);
-    if (err) {
-      *err = L"File exceeds size limit (" + std::to_wstring(sz.QuadPart) + L" > " +
-        std::to_wstring(maxBytes) + L" bytes)";
-    }
-    return std::nullopt;
-  }
-
-  std::string out;
-  out.resize(static_cast<std::size_t>(sz.QuadPart));
-
-  std::size_t off = 0;
-  while (off < out.size()) {
-    DWORD got = 0;
-    const DWORD want = static_cast<DWORD>(std::min<std::size_t>(out.size() - off, 1u << 20));
-    if (!ReadFile(file, out.data() + off, want, &got, nullptr)) {
-      const DWORD le = GetLastError();
-      CloseHandle(file);
-      if (err) *err = L"ReadFile failed: " + std::to_wstring(le);
-      return std::nullopt;
-    }
-    if (got == 0) {
-      break;
-    }
-    off += got;
-  }
-
-  CloseHandle(file);
-  out.resize(off);
-  if (err) err->clear();
-  return out;
+  return ReadLogBytes(path, maxBytes, LogReadMode::kWhole, err);
 }
 
 std::vector<std::wstring> ParseCrashLoggerTopModulesFromSignals(
@@ -854,17 +786,6 @@ std::vector<std::wstring> ParseCrashLoggerTopModulesFromSignals(
   }
 
   return out;
-}
-
-std::vector<std::wstring> ParseCrashLoggerTopModules(
-  std::string_view logUtf8,
-  const std::unordered_map<std::wstring, std::wstring>& canonicalByFilenameLower,
-  const crashlogger_core::CrashLoggerSystemNamedModFn& isSystemNamedMod)
-{
-  return ParseCrashLoggerTopModulesFromSignals(
-    logUtf8,
-    crashlogger_core::ParseCrashLoggerFrameSignalsAscii(logUtf8, isSystemNamedMod),
-    canonicalByFilenameLower);
 }
 
 }  // namespace skydiag::dump_tool

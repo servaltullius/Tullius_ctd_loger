@@ -147,7 +147,7 @@ void AppendSecondFaultEvidence(AnalysisResult& r, i18n::Language lang)
   }
   const auto& second = *r.incident_second_fault;
   const std::wstring location = second.module_plus_offset.empty()
-    ? internal::Hex64(second.address)
+    ? internal::WideHexUpper(second.address)
     : second.module_plus_offset + (en ? L", from this dump's module list" : L", 이 덤프의 모듈 목록 기준");
   const auto tid = std::to_wstring(second.tid);
   EvidenceItem item{};
@@ -358,7 +358,6 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   ctx.externalSoftware = r.fault_module_external_software;
   ctx.isGameExe = isGameExe;
   ctx.isHookFramework = isHookFramework;
-  ctx.hasSignatureMatch = r.signature_match.has_value();
   ctx.wctSuggestsHang = wctSuggestsHang;
   ctx.hitch = hitch;
   ctx.wct = wct;
