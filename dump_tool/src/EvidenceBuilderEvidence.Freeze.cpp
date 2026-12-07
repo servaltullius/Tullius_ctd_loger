@@ -112,14 +112,10 @@ void BuildHitchAndFreezeEvidence(AnalysisResult& r, i18n::Language lang, const E
   }
 }
 
-void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
-{
-  const bool en = ctx.en;
-  const bool isSnapshotLike = ctx.isSnapshotLike;
-  const bool isManualCapture = ctx.isManualCapture;
-  const bool wctSuggestsHang = ctx.wctSuggestsHang;
-  const auto& wct = ctx.wct;
+namespace {
 
+void AppendMainThreadWaitEvidence(AnalysisResult& r, i18n::Language lang, bool en)
+{
   if (!r.modal_dialog_wait.detected && !r.main_thread_wait.kind.empty() && r.main_thread_wait.kind != "unknown") {
     // ADR-0009: what the frozen main thread was doing, from its top frames.
     const auto& wait = r.main_thread_wait;
@@ -202,7 +198,10 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
       r.evidence.push_back(std::move(callPath));
     }
   }
+}
 
+void AppendEngineAndThreadObjectEvidence(AnalysisResult& r, i18n::Language lang, bool en)
+{
   if (r.engine_spin.nan_detected) {
     const auto& spin = r.engine_spin;
     EvidenceItem e{};
@@ -275,7 +274,10 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
       r.evidence.push_back(std::move(e));
     }
   }
+}
 
+void AppendLockOwnerAndDialogEvidence(AnalysisResult& r, i18n::Language lang, bool en)
+{
   if (!r.modal_dialog_wait.detected && r.main_thread_lock_owner.tid != 0u) {
     const auto& owner = r.main_thread_lock_owner;
     EvidenceItem e{};
@@ -362,6 +364,23 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     e.details = JoinList(parts, parts.size(), L" | ");
     r.evidence.push_back(std::move(e));
   }
+}
+
+}  // namespace
+
+void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
+{
+  const bool en = ctx.en;
+  const bool isSnapshotLike = ctx.isSnapshotLike;
+  const bool isManualCapture = ctx.isManualCapture;
+  const bool wctSuggestsHang = ctx.wctSuggestsHang;
+  const auto& wct = ctx.wct;
+
+  AppendMainThreadWaitEvidence(r, lang, en);
+
+  AppendEngineAndThreadObjectEvidence(r, lang, en);
+
+  AppendLockOwnerAndDialogEvidence(r, lang, en);
 
   if (r.has_wct) {
     EvidenceItem e{};

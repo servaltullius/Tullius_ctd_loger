@@ -2,6 +2,8 @@
 // Build with: clang++ -g -O1 -fsanitize=fuzzer,address \
 //   -I ../dump_tool/src -I ../shared \
 //   fuzz_crashlogger_parser.cpp ../dump_tool/src/CrashLoggerParseCore.cpp \
+//   ../dump_tool/src/CrashLoggerParseFiles.cpp ../dump_tool/src/CrashLoggerParseFrames.cpp \
+//   ../dump_tool/src/CrashLoggerParseObjects.cpp \
 //   -o fuzz_crashlogger_parser
 //
 // Run: ./fuzz_crashlogger_parser corpus/ -max_len=8192

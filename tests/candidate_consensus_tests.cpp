@@ -12,6 +12,7 @@
 #include "SourceGuardTestUtils.h"
 
 using skydiag::tests::source_guard::ReadAllText;
+using skydiag::tests::source_guard::ReadSplitAwareText;
 
 using skydiag::dump_tool::ActionableCandidate;
 using skydiag::dump_tool::BuildCandidateConsensus;
@@ -822,7 +823,7 @@ void TestFirstChanceFamilySourceContract()
 void TestWeakFaultLocationRequiresQualifiedIndependentSupport()
 {
   const auto root = ProjectRoot();
-  const auto source = ReadAllText(root / "dump_tool" / "src" / "EvidenceBuilderUtil.cpp");
+  const auto source = ReadSplitAwareText(root / "dump_tool" / "src" / "EvidenceBuilderUtil.cpp");
   AssertContains(source, "candidate.has_conflict || candidate.status_id == \"conflicting\"",
                  "Fault-location post-processing must preserve explicit conflicts.");
   AssertContains(source, "candidate.cross_validated && hasCrashLoggerObjectRef && hasActionableStack",
@@ -838,7 +839,7 @@ void TestLeadInputsAreComputedOnce()
   for (const char* file : {
          "EvidenceBuilderSummary.cpp", "EvidenceBuilderQuickAnswer.cpp", "EvidenceBuilderRecommendations.cpp",
          "EvidenceBuilderEvidence.Crash.cpp" }) {
-    const auto source = ReadAllText(root / "dump_tool" / "src" / file);
+    const auto source = ReadSplitAwareText(root / "dump_tool" / "src" / file);
     for (const char* call : {
            "IsWeakFaultLocationOnlySuspect(", "IsWeakFaultLocationActionableCandidate(",
            "CandidateHasStandaloneCallstackSupport(" }) {

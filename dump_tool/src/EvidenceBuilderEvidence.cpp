@@ -42,95 +42,8 @@ void AppendDumpCompletenessEvidence(AnalysisResult& r, i18n::Language lang, bool
   r.evidence.push_back(std::move(e));
 }
 
-}  // namespace
-
-void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
+void AppendCrashDiagnosisEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx, bool en)
 {
-  const bool en = ctx.en;
-
-  if (ctx.isFilteredCleanExit) {
-    EvidenceItem e{};
-    e.confidence_level = i18n::ConfidenceLevel::kHigh;
-    e.confidence = ConfidenceText(lang, e.confidence_level);
-    e.title = en
-      ? L"Validated clean-exit quarantine"
-      : L"검증된 정상 종료 격리";
-    e.details = en
-      ? (L"The helper's finalized evidence record matches this dump and its exception/blackbox identity "
-         L"(state=" + Utf8ToWide(r.clean_exit_dump_state) + L", sidecar=" +
-         r.clean_exit_evidence_filename + L").")
-      : (L"헬퍼의 최종 증거 레코드가 이 덤프 및 예외/블랙박스 식별값과 정확히 일치합니다"
-         L"(상태=" + Utf8ToWide(r.clean_exit_dump_state) + L", 사이드카=" +
-         r.clean_exit_evidence_filename + L").");
-    r.evidence.push_back(std::move(e));
-    AppendDumpCompletenessEvidence(r, lang, en);
-    return;
-  }
-
-  if (ctx.isForcedClose) {
-    const auto& fc = r.forced_close;
-    std::wstring request;
-    if (fc.kind == "alt_f4") {
-      request = en ? L"Alt+F4" : L"Alt+F4 입력";
-    } else if (fc.kind == "game_quit") {
-      request = en ? L"quitting from the game's menu" : L"게임 메뉴의 종료 선택";
-    } else if (fc.kind == "forced_quit") {
-      request = en ? L"the game being force-quit (Alt+F4 or similar)" : L"게임 강제 종료(Alt+F4 등)";
-    } else if (fc.kind == "close_message") {
-      request = en ? L"a request to close the game window (WM_CLOSE)" : L"게임 창 닫기 요청(WM_CLOSE)";
-    } else {
-      request = en ? L"closing the game window (X button)" : L"게임 창 닫기(X 버튼 등)";
-    }
-    EvidenceItem e{};
-    e.confidence_level = i18n::ConfidenceLevel::kHigh;
-    e.confidence = ConfidenceText(lang, e.confidence_level);
-    e.title = en ? L"Error during a forced close (not a CTD)" : L"강제 종료 중 오류(CTD 아님)";
-    e.details = en
-      ? (L"The blackbox recorded " + request + L" " + FormatDecimal(fc.seconds_before_crash, 1) +
-         L" s before this error, so it happened while the game was being closed. It is not classified as a CTD and "
-         L"is left out of the crash history and bucket statistics; the analysis below is kept for mod authors.")
-      : (L"블랙박스에 이 오류 " + FormatDecimal(fc.seconds_before_crash, 1) + L"초 전 " + request +
-         L"이 기록돼 있어, 게임을 닫는 과정에서 난 오류입니다. CTD로 분류하지 않고 크래시 이력과 버킷 통계에서 뺍니다. "
-         L"아래 분석은 모드 제작자를 위해 그대로 둡니다.");
-    r.evidence.push_back(std::move(e));
-  }
-
-  if (r.process_exit.detected) {
-    EvidenceItem item{};
-    item.confidence_level = i18n::ConfidenceLevel::kHigh;
-    item.confidence = ConfidenceText(lang, item.confidence_level);
-    item.title = en ? L"Error while the game was closing" : L"게임 종료 중 오류";
-    item.details = en ? L"The crashing thread's call stack contains a Windows process shutdown function."
-                      : L"오류가 난 스레드의 콜스택에 Windows 프로세스 종료 함수가 있습니다.";
-    if (!r.fault_module_filename.empty()) {
-      item.details += (en ? L" Error during cleanup in " : L" 종료 정리 중 오류가 난 곳은 ") +
-        r.fault_module_filename + (en ? L"." : L"입니다.");
-    }
-    r.evidence.push_back(std::move(item));
-    AppendDumpCompletenessEvidence(r, lang, en);
-    return;
-  }
-
-  if (ctx.isSlowShutdown) {
-    // Which quit it was is in the summary sentence's lead (SlowShutdownLead).
-    const std::wstring kind = WidenBytes(r.quit_before_freeze.kind);
-    EvidenceItem e{};
-    e.confidence_level = i18n::ConfidenceLevel::kHigh;
-    e.confidence = ConfidenceText(lang, e.confidence_level);
-    e.title = en ? L"A freeze after the game was told to quit (not a freeze in play)"
-                 : L"게임 종료 뒤의 멈춤(플레이 중 프리징 아님)";
-    e.details = en
-      ? (L"The blackbox recorded the game's quit flag (" + kind +
-         L") before this freeze. The game's main loop ends there, so the game was closing; it is left out of the "
-         L"crash history and bucket statistics, and the analysis below shows what was still running.")
-      : (L"블랙박스에 이 멈춤 전에 게임의 종료 플래그(" + kind +
-         L")가 기록돼 있습니다. 게임의 메인 루프는 거기서 끝나므로 게임이 닫히는 중이었습니다. 크래시 이력과 버킷 "
-         L"통계에서 빼고, 아래 분석은 그때 무엇이 돌고 있었는지 보여 줍니다.");
-    r.evidence.push_back(std::move(e));
-  }
-
-  AppendDumpCompletenessEvidence(r, lang, en);
-
   if (r.earlier_exception.detected && ctx.isCrashLike) {
     // ADR-0039: seen directly on the crashing thread's stack; which of the two
     // modules is at fault is the judgment, hence Medium.
@@ -219,7 +132,10 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     e.details = JoinList(r.missing_masters, 4, L", ");
     r.evidence.push_back(std::move(e));
   }
+}
 
+void AppendSetupAndCaptureEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx, bool en)
+{
   // Context only: SKSE refused these DLLs at startup, so they were not running
   // when the incident happened and never become cause candidates.
   if (r.skse_log.status == "matched" && r.skse_log.issue_count > 0) {
@@ -284,7 +200,10 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     e.details = DescribeSymbolRuntimeEvidence(r, en);
     r.evidence.push_back(std::move(e));
   }
+}
 
+void AppendIncidentStateEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx, bool en)
+{
   if (ctx.hasException) {
     if (auto info = TryExplainExceptionInfo(r, en)) {
       EvidenceItem e{};
@@ -377,17 +296,10 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     e.details = DescribeFirstChanceSupport(r.first_chance_summary, en);
     r.evidence.push_back(std::move(e));
   }
+}
 
-  BuildCrashLoggerEvidence(r, lang, ctx);
-  BuildSuspectEvidence(r, lang, ctx);
-  BuildResourceEvidence(r, lang, ctx);
-  BuildProblematicModuleEvidence(r, lang, ctx);
-  BuildMemoryEvidence(r, lang, ctx);
-  BuildGpuDriverEvidence(r, lang, ctx);
-  BuildDisplayChangeEvidence(r, lang, ctx);
-  BuildHitchAndFreezeEvidence(r, lang, ctx);
-  BuildModuleClassificationEvidence(r, lang, ctx);
-
+void AppendLoadingAndSaveEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx, bool en)
+{
   if (!r.inferred_mod_name.empty()) {
     EvidenceItem e{};
     e.confidence_level = i18n::ConfidenceLevel::kMedium;
@@ -452,6 +364,114 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
     }
     r.evidence.push_back(std::move(e));
   }
+}
+
+}  // namespace
+
+void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
+{
+  const bool en = ctx.en;
+
+  if (ctx.isFilteredCleanExit) {
+    EvidenceItem e{};
+    e.confidence_level = i18n::ConfidenceLevel::kHigh;
+    e.confidence = ConfidenceText(lang, e.confidence_level);
+    e.title = en
+      ? L"Validated clean-exit quarantine"
+      : L"검증된 정상 종료 격리";
+    e.details = en
+      ? (L"The helper's finalized evidence record matches this dump and its exception/blackbox identity "
+         L"(state=" + Utf8ToWide(r.clean_exit_dump_state) + L", sidecar=" +
+         r.clean_exit_evidence_filename + L").")
+      : (L"헬퍼의 최종 증거 레코드가 이 덤프 및 예외/블랙박스 식별값과 정확히 일치합니다"
+         L"(상태=" + Utf8ToWide(r.clean_exit_dump_state) + L", 사이드카=" +
+         r.clean_exit_evidence_filename + L").");
+    r.evidence.push_back(std::move(e));
+    AppendDumpCompletenessEvidence(r, lang, en);
+    return;
+  }
+
+  if (ctx.isForcedClose) {
+    const auto& fc = r.forced_close;
+    std::wstring request;
+    if (fc.kind == "alt_f4") {
+      request = en ? L"Alt+F4" : L"Alt+F4 입력";
+    } else if (fc.kind == "game_quit") {
+      request = en ? L"quitting from the game's menu" : L"게임 메뉴의 종료 선택";
+    } else if (fc.kind == "forced_quit") {
+      request = en ? L"the game being force-quit (Alt+F4 or similar)" : L"게임 강제 종료(Alt+F4 등)";
+    } else if (fc.kind == "close_message") {
+      request = en ? L"a request to close the game window (WM_CLOSE)" : L"게임 창 닫기 요청(WM_CLOSE)";
+    } else {
+      request = en ? L"closing the game window (X button)" : L"게임 창 닫기(X 버튼 등)";
+    }
+    EvidenceItem e{};
+    e.confidence_level = i18n::ConfidenceLevel::kHigh;
+    e.confidence = ConfidenceText(lang, e.confidence_level);
+    e.title = en ? L"Error during a forced close (not a CTD)" : L"강제 종료 중 오류(CTD 아님)";
+    e.details = en
+      ? (L"The blackbox recorded " + request + L" " + FormatDecimal(fc.seconds_before_crash, 1) +
+         L" s before this error, so it happened while the game was being closed. It is not classified as a CTD and "
+         L"is left out of the crash history and bucket statistics; the analysis below is kept for mod authors.")
+      : (L"블랙박스에 이 오류 " + FormatDecimal(fc.seconds_before_crash, 1) + L"초 전 " + request +
+         L"이 기록돼 있어, 게임을 닫는 과정에서 난 오류입니다. CTD로 분류하지 않고 크래시 이력과 버킷 통계에서 뺍니다. "
+         L"아래 분석은 모드 제작자를 위해 그대로 둡니다.");
+    r.evidence.push_back(std::move(e));
+  }
+
+  if (r.process_exit.detected) {
+    EvidenceItem item{};
+    item.confidence_level = i18n::ConfidenceLevel::kHigh;
+    item.confidence = ConfidenceText(lang, item.confidence_level);
+    item.title = en ? L"Error while the game was closing" : L"게임 종료 중 오류";
+    item.details = en ? L"The crashing thread's call stack contains a Windows process shutdown function."
+                      : L"오류가 난 스레드의 콜스택에 Windows 프로세스 종료 함수가 있습니다.";
+    if (!r.fault_module_filename.empty()) {
+      item.details += (en ? L" Error during cleanup in " : L" 종료 정리 중 오류가 난 곳은 ") +
+        r.fault_module_filename + (en ? L"." : L"입니다.");
+    }
+    r.evidence.push_back(std::move(item));
+    AppendDumpCompletenessEvidence(r, lang, en);
+    return;
+  }
+
+  if (ctx.isSlowShutdown) {
+    // Which quit it was is in the summary sentence's lead (SlowShutdownLead).
+    const std::wstring kind = WidenBytes(r.quit_before_freeze.kind);
+    EvidenceItem e{};
+    e.confidence_level = i18n::ConfidenceLevel::kHigh;
+    e.confidence = ConfidenceText(lang, e.confidence_level);
+    e.title = en ? L"A freeze after the game was told to quit (not a freeze in play)"
+                 : L"게임 종료 뒤의 멈춤(플레이 중 프리징 아님)";
+    e.details = en
+      ? (L"The blackbox recorded the game's quit flag (" + kind +
+         L") before this freeze. The game's main loop ends there, so the game was closing; it is left out of the "
+         L"crash history and bucket statistics, and the analysis below shows what was still running.")
+      : (L"블랙박스에 이 멈춤 전에 게임의 종료 플래그(" + kind +
+         L")가 기록돼 있습니다. 게임의 메인 루프는 거기서 끝나므로 게임이 닫히는 중이었습니다. 크래시 이력과 버킷 "
+         L"통계에서 빼고, 아래 분석은 그때 무엇이 돌고 있었는지 보여 줍니다.");
+    r.evidence.push_back(std::move(e));
+  }
+
+  AppendDumpCompletenessEvidence(r, lang, en);
+
+  AppendCrashDiagnosisEvidence(r, lang, ctx, en);
+
+  AppendSetupAndCaptureEvidence(r, lang, ctx, en);
+
+  AppendIncidentStateEvidence(r, lang, ctx, en);
+
+  BuildCrashLoggerEvidence(r, lang, ctx);
+  BuildSuspectEvidence(r, lang, ctx);
+  BuildResourceEvidence(r, lang, ctx);
+  BuildProblematicModuleEvidence(r, lang, ctx);
+  BuildMemoryEvidence(r, lang, ctx);
+  BuildGpuDriverEvidence(r, lang, ctx);
+  BuildDisplayChangeEvidence(r, lang, ctx);
+  BuildHitchAndFreezeEvidence(r, lang, ctx);
+  BuildModuleClassificationEvidence(r, lang, ctx);
+
+  AppendLoadingAndSaveEvidence(r, lang, ctx, en);
 
   BuildWctEvidence(r, lang, ctx);
   BuildHistoryEvidence(r, lang, ctx);

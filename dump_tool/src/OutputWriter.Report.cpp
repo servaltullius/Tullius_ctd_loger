@@ -37,89 +37,89 @@ using skydiag::dump_tool::internal::JoinList;
 using skydiag::dump_tool::internal::output_writer::MaybeRedactPath;
 using skydiag::dump_tool::internal::output_writer::RedactPathsInText;
 
-std::string BuildReportText(
-  const AnalysisResult& r,
-  const nlohmann::json& summary,
-  bool redactPaths)
+namespace {
+
+std::wstring StripRecommendationTag(const std::wstring& recommendation)
 {
-  const bool en = (r.language == i18n::Language::kEnglish);
-  const auto stripRecommendationTag = [](const std::wstring& recommendation) -> std::wstring {
-    if (recommendation.empty() || recommendation.front() != L'[') {
-      return recommendation;
-    }
+  if (recommendation.empty() || recommendation.front() != L'[') {
+    return recommendation;
+  }
 
-    const auto end = recommendation.find(L']');
-    if (end == std::wstring::npos || end + 1 >= recommendation.size()) {
-      return recommendation;
-    }
+  const auto end = recommendation.find(L']');
+  if (end == std::wstring::npos || end + 1 >= recommendation.size()) {
+    return recommendation;
+  }
 
-    std::size_t start = end + 1;
-    while (start < recommendation.size() && iswspace(recommendation[start])) {
-      ++start;
-    }
-    return recommendation.substr(start);
+  std::size_t start = end + 1;
+  while (start < recommendation.size() && iswspace(recommendation[start])) {
+    ++start;
+  }
+  return recommendation.substr(start);
+}
+
+std::wstring BuildCrashLoggerReadingPath(const AnalysisResult& r, bool en)
+{
+  const auto firstActionableFrameText = [&] {
+    return en
+      ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
+      : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
   };
-  const auto buildCrashLoggerReadingPath = [&]() -> std::wstring {
-    const auto firstActionableFrameText = [&] {
-      return en
-        ? (L"Crash Logger frame first (first actionable probable DLL frame): " + r.crash_logger_first_actionable_probable_module)
-        : (L"Crash Logger 프레임 우선(첫 번째 유력 DLL 프레임): " + r.crash_logger_first_actionable_probable_module);
-    };
-    const auto probableStreakText = [&] {
-      return en
-        ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
-           r.crash_logger_probable_streak_module)
-        : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
-           r.crash_logger_probable_streak_module);
-    };
-    if (r.process_exit.detected) {
-      return {};
-    }
-    if (r.crash_logger_direct_fault_eligible && !r.crash_logger_direct_fault_module.empty()) {
-      return en
-        ? (L"Crash Logger frame first (direct DLL fault): " + r.crash_logger_direct_fault_module)
-        : (L"Crash Logger frame 우선 (direct DLL fault): " + r.crash_logger_direct_fault_module);
-    }
-    const bool nearFirstActionable =
-      r.crash_logger_first_actionable_probable_eligible &&
-      !r.crash_logger_first_actionable_probable_module.empty() &&
-      r.crash_logger_first_actionable_probable_depth <= 5u;
-    if (nearFirstActionable) {
-      return firstActionableFrameText();
-    }
-    const bool nearProbableStreak =
-      r.crash_logger_probable_streak_eligible &&
-      !r.crash_logger_probable_streak_module.empty() &&
-      r.crash_logger_probable_streak_length > 0u &&
-      r.crash_logger_probable_streak_start_depth <= 5u;
-    if (nearProbableStreak) {
-      return probableStreakText();
-    }
-    // Cells and worldspaces only say where the player was.
-    for (const auto& topRef : r.crash_logger_object_refs) {
-      if (crashlogger_core::IsLocationObjectTypeAscii(WideToUtf8(topRef.best_object_type))) {
-        continue;
-      }
-      if (!topRef.esp_name.empty()) {
-        return en
-          ? (L"Crash Logger object ref: " + topRef.esp_name)
-          : (L"Crash Logger 오브젝트 참조: " + topRef.esp_name);
-      }
-      break;
-    }
-    if (r.crash_logger_first_actionable_probable_eligible &&
-        !r.crash_logger_first_actionable_probable_module.empty()) {
-      return firstActionableFrameText();
-    }
-    if (r.crash_logger_probable_streak_eligible &&
-        !r.crash_logger_probable_streak_module.empty() &&
-        r.crash_logger_probable_streak_length > 0u) {
-      return probableStreakText();
-    }
+  const auto probableStreakText = [&] {
+    return en
+      ? (L"Crash Logger frame first (probable frame streak x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
+         r.crash_logger_probable_streak_module)
+      : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
+         r.crash_logger_probable_streak_module);
+  };
+  if (r.process_exit.detected) {
     return {};
-  };
+  }
+  if (r.crash_logger_direct_fault_eligible && !r.crash_logger_direct_fault_module.empty()) {
+    return en
+      ? (L"Crash Logger frame first (direct DLL fault): " + r.crash_logger_direct_fault_module)
+      : (L"Crash Logger frame 우선 (direct DLL fault): " + r.crash_logger_direct_fault_module);
+  }
+  const bool nearFirstActionable =
+    r.crash_logger_first_actionable_probable_eligible &&
+    !r.crash_logger_first_actionable_probable_module.empty() &&
+    r.crash_logger_first_actionable_probable_depth <= 5u;
+  if (nearFirstActionable) {
+    return firstActionableFrameText();
+  }
+  const bool nearProbableStreak =
+    r.crash_logger_probable_streak_eligible &&
+    !r.crash_logger_probable_streak_module.empty() &&
+    r.crash_logger_probable_streak_length > 0u &&
+    r.crash_logger_probable_streak_start_depth <= 5u;
+  if (nearProbableStreak) {
+    return probableStreakText();
+  }
+  // Cells and worldspaces only say where the player was.
+  for (const auto& topRef : r.crash_logger_object_refs) {
+    if (crashlogger_core::IsLocationObjectTypeAscii(WideToUtf8(topRef.best_object_type))) {
+      continue;
+    }
+    if (!topRef.esp_name.empty()) {
+      return en
+        ? (L"Crash Logger object ref: " + topRef.esp_name)
+        : (L"Crash Logger 오브젝트 참조: " + topRef.esp_name);
+    }
+    break;
+  }
+  if (r.crash_logger_first_actionable_probable_eligible &&
+      !r.crash_logger_first_actionable_probable_module.empty()) {
+    return firstActionableFrameText();
+  }
+  if (r.crash_logger_probable_streak_eligible &&
+      !r.crash_logger_probable_streak_module.empty() &&
+      r.crash_logger_probable_streak_length > 0u) {
+    return probableStreakText();
+  }
+  return {};
+}
 
-  std::ostringstream rpt;
+void WriteReportHeader(std::ostringstream& rpt, const AnalysisResult& r, bool en, bool redactPaths)
+{
   rpt << (en ? "SkyrimDiag Report\n" : "SkyrimDiag 리포트\n");
   // Players read the first lines: the quick answer comes before any
   // technical metadata, and the rest of the report is the detailed part.
@@ -188,6 +188,10 @@ std::string BuildReportText(
   rpt << (en ? "DIAPath: " : "DIA 경로: ") << WideToUtf8(MaybeRedactPath(r.msdia_path, redactPaths)) << "\n";
   rpt << (en ? "SymbolCacheReady: " : "심볼 캐시 준비: ") << (r.symbol_cache_ready ? "1" : "0") << "\n";
   rpt << (en ? "SymbolRuntimeDegraded: " : "심볼 런타임 저하: ") << (r.symbol_runtime_degraded ? "1" : "0") << "\n";
+}
+
+void WriteIncidentReport(std::ostringstream& rpt, const nlohmann::json& summary, bool en)
+{
   if (summary.contains("incident") && summary["incident"].is_object()) {
     const auto& inc = summary["incident"];
     if (inc.contains("incident_id") && inc["incident_id"].is_string()) {
@@ -274,6 +278,10 @@ std::string BuildReportText(
       }
     }
   }
+}
+
+void WriteInstallContext(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   if (!r.crash_bucket_key.empty()) {
     rpt << (en ? "CrashBucketKey: " : "크래시 버킷 키: ") << WideToUtf8(r.crash_bucket_key) << "\n";
     rpt << (en ? "CrashBucketVersion: " : "크래시 버킷 버전: ") << r.crash_bucket_version << "\n";
@@ -316,6 +324,10 @@ std::string BuildReportText(
         << WideToUtf8(JoinList(diagIds, 8, L", ")) << "\n";
   }
   rpt << "\n";
+}
+
+void WriteExceptionReport(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   // A freeze or a manual capture has no exception: no block of zeros.
   if (r.exc_code != 0u) {
     rpt << "ExceptionCode: 0x" << std::hex << r.exc_code << std::dec << "\n";
@@ -367,6 +379,10 @@ std::string BuildReportText(
       : (en ? "InferredMod: " : "추정 모드: ");
     rpt << label << WideToUtf8(r.inferred_mod_name) << "\n";
   }
+}
+
+void WriteCrashLoggerReport(std::ostringstream& rpt, const AnalysisResult& r, bool en, bool redactPaths)
+{
   if (!r.crash_logger_log_path.empty()) {
     rpt << (en ? "CrashLoggerLog: " : "Crash Logger 로그: ") << WideToUtf8(MaybeRedactPath(r.crash_logger_log_path, redactPaths)) << "\n";
     rpt << (en ? "CrashLoggerPairing: " : "Crash Logger 쌍짓기: ")
@@ -457,15 +473,14 @@ std::string BuildReportText(
       rpt << "  " << WideToUtf8(DescribeDumpObject(object)) << "\n";
     }
   }
-  const auto crashLoggerReadingPath = buildCrashLoggerReadingPath();
-  if (!crashLoggerReadingPath.empty()) {
-    rpt << "CrashLoggerReadingPath: "
-        << WideToUtf8(crashLoggerReadingPath) << "\n";
-  }
+}
+
+void WriteCaptureContext(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   if (const auto next = SelectNextActionIndex(r.recommendations, r.second_fault_note_last);
       next != std::wstring::npos) {
     rpt << "NextAction: "
-        << WideToUtf8(stripRecommendationTag(r.recommendations[next])) << "\n";
+        << WideToUtf8(StripRecommendationTag(r.recommendations[next])) << "\n";
   }
   rpt << "StateFlags: " << r.state_flags << "\n";
   rpt << "HasBlackbox: " << (r.has_blackbox ? "1" : "0") << "\n";
@@ -494,6 +509,10 @@ std::string BuildReportText(
   if (!r.process_exit.detected) {
     rpt << (en ? "SuspectsFromStackwalk: " : "콜스택 기반 후보: ") << (r.suspects_from_stackwalk ? "1" : "0") << "\n";
   }
+}
+
+void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   if (r.freeze_analysis.has_analysis) {
     const auto freezeWct = internal::TryParseWctFreezeSummary(r.wct_json_utf8);
     rpt << "FreezeAnalysis: "
@@ -687,6 +706,21 @@ std::string BuildReportText(
           << " [" << WideToUtf8(candidate.confidence) << "]\n";
     }
   }
+}
+
+// Every line of a detail under its item, not only the first.
+void WriteEvidenceItem(std::ostringstream& rpt, const EvidenceItem& e)
+{
+  rpt << "- [" << WideToUtf8(e.confidence) << "] " << WideToUtf8(e.title) << "\n";
+  std::wstring details = e.details;
+  for (std::size_t at = details.find(L'\n'); at != std::wstring::npos; at = details.find(L'\n', at + 3)) {
+    details.replace(at, 1, L"\n  ");
+  }
+  rpt << "  " << WideToUtf8(details) << "\n";
+}
+
+void WriteEvidenceAndCallstack(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   if (!r.actionable_candidates.empty()) {
     rpt << (en ? "\nActionable candidates:\n" : "\n행동 우선 후보:\n");
     for (const auto& candidate : r.actionable_candidates) {
@@ -697,19 +731,10 @@ std::string BuildReportText(
       rpt << " [" << WideToUtf8(candidate.confidence) << "]\n";
     }
   }
-  // Every line of a detail under its item, not only the first.
-  const auto writeEvidence = [&](const EvidenceItem& e) {
-    rpt << "- [" << WideToUtf8(e.confidence) << "] " << WideToUtf8(e.title) << "\n";
-    std::wstring details = e.details;
-    for (std::size_t at = details.find(L'\n'); at != std::wstring::npos; at = details.find(L'\n', at + 3)) {
-      details.replace(at, 1, L"\n  ");
-    }
-    rpt << "  " << WideToUtf8(details) << "\n";
-  };
   rpt << (en ? "\nEvidence:\n" : "\n근거:\n");
   for (const auto& e : r.evidence) {
     if (!e.setup_note) {
-      writeEvidence(e);
+      WriteEvidenceItem(rpt, e);
     }
   }
   // What to do comes before the long lists it refers to.
@@ -733,6 +758,10 @@ std::string BuildReportText(
       rpt << "  " << WideToUtf8(f) << "\n";
     }
   }
+}
+
+void WriteSuspectsAndResources(std::ostringstream& rpt, const AnalysisResult& r, bool en, bool redactPaths)
+{
   if (!r.suspects.empty()) {
     const char* source = r.suspects_from_stackwalk ? "callstack" : "stack scan";
     const bool freezeWithModule = internal::IsFreezeWithModuleCause(r.quick_answer);
@@ -818,13 +847,17 @@ std::string BuildReportText(
       rpt << "\n";
     }
   }
+}
+
+void WriteSetupNotesAndEvents(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   // About the installation, not this incident: the same on every report.
   if (std::any_of(r.evidence.begin(), r.evidence.end(), [](const EvidenceItem& e) { return e.setup_note; })) {
     rpt << (en ? "\nSetup notes (about the installation; they can repeat on every report):\n"
                : "\n설치 환경 메모(이번 사고보다 설치에 관한 것이라 매번 나올 수 있음):\n");
     for (const auto& e : r.evidence) {
       if (e.setup_note) {
-        writeEvidence(e);
+        WriteEvidenceItem(rpt, e);
       }
     }
   }
@@ -912,6 +945,32 @@ std::string BuildReportText(
       rpt << "  " << WideToUtf8(d) << "\n";
     }
   }
+}
+
+}  // namespace
+
+std::string BuildReportText(
+  const AnalysisResult& r,
+  const nlohmann::json& summary,
+  bool redactPaths)
+{
+  const bool en = (r.language == i18n::Language::kEnglish);
+  std::ostringstream rpt;
+  WriteReportHeader(rpt, r, en, redactPaths);
+  WriteIncidentReport(rpt, summary, en);
+  WriteInstallContext(rpt, r, en);
+  WriteExceptionReport(rpt, r, en);
+  WriteCrashLoggerReport(rpt, r, en, redactPaths);
+  const auto crashLoggerReadingPath = BuildCrashLoggerReadingPath(r, en);
+  if (!crashLoggerReadingPath.empty()) {
+    rpt << "CrashLoggerReadingPath: "
+        << WideToUtf8(crashLoggerReadingPath) << "\n";
+  }
+  WriteCaptureContext(rpt, r, en);
+  WriteFreezeReport(rpt, r, en);
+  WriteEvidenceAndCallstack(rpt, r, en);
+  WriteSuspectsAndResources(rpt, r, en, redactPaths);
+  WriteSetupNotesAndEvents(rpt, r, en);
 
   // The path fields are masked above; this also masks the paths quoted in
   // free text (Crash Logger's exception text, an error dialog, the evidence

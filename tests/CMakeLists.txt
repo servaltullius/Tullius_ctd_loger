@@ -60,6 +60,9 @@ add_test(NAME skydiag_helper_ini_text_tests COMMAND skydiag_helper_ini_text_test
 add_executable(skydiag_crashlogger_parser_tests
   crashlogger_parser_tests.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseCore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFiles.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFrames.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseObjects.cpp"
 )
 
 target_include_directories(skydiag_crashlogger_parser_tests PRIVATE
@@ -71,6 +74,9 @@ add_test(NAME skydiag_crashlogger_parser_tests COMMAND skydiag_crashlogger_parse
 add_executable(skydiag_thread_entry_hook_tests
   thread_entry_hook_tests.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseCore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFiles.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFrames.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseObjects.cpp"
 )
 target_include_directories(skydiag_thread_entry_hook_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
@@ -725,6 +731,8 @@ add_test(NAME skydiag_engine_spin_loop_tests COMMAND skydiag_engine_spin_loop_te
 add_executable(skydiag_fault_instruction_tests
   fault_instruction_tests.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/FaultInstruction.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/X64Decode.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/FaultInstructionText.cpp"
 )
 target_include_directories(skydiag_fault_instruction_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
