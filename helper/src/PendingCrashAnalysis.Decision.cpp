@@ -4,7 +4,7 @@
 #include <string>
 
 #include "SkyrimDiagHelper/Config.h"
-#include "SkyrimDiagCrashArtifactNames.h"
+#include "SkyrimDiagHelper/CrashArtifactNames.h"
 
 namespace skydiag::helper::internal {
 namespace {

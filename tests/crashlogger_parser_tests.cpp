@@ -208,7 +208,7 @@ static void Test_ParseTopModules_ThreadDump_NewCallstackFormat()
   assert(mods[1] == "sanguinesymphony.dll");
 }
 
-static void Test_ParseTopModules_ThreadDump_TieBreaksAlphabetically()
+static void Test_ParseTopModules_ThreadDump_TieBreaksByFirstAppearance()
 {
   const std::string s =
     "CrashLoggerSSE v1.18.0\n"
@@ -222,6 +222,18 @@ static void Test_ParseTopModules_ThreadDump_TieBreaksAlphabetically()
   assert(mods.size() == 2);
   assert(mods[0] == "moda.dll");
   assert(mods[1] == "modb.dll");
+
+  const std::string tiedLog =
+    "CrashLoggerSSE v1.18.0\n"
+    "THREAD DUMP (Manual Trigger)\n"
+    "===== THREAD 1 (ID: 123) =====\n"
+    "\tCALLSTACK:\n"
+    "\t\tz.dll+0x1\n"
+    "\t\ta.dll+0x1\n";
+  const auto tiedMods = ParseCrashLoggerTopModulesAsciiLower(tiedLog);
+  assert(tiedMods.size() == 2u);
+  assert(tiedMods[0] == "z.dll");
+  assert(tiedMods[1] == "a.dll");
 }
 
 static void Test_StackCorruptionWarning_DoesNotCrash()
@@ -1725,7 +1737,7 @@ static void Test_ParseExceptionLineAndObjectsWithoutPlugin()
 
 // Modules that appear equally often keep call-stack order (the 2026-09-18
 // log listed them alphabetically and lost the first two frames' modules).
-static void Test_ParseFrameTopModules_TiesKeepStackOrder()
+static void Test_ParseFrameTopModules_TieBreaksByFirstAppearance()
 {
   const std::string log =
     "CrashLoggerSSE v1-25-0-0 Aug 21 2026 09:19:20\n"
@@ -1743,6 +1755,20 @@ static void Test_ParseFrameTopModules_TiesKeepStackOrder()
   assert(mods[1] == "ssedisplaytweaks.dll");
   assert(mods[2] == "dmenu.dll");
   assert(mods[3] == "modex.dll");
+
+  // Moduleless frames advance depth so both DLLs receive the same weight at depths 3 and 4.
+  const std::string tiedLog =
+    "PROBABLE CALL STACK:\n"
+    "\t[ 0] 0x0000012345670000\n"
+    "\t[ 1] 0x0000012345670001\n"
+    "\t[ 2] 0x0000012345670002\n"
+    "\t[ 3] 0x7FF800000003 z.dll+0x1\n"
+    "\t[ 4] 0x7FF800000004 a.dll+0x1\n"
+    "\n";
+  const auto tiedMods = ParseCrashLoggerFrameTopModulesAsciiLower(tiedLog);
+  assert(tiedMods.size() == 2u);
+  assert(tiedMods[0] == "z.dll");
+  assert(tiedMods[1] == "a.dll");
 }
 
 // A log paired by time alone (up to 120 s) may describe another crash; its
@@ -2028,7 +2054,7 @@ int main()
   Test_ParseObjectRefs_NestedRegisterFilesAreNotTheObject();
   Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCellAndParent();
   Test_ParseExceptionLineAndObjectsWithoutPlugin();
-  Test_ParseFrameTopModules_TiesKeepStackOrder();
+  Test_ParseFrameTopModules_TieBreaksByFirstAppearance();
   Test_LooksLikeCrashLogger_CrashLog();
   Test_LooksLikeCrashLogger_ThreadDump();
   Test_LooksLikeCrashLogger_RuntimeLogHotkeyLineIsNotThreadDump();
@@ -2038,7 +2064,7 @@ int main()
   Test_ParseTopModules_CrashLog_NewCallstackFormat();
   Test_ParseTopModules_ThreadDump();
   Test_ParseTopModules_ThreadDump_NewCallstackFormat();
-  Test_ParseTopModules_ThreadDump_TieBreaksAlphabetically();
+  Test_ParseTopModules_ThreadDump_TieBreaksByFirstAppearance();
   Test_StackCorruptionWarning_DoesNotCrash();
   Test_ParseCppExceptionDetails();
   Test_ParseCppExceptionDetails_WithFlexibleSpacing();

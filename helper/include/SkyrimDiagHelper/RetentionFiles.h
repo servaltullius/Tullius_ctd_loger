@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "SkyrimDiagCrashArtifactNames.h"
+#include "SkyrimDiagHelper/CrashArtifactNames.h"
 #include "SkyrimDiagLongPath.h"
 
 namespace skydiag::helper {
