@@ -17,7 +17,7 @@ A best-effort diagnostics tool for **Skyrim SE / AE** that captures **CTD, freez
 |-----------|------|------|
 | SKSE Plugin | `SkyrimDiag.dll` | Black-box event/state recording, heartbeat, optional resource (.nif/.hkx/.tri) logging |
 | Helper | `SkyrimDiagHelper.exe` | Out-of-proc — attaches to game, detects freeze/ILS, captures dump + WCT |
-| CLI Analyzer | `SkyrimDiagDumpToolCli.exe` | Headless analysis (no window) — used by Helper for auto-analysis |
+| Analysis engine (internal) | `SkyrimDiagDumpToolCli.exe` | Runs without a window; the Helper starts it to write the report after a capture. You do not need to run it |
 | WinUI Viewer | `SkyrimDiagWinUI/SkyrimDiagDumpToolWinUI.exe` | Easy-to-find launcher for the interactive viewer |
 | WinUI App Runtime | `SkyrimDiagWinUI/app/` | Self-contained viewer app, runtime files, native analyzer, and data |
 
@@ -89,7 +89,7 @@ Capture and the text report work under Wine/Proton; the WinUI viewer does not ([
 - The SKSE plugin and `SkyrimDiagHelper.exe` capture crash, freeze, and manual dumps as usual. Each capture also gets `*_SkyrimDiagReport.txt` and `*_SkyrimDiagSummary.json` in the output folder; read the `.txt` report.
 - Starting with v0.2.59, the helper detects Wine and turns viewer auto-open off, so every capture gets a report. Opening `SkyrimDiagDumpToolWinUI.exe` under Wine shows this note; when given a dump, it writes that dump's report and offers to open it.
 - On earlier versions, set `AutoOpenViewerOnCrash=0` and `AutoOpenViewerOnHang=0` in `SkyrimDiagHelper.ini`. Otherwise a crash that ends the game quickly can leave only the dump, because the helper waits for a viewer that never starts.
-- To analyze a dump by hand: `wine SkyrimDiagDumpToolCli.exe "path\to\dump.dmp"`.
+- To analyze a dump by hand, pass it to the viewer launcher: `wine SkyrimDiagWinUI\SkyrimDiagDumpToolWinUI.exe "path\to\dump.dmp"`. As above, it writes that dump's report and offers to open it.
 - Under Wine, WCT wait chains are unavailable (Wine does not implement them) and symbol/source-line detail may be reduced.
 
 ## Capture Methods

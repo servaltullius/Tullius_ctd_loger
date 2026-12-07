@@ -189,7 +189,7 @@ int HandleWine(const std::filesystem::path& launcherDir, int argc, wchar_t** arg
     L"The SkyrimDiag WinUI viewer cannot run under Wine/Proton: it needs the Windows App Runtime, "
     L"which Wine does not provide.\n\n"
     L"Use the text report instead: *_SkyrimDiagReport.txt next to each dump. SkyrimDiagHelper writes it "
-    L"automatically under Wine, or run SkyrimDiagDumpToolCli.exe \"<dump.dmp>\".";
+    L"automatically under Wine, or pass a dump to this launcher: SkyrimDiagDumpToolWinUI.exe \"<dump.dmp>\".";
   WriteLauncherError(launcherDir, L"Wine/Proton detected; WinUI viewer not started.");
   if (headless) {
     return 3;
