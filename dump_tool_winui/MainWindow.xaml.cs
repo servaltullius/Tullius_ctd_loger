@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _analysisCts;
     private CancellationTokenSource? _triageSaveCts;
     private CancellationTokenSource? _rawDataCts;
+    private Task? _rawDataLoadTask;
     private bool _isClosed;
     private string? _currentSummaryPath;
     private string? _currentCrashLoggerLogPath;
@@ -25,8 +26,10 @@ public sealed partial class MainWindow : Window
     private string? _rawDataTargetDumpPath;
     private string? _rawDataTargetOutDir;
     private DumpIdentityContract _rawDataTargetIdentity = DumpIdentityContract.Invalid;
-    private bool _rawDataLoaded;
+    private MainWindowViewModel.AdvancedArtifactsData? _rawDataArtifacts;
     private int _rawDataGeneration;
+    private int _detailedCopyGeneration;
+    private bool _isCopyingDetailedDiagnostics;
     private (RawDataLoadState State, string? ErrorMessage) _rawDataStatus;
 
     internal MainWindow(DumpToolInvocationOptions startupOptions, string? startupWarning)
@@ -44,6 +47,7 @@ public sealed partial class MainWindow : Window
         ApplyLocalizedStaticText();
         HookWheelChainingForNestedControls();
         RootGrid.SizeChanged += RootGrid_SizeChanged;
+        RootScrollViewer.SizeChanged += RootGrid_SizeChanged;
         Closed += MainWindow_Closed;
 
         SuspectsList.ItemsSource = _vm.Suspects;
@@ -51,6 +55,7 @@ public sealed partial class MainWindow : Window
         VerificationRecommendationsList.ItemsSource = _vm.VerificationRecommendations;
         RecaptureRecommendationsList.ItemsSource = _vm.RecaptureRecommendations;
         ConflictCandidatesList.ItemsSource = _vm.ConflictComparisonRows;
+        AdvancedConflictCandidatesList.ItemsSource = _vm.ConflictComparisonRows;
         CallstackList.ItemsSource = _vm.CallstackFrames;
         EvidenceList.ItemsSource = _vm.EvidenceItems;
         ResourcesList.ItemsSource = _vm.ResourceItems;
@@ -208,7 +213,10 @@ public sealed partial class MainWindow : Window
         OutputDirBox.IsEnabled = !isBusy;
         OpenOutputButton.IsEnabled = !isBusy;
         TriageOpenOutputButton.IsEnabled = !isBusy;
+        TriageReanalyzeButton.IsEnabled = !isBusy;
         TriageOpenSecondFaultButton.IsEnabled = !isBusy;
+        TriageOpenSecondFaultPrimaryButton.IsEnabled = !isBusy;
+        UpdateDetailedCopyEnabled();
         SetTriageEditorEnabled(!isBusy && _vm.CurrentSummary is not null);
         UpdateDumpSearchLocationSelectionState();
         StatusText.Text = message;

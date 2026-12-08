@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.IO;
 
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 using Windows.ApplicationModel.DataTransfer;
 
@@ -20,6 +23,21 @@ public sealed partial class MainWindow
     private void CancelAnalyzeButton_Click(object sender, RoutedEventArgs e)
     {
         _analysisCts?.Cancel();
+    }
+
+    private void TriageReanalyzeButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_vm.CurrentDumpPath))
+        {
+            return;
+        }
+        DumpPathBox.Text = _vm.CurrentDumpPath;
+        var defaultOutDir = NativeAnalyzerBridge.ResolveOutputDirectory(_vm.CurrentDumpPath, null);
+        OutputDirBox.Text = !string.IsNullOrWhiteSpace(_vm.CurrentOutDir) &&
+                            !string.Equals(_vm.CurrentOutDir, defaultOutDir, StringComparison.OrdinalIgnoreCase)
+            ? _vm.CurrentOutDir
+            : string.Empty;
+        AnalyzeButton_Click(sender, e);
     }
 
     private sealed record ResolvedCompanionPaths(
@@ -115,8 +133,8 @@ public sealed partial class MainWindow
                     return true;
                 }
                 SetBusy(false, T(
-                    "Loaded existing analysis artifacts. Click Analyze to refresh.",
-                    "기존 분석 결과를 불러왔습니다. 다시 분석하려면 \"지금 분석\"을 누르세요."));
+                    "Loaded the saved analysis. Select Analyze again to refresh.",
+                    "저장된 분석 결과를 불러왔습니다. 갱신하려면 다시 분석을 누르세요."));
                 NavView.SelectedItem = NavTriage;
                 return true;
             }
@@ -248,6 +266,7 @@ public sealed partial class MainWindow
                 ClearRenderedSummary();
             }
 
+            SetBusy(true, T("Preparing analysis…", "분석을 준비 중입니다…"));
             await PromoteLearnedDumpLocationAsync(dumpPath);
             cancellationToken.ThrowIfCancellationRequested();
             if (_isClosed || !IsCurrentAnalysis())
@@ -361,7 +380,7 @@ public sealed partial class MainWindow
             {
                 return;
             }
-            SetBusy(false, T("Analysis complete. The quick answer is at the top; details are below it.", "분석 완료. 맨 위의 빠른 답을 먼저 보고, 자세한 내용은 그 아래에서 확인하세요."));
+            SetBusy(false, T("Analysis complete.", "분석이 완료됐습니다."));
             NavView.SelectedItem = NavTriage;
         }
         catch (OperationCanceledException)
@@ -390,30 +409,11 @@ public sealed partial class MainWindow
         _vm.PopulateSummary(summary);
         SetAnalysisContentVisibility(true);
 
-        QuickAnswerHeadlineText.Text = _vm.QuickAnswerHeadline;
-        QuickAnswerActionText.Text = _vm.QuickAnswerAction;
-        QuickAnswerWhyText.Text = _vm.QuickAnswerWhy;
-        QuickAnswerWhyText.Visibility = string.IsNullOrWhiteSpace(_vm.QuickAnswerWhy)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        QuickAnswerHowText.Text = _vm.QuickAnswerHow;
-        QuickAnswerHowText.Visibility = string.IsNullOrWhiteSpace(_vm.QuickAnswerHow)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        QuickAnswerCard.Visibility = _vm.HasQuickAnswer ? Visibility.Visible : Visibility.Collapsed;
+        RenderPrimaryAnalysis(summary);
 
         SummarySentenceText.Text = _vm.SummarySentence;
         BucketText.Text = _vm.BucketText;
-
-        if (_vm.ShowCorrelationBadge)
-        {
-            CorrelationBadge.Text = _vm.CorrelationBadgeText;
-            CorrelationBadge.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            CorrelationBadge.Visibility = Visibility.Collapsed;
-        }
+        TriageTechnicalMetaText.Text = string.Join(" · ", _vm.ModuleText, _vm.BucketText);
 
         CrashContextSummaryText.Text = _vm.CrashContextSummary;
         ModuleText.Text = _vm.ModuleText;
@@ -436,6 +436,7 @@ public sealed partial class MainWindow
         ConflictCandidatesPanel.Visibility = _vm.ConflictComparisonRows.Count > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
+        AdvancedConflictCandidatesPanel.Visibility = ConflictCandidatesPanel.Visibility;
         ImmediateRecommendationsSection.Visibility = _vm.ImmediateRecommendations.Count > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -475,6 +476,7 @@ public sealed partial class MainWindow
         TriageOpenSecondFaultButton.Visibility = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath)
             ? Visibility.Visible
             : Visibility.Collapsed;
+        SecondFaultInfoBar.IsOpen = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath);
 
         _currentHelperLogPath = companions is not null
             ? companions.HelperLogPath
@@ -493,6 +495,79 @@ public sealed partial class MainWindow
                 : Visibility.Collapsed;
 
         PopulateTriageEditor(summary);
+    }
+
+    private void RenderPrimaryAnalysis(AnalysisSummary summary)
+    {
+        var (kind, title) = _vm.IncidentHeading;
+        SnapshotSectionTitleText.Text = title;
+        IncidentDumpNameText.Text = _vm.DumpFileName;
+        var (glyph, brush) = kind switch
+        {
+            "clean_exit" => ("\uE73E", "SuccessBrush"),
+            "forced_close" => ("\uE711", "ConfidenceLowBrush"),
+            "process_exit_crash" => ("\uEA39", "ConfidenceHighBrush"),
+            "slow_shutdown" => ("\uE916", "ConfidenceMediumBrush"),
+            "snapshot" => ("\uE714", "AccentBrush"),
+            "freeze" => ("\uE916", "ConfidenceMediumBrush"),
+            _ => ("\uEA39", "ConfidenceHighBrush"),
+        };
+        IncidentIcon.Glyph = glyph;
+        IncidentIcon.Foreground = (Brush)Application.Current.Resources[brush];
+
+        var answer = summary.QuickAnswer;
+        var modFile = _vm.QuickAnswerModFile;
+        QuickAnswerLabelText.Text = modFile.Length > 0
+            ? T("Most likely mod", "원인일 가능성이 높은 모드")
+            : kind is "crash" or "freeze"
+                ? T("Suspected cause", "의심되는 원인")
+                : T("What happened", "발생한 상황");
+        QuickAnswerHeadlineText.Text = modFile.Length > 0
+            ? AnalysisSummary.FirstNonEmpty(answer?.SuspectMod ?? string.Empty, modFile)
+            : answer?.Headline ?? string.Empty;
+        QuickAnswerContextNoteText.Text = _vm.QuickAnswerContextNote;
+        QuickAnswerContextNoteText.Visibility = string.IsNullOrWhiteSpace(QuickAnswerContextNoteText.Text)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        QuickAnswerModFileText.Text = T("Check in your mod manager (MO2, etc.) · ", "모드 매니저(MO2 등)에서 확인 · ") + modFile;
+        QuickAnswerModFileText.Visibility = modFile.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ModSafetyText.Visibility = kind is "crash" or "freeze" ? Visibility.Visible : Visibility.Collapsed;
+        QuickAnswerCard.Visibility = _vm.HasQuickAnswer ? Visibility.Visible : Visibility.Collapsed;
+        QuickAnswerFallbackText.Text = _vm.SummarySentence;
+        QuickAnswerFallbackCard.Visibility = _vm.HasQuickAnswer ? Visibility.Collapsed : Visibility.Visible;
+
+        var (filled, confidence) = _vm.QuickAnswerConfidence;
+        var confidenceColor = (Brush)Application.Current.Resources[filled switch
+        {
+            3 => "ConfidenceHighBrush",
+            2 => "ConfidenceMediumBrush",
+            1 => "ConfidenceLowBrush",
+            _ => "ConfidenceTrackBrush",
+        }];
+        var trackColor = (Brush)Application.Current.Resources["ConfidenceTrackBrush"];
+        QuickAnswerConfidenceBars.Visibility = filled == 0 ? Visibility.Collapsed : Visibility.Visible;
+        QuickAnswerConfidenceBar1.Background = filled >= 1 ? confidenceColor : trackColor;
+        QuickAnswerConfidenceBar2.Background = filled >= 2 ? confidenceColor : trackColor;
+        QuickAnswerConfidenceBar3.Background = filled >= 3 ? confidenceColor : trackColor;
+        QuickAnswerConfidenceText.Text = confidence;
+
+        QuickAnswerActionText.Text = AnalysisSummary.FirstNonEmpty(answer?.Action ?? string.Empty,
+            T("Check whether the problem repeats and note what you were doing when it happened.",
+              "같은 문제가 반복되는지 확인하고, 문제가 생겼을 때 무엇을 하고 있었는지 기억해 두세요."));
+        QuickAnswerWhyText.Text = answer?.WhyNotCertain ?? string.Empty;
+        QuickAnswerWhyBox.Visibility = string.IsNullOrWhiteSpace(QuickAnswerWhyText.Text)
+            ? Visibility.Collapsed : Visibility.Visible;
+        QuickAnswerHowText.Text = answer?.HowItCrashed ?? string.Empty;
+        QuickAnswerHowBox.Visibility = string.IsNullOrWhiteSpace(QuickAnswerHowText.Text)
+            ? Visibility.Collapsed : Visibility.Visible;
+        UpdateQuickAnswerDetailsLayout();
+
+        CorrelationBadge.Text = _vm.CorrelationBadgeText;
+        CorrelationInfoBar.IsOpen = _vm.ShowCorrelationBadge;
+        PathRedactionBadge.Visibility = summary.PathRedactionApplied ? Visibility.Visible : Visibility.Collapsed;
+        PathReviewHintText.Visibility = summary.PathRedactionApplied ? Visibility.Collapsed : Visibility.Visible;
+        AdvancedAnalysisCountsText.Text = _vm.AdvancedAnalysisCounts;
+        AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
     }
 
     private void ClearRenderedSummary()
@@ -519,6 +594,10 @@ public sealed partial class MainWindow
     private void ResetDeferredRawDataState()
     {
         _rawDataGeneration++;
+        _detailedCopyGeneration++;
+        _isCopyingDetailedDiagnostics = false;
+        CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
+        UpdateDetailedCopyEnabled();
         try
         {
             _rawDataCts?.Cancel();
@@ -529,7 +608,8 @@ public sealed partial class MainWindow
         _rawDataTargetDumpPath = null;
         _rawDataTargetOutDir = null;
         _rawDataTargetIdentity = DumpIdentityContract.Invalid;
-        _rawDataLoaded = false;
+        _rawDataArtifacts = null;
+        _rawDataLoadTask = null;
         SetRawDataStatus(RawDataLoadState.Empty);
     }
 
@@ -544,7 +624,9 @@ public sealed partial class MainWindow
         _ = EnsureRawDataLoadedAsync();
     }
 
-    private void CopySummaryButton_Click(object sender, RoutedEventArgs e)
+    private void CopySummaryButton_Click(object sender, RoutedEventArgs e) => CopySummaryToClipboard();
+
+    private void CopySummaryToClipboard()
     {
         var text = _vm.BuildSummaryClipboardText();
         if (string.IsNullOrWhiteSpace(text))
@@ -564,6 +646,85 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             StatusText.Text = T("Failed to copy to clipboard: ", "클립보드 복사 실패: ") + ex.Message;
+        }
+    }
+
+    private void CopySummaryAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (TriagePanel.Visibility == Visibility.Visible && CopySummaryButton.IsEnabled)
+        {
+            args.Handled = true;
+            CopySummaryToClipboard();
+        }
+    }
+
+    private void UpdateDetailedCopyEnabled()
+    {
+        CopyDetailedDiagnosticsButton.IsEnabled =
+            !BusyRing.IsActive && !_isCopyingDetailedDiagnostics && _vm.CurrentSummary is not null;
+    }
+
+    private async void CopyDetailedDiagnosticsButton_Click(object sender, RoutedEventArgs e)
+    {
+        var generation = ++_detailedCopyGeneration;
+        _isCopyingDetailedDiagnostics = true;
+        UpdateDetailedCopyEnabled();
+        CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
+        var copied = false;
+        try
+        {
+            await EnsureRawDataLoadedAsync();
+            if (_isClosed || generation != _detailedCopyGeneration || BusyRing.IsActive)
+            {
+                return;
+            }
+
+            var text = _vm.BuildDetailedDiagnosticsClipboardText(
+                _rawDataArtifacts?.ReportText,
+                _rawDataArtifacts?.WctText);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+            var dataPackage = new DataPackage();
+            dataPackage.SetText(text);
+            Clipboard.SetContent(dataPackage);
+            Clipboard.Flush();
+
+            var rawReadFailed = _rawDataStatus.State == RawDataLoadState.Failed;
+            var message = rawReadFailed
+                ? T("Copied summary fallback (raw files unreadable)", "요약 기반 복사됨 (원시 파일 읽기 실패)")
+                : T("Copied! Paste into AI chat (Ctrl+V)", "복사됨! AI 채팅에 Ctrl+V로 붙여넣으세요");
+            CopyDetailedDiagnosticsLabelText.Text = message;
+            StatusText.Text = rawReadFailed
+                ? T("Could not read report/WCT files; copied the summary-based diagnostics instead.",
+                    "리포트/WCT 파일을 읽지 못해 요약 기반 진단 데이터를 대신 복사했습니다.")
+                : message;
+            copied = true;
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosed && generation == _detailedCopyGeneration)
+            {
+                StatusText.Text = T("Failed to copy to clipboard: ", "클립보드 복사 실패: ") + ex.Message;
+            }
+        }
+        finally
+        {
+            if (!_isClosed && generation == _detailedCopyGeneration)
+            {
+                _isCopyingDetailedDiagnostics = false;
+                UpdateDetailedCopyEnabled();
+            }
+        }
+
+        if (copied)
+        {
+            await Task.Delay(2500);
+            if (!_isClosed && generation == _detailedCopyGeneration)
+            {
+                CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
+            }
         }
     }
 
@@ -596,9 +757,15 @@ public sealed partial class MainWindow
         DumpIdentityContract dumpIdentity,
         CancellationToken cancellationToken)
     {
-        // Load Blackbox immediately so the Triage event count and tail list stay
-        // accurate, while deferring Report.txt and Wct.json until the Raw Data
-        // tab is actually opened.
+        ResetDeferredRawDataState();
+        _rawDataTargetDumpPath = dumpPath;
+        _rawDataTargetOutDir = outDir;
+        _rawDataTargetIdentity = dumpIdentity;
+        ReportTextBox.Text = string.Empty;
+        WctTextBox.Text = string.Empty;
+        SetRawDataContentVisibility(hasReport: false, hasWct: false);
+
+        // Blackbox counts are needed for Triage. Report and WCT are read on demand.
         var blackboxArtifacts = await Task.Run(
             () => MainWindowViewModel.LoadBlackboxArtifacts(
                 dumpPath,
@@ -615,44 +782,35 @@ public sealed partial class MainWindow
         _vm.PopulateAdvancedArtifacts(blackboxArtifacts);
         QuickEventsValueText.Text = _vm.QuickEventsValue;
 
-        ResetDeferredRawDataState();
-        _rawDataTargetDumpPath = dumpPath;
-        _rawDataTargetOutDir = outDir;
-        _rawDataTargetIdentity = dumpIdentity;
-        ReportTextBox.Text = string.Empty;
-        WctTextBox.Text = string.Empty;
-        SetRawDataContentVisibility(hasReport: false, hasWct: false);
-
         if (ReferenceEquals(NavView.SelectedItem, NavRawData))
         {
             await EnsureRawDataLoadedAsync();
         }
     }
 
-    private async Task EnsureRawDataLoadedAsync()
+    private Task EnsureRawDataLoadedAsync()
     {
         if (_isClosed ||
-            _rawDataLoaded ||
+            _rawDataArtifacts is not null ||
             string.IsNullOrWhiteSpace(_rawDataTargetDumpPath) ||
             string.IsNullOrWhiteSpace(_rawDataTargetOutDir))
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        var dumpPath = _rawDataTargetDumpPath;
-        var outDir = _rawDataTargetOutDir;
-        var dumpIdentity = _rawDataTargetIdentity;
-        var generation = ++_rawDataGeneration;
-        var missingReportText = T("Report file not found.", "리포트 파일이 없습니다.");
-        var missingWctText = T("WCT file not found for this dump.", "이 덤프에 대한 WCT 파일이 없습니다.");
+        if (_rawDataLoadTask is { IsCompleted: false })
+        {
+            return _rawDataLoadTask;
+        }
 
-        try
-        {
-            _rawDataCts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        _rawDataLoadTask = LoadRawDataAsync(_rawDataTargetDumpPath, _rawDataTargetOutDir, _rawDataTargetIdentity, _rawDataGeneration);
+        return _rawDataLoadTask;
+    }
+
+    private async Task LoadRawDataAsync(string dumpPath, string outDir, DumpIdentityContract dumpIdentity, int generation)
+    {
+        var missingReportText = T(MainWindowViewModel.MissingReportEn, MainWindowViewModel.MissingReportKo);
+        var missingWctText = T(MainWindowViewModel.MissingWctEn, MainWindowViewModel.MissingWctKo);
         var rawDataCts = CancellationTokenSource.CreateLinkedTokenSource(_analysisCts?.Token ?? CancellationToken.None);
         _rawDataCts = rawDataCts;
         var cancellationToken = rawDataCts.Token;
@@ -679,7 +837,7 @@ public sealed partial class MainWindow
             WctTextBox.Text = artifacts.WctText;
             SetRawDataStatus(RawDataLoadState.Empty);
             SetRawDataContentVisibility(artifacts.HasReport, artifacts.HasWct);
-            _rawDataLoaded = true;
+            _rawDataArtifacts = artifacts;
         }
         catch (OperationCanceledException)
         {

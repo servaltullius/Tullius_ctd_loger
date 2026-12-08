@@ -88,7 +88,12 @@ static void TestMainWindowHasTroubleshootingSection()
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
 
   const auto xaml = ReadAllText(repoRoot / "dump_tool_winui" / "MainWindow.xaml");
-  assert(xaml.find("TroubleshootingExpander") != std::string::npos);
+  const auto steps = xaml.find("x:Name=\"AdvancedStepsPanel\"");
+  const auto callstack = xaml.find("x:Name=\"AdvancedCallstackPanel\"");
+  assert(steps != std::string::npos && callstack != std::string::npos && steps < callstack);
+  const auto stepPanel = xaml.substr(steps, callstack - steps);
+  RequireContains(stepPanel, "x:Name=\"TroubleshootingCard\"", "Troubleshooting must live under Additional steps.");
+  RequireContains(stepPanel, "x:Name=\"TroubleshootingList\"", "Troubleshooting must keep its guidance list.");
 
   const auto cs = ReadMainWindowCodeBehindText(repoRoot);
   assert(cs.find("TroubleshootingSteps") != std::string::npos || cs.find("troubleshooting_steps") != std::string::npos);
@@ -102,7 +107,8 @@ static void TestMainWindowHasTriageReviewEditor()
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
 
   const auto xaml = ReadAllText(repoRoot / "dump_tool_winui" / "MainWindow.xaml");
-  assert(xaml.find("ReviewFeedbackExpander") != std::string::npos && "Review feedback should be wrapped in a secondary expander.");
+  skydiag::tests::source_guard::AssertOrdered(xaml, "x:Name=\"AdvancedReviewPanel\"", "x:Name=\"ReviewFeedbackCard\"",
+    "Review feedback must live under its advanced tab.");
   assert(xaml.find("ReviewStatusComboBox") != std::string::npos && "Review status selector missing in XAML");
   assert(xaml.find("ReviewStatusConfirmedItem") != std::string::npos && "Confirmed review status option missing in XAML");
   assert(xaml.find("ReviewStatusTriagedItem") != std::string::npos && "Triaged review status option missing in XAML");
@@ -469,18 +475,22 @@ static void TestWinUiUsesAvailableWidthAndStacksQuickCards()
     "Root scroll content must stretch into the available window width.");
   RequireContains(
     xaml,
-    "x:Name=\"RootContentGrid\"\n              MaxWidth=\"1240\"\n              MinWidth=\"640\"",
+    "x:Name=\"RootContentGrid\"\n              MaxWidth=\"1240\"",
     "Root content must retain the bounded wide layout while using available width.");
+  const auto contentGrid = xaml.substr(xaml.find("x:Name=\"RootContentGrid\""));
+  RequireNotContains(contentGrid.substr(0, contentGrid.find('>')), "MinWidth=",
+    "Narrow layout must not force a desktop minimum width.");
   RequireContains(xaml, "x:Name=\"QuickSummaryGrid\"", "Quick-summary grid must remain addressable by adaptive layout code.");
   RequireContains(xaml, "x:Name=\"EvidenceAgreementCard\"", "Evidence agreement card must be named for narrow stacking.");
   RequireContains(xaml, "x:Name=\"NextActionCard\"", "Next-action card must be named for narrow stacking.");
 
   const auto cs = ReadMainWindowCodeBehindText(repoRoot);
-  RequireContains(cs, "tier == LayoutTier.Narrow ? 0", "Narrow layout must not force a desktop minimum width.");
+  RequireContains(cs, "if (width < 1100)", "Use the agreed narrow-window breakpoint.");
   RequireContains(cs, "RootScrollViewer.ViewportWidth", "Adaptive layout must size content from the real scroll viewport.");
-  RequireContains(cs, "RootContentGrid.Width = Math.Clamp", "Adaptive layout must explicitly fill the available viewport up to its maximum width.");
-  RequireContains(cs, "Grid.SetRow(EvidenceAgreementCard, 1)", "Narrow layout must stack evidence agreement below CrashLogger context.");
-  RequireContains(cs, "Grid.SetRow(NextActionCard, 2)", "Narrow layout must stack next action below evidence agreement.");
+  RequireContains(cs, "RootContentGrid.Width = Math.Min(availableContentWidth, maxContentWidth)", "Adaptive layout must explicitly fill the available viewport up to its maximum width.");
+  RequireContains(cs, "Grid.SetRow(EvidenceAgreementCard, narrow ? 1 : 0)", "Narrow layout must stack evidence agreement below CrashLogger context.");
+  RequireContains(cs, "Grid.SetRow(NextActionCard, narrow ? 2 : 0)", "Narrow layout must stack next action below evidence agreement.");
+  RequireContains(cs, "Grid.SetRow(QuickAnswerWhyBox, showBoth && !twoColumns ? 1 : 0)", "Narrow layout must stack the plain-language explanations.");
 }
 
 static void TestWinUiUsesFocusedEmptyStates()
@@ -598,7 +608,7 @@ static void TestWinUiShowsQuickAnswerFirst()
     std::cerr << "The quick answer card must come before the summary sentence card.\n";
     std::exit(1);
   }
-  RequireContains(xaml, "x:Name=\"QuickAnswerCard\"\n                    Visibility=\"Collapsed\"",
+  RequireContains(xaml, "x:Name=\"QuickAnswerCard\"\n                      Visibility=\"Collapsed\"",
     "The quick answer card must start collapsed.");
   RequireContains(xaml, "x:Name=\"QuickAnswerHeadlineText\"", "Quick answer headline text.");
   RequireContains(xaml, "x:Name=\"QuickAnswerActionText\"", "Quick answer action text.");
@@ -607,7 +617,10 @@ static void TestWinUiShowsQuickAnswerFirst()
 
   const auto cs = ReadMainWindowCodeBehindText(repoRoot);
   RequireContains(cs, "QuickAnswerCard.Visibility = _vm.HasQuickAnswer", "Rendering must show the card only with a quick answer.");
-  RequireContains(cs, "T(\"Quick answer\", \"빠른 답\")", "The card label must be localized.");
+  RequireContains(cs, "T(\"Most likely mod\", \"원인일 가능성이 높은 모드\")", "The mod lead label must be localized.");
+  RequireContains(cs, "T(\"Suspected cause\", \"의심되는 원인\")", "The cause label must be localized.");
+  RequireContains(cs, "T(\"What happened\", \"발생한 상황\")", "The incident label must be localized.");
+  RequireContains(cs, "QuickAnswerFallbackText.Text = _vm.SummarySentence", "Older summaries must keep a visible fallback.");
   const auto readSaved = skydiag::tests::source_guard::ExtractFunctionBody(cs, "ReadSavedAnalysisAsync(");
   RequireContains(readSaved, "SavedAnalysis.Read(", "The viewer must use the tested saved-summary selection.");
   RequireContains(readSaved, "typeof(MainWindow).Assembly.GetName().Version", "Use the installed viewer version.");
@@ -687,10 +700,10 @@ static void TestWinUiUxReliabilityContracts()
 
   RequireContains(xaml, "IsTextSelectionEnabled=\"True\"", "Triage diagnostic text blocks must allow text selection.");
   RequireContains(xaml, "x:Name=\"TriageOpenOutputButton\"", "Triage header must expose Open report folder button.");
-  RequireContains(xaml, "x:Name=\"TriageArtifactButtonsPanel\"", "Conditional artifact buttons must live in their own header row.");
-  RequireContains(xaml, "x:Name=\"TriageOpenSecondFaultButton\"", "Triage header must expose Open second-fault dump button.");
-  RequireContains(xaml, "x:Name=\"TriageOpenHelperLogButton\"", "Triage header must expose Open Helper log button.");
-  RequireContains(xaml, "x:Name=\"TriageOpenCrashLoggerButton\"", "Triage header must expose Open Crash Logger log button.");
+  RequireContains(xaml, "x:Name=\"TriageArtifactButtonsPanel\"", "Conditional artifact buttons must live in their own tool row.");
+  RequireContains(xaml, "x:Name=\"TriageOpenSecondFaultButton\"", "Advanced tools must expose Open second-fault dump.");
+  RequireContains(xaml, "x:Name=\"TriageOpenHelperLogButton\"", "Advanced tools must expose Open Helper log.");
+  RequireContains(xaml, "x:Name=\"TriageOpenCrashLoggerButton\"", "Advanced tools must expose Open Crash Logger log.");
   RequireContains(xaml, "x:Name=\"CopyWctButton\"", "Raw Data WCT card must expose Copy WCT button.");
   RequireContains(xaml, "x:Name=\"CopyReportButton\"", "Raw Data Report card must expose Copy report button.");
   RequireContains(localizationCs, "TriageOpenSecondFaultButton.Content", "Second-fault dump button must be localized.");
@@ -718,14 +731,10 @@ static void TestWinUiUxReliabilityContracts()
     "FileShare.ReadWrite | FileShare.Delete",
     "DumpIdentityContract must match the native analyzer's shared read/write/delete file-sharing mode.");
 
-  RequireNotContains(
-    analysisCs,
-    "TroubleshootingExpander.Header =",
-    "Must update TroubleshootingTitleText.Text instead of overwriting TroubleshootingExpander's styled Header.");
   RequireContains(
     analysisCs,
     "TroubleshootingTitleText.Text = _vm.TroubleshootingTitle;",
-    "Troubleshooting header must preserve its XAML StackPanel icon & typography.");
+    "Troubleshooting must keep the analyzed title in the styled header.");
   RequireContains(
     mainCs,
     "waitForSummaryAppearance: true",
@@ -751,6 +760,82 @@ static void TestTriageOutputButtonFollowsBusyState()
     mainCs.substr(start, end - start),
     "TriageOpenSecondFaultButton.IsEnabled = !isBusy;",
     "Triage second-fault dump button must be disabled during analysis.");
+  RequireContains(mainCs.substr(start, end - start), "TriageOpenSecondFaultPrimaryButton.IsEnabled = !isBusy;",
+    "The primary second-fault dump button must be disabled during analysis.");
+  RequireContains(mainCs.substr(start, end - start), "TriageReanalyzeButton.IsEnabled = !isBusy;",
+    "The reanalysis button must be disabled during analysis.");
+}
+
+static void TestWinUiTwoLayerAnalysis()
+{
+  const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+  const auto xaml = ReadAllText(repoRoot / "dump_tool_winui" / "MainWindow.xaml");
+  const auto app = ReadAllText(repoRoot / "dump_tool_winui" / "App.xaml");
+  const auto cs = ReadMainWindowCodeBehindText(repoRoot);
+  RequireContains(xaml, "PaneDisplayMode=\"Top\"", "The three viewer pages must use top navigation.");
+  RequireNotContains(app, "AccentGradient", "The dark theme must use solid accents.");
+  RequireNotContains(app, "GlowBorderBrush", "The dark theme must use subtle solid borders.");
+  RequireNotContains(app, "<AcrylicBrush", "The dark theme must use solid card surfaces.");
+
+  const auto triage = xaml.find("x:Name=\"TriagePanel\"");
+  const auto advanced = xaml.find("x:Name=\"AdvancedAnalysisPanel\"", triage);
+  const auto raw = xaml.find("x:Name=\"RawDataPanel\"", advanced);
+  assert(triage != std::string::npos && advanced != std::string::npos && raw != std::string::npos);
+  const auto primary = xaml.substr(triage, advanced - triage);
+  const auto details = xaml.substr(advanced, raw - advanced);
+  RequireContains(details, "x:Name=\"AdvancedAnalysisPanel\" Visibility=\"Collapsed\"", "Advanced analysis must start collapsed.");
+  RequireContains(primary, "x:Name=\"AdvancedAnalysisToggleButton\" IsChecked=\"False\"", "The toggle must start unchecked.");
+  RequireContains(primary, "x:Name=\"AdvancedAnalysisCountsText\"", "The toggle must preview the available technical details.");
+  RequireNotContains(details, "<Expander", "The advanced tabs must not require opening nested expanders.");
+  RequireContains(details, "x:Name=\"AdvancedAnalysisTabs\" SelectionChanged=\"AdvancedAnalysisTabs_SelectionChanged\"", "The advanced tabs must switch content.");
+  RequireNotContains(primary, "{x:Bind Signals}", "Technical comparison signals must stay off the default screen.");
+  RequireContains(details, "x:Name=\"AdvancedConflictCandidatesList\"", "Advanced candidates must keep the signal comparison.");
+  RequireContains(details, "{x:Bind Signals}", "The signal comparison must show each candidate's signals.");
+  RequireContains(details, "{x:Bind Detail}", "The signal comparison must show each candidate's details.");
+
+  for (const auto* name : { "SummarySentenceCard", "QuickSummaryGrid", "SuspectsList", "EvidenceList", "CrashContextCard",
+                          "RecommendationGroupsPanel", "CallstackList", "ResourcesList", "EventsList", "ReviewFeedbackCard",
+                          "TriageArtifactButtonsPanel", "CopySummaryButton", "CopyShareButton" }) {
+    RequireNotContains(primary, name, "Technical controls and content must stay off the default screen.");
+    RequireContains(details, name, "Existing technical controls and content must be available under the advanced toggle.");
+  }
+  for (const auto* name : { "SecondFaultInfoBar", "TriageOpenSecondFaultPrimaryButton", "CorrelationInfoBar",
+                          "ConflictCandidatesPanel", "QuickAnswerCard", "QuickAnswerFallbackCard", "ModSafetyText",
+                          "CopyDetailedDiagnosticsButton", "PathRedactionBadge", "PreviewCopiedDataButton" }) {
+    RequireContains(primary, name, "The default view must display the relevant guidance and actions.");
+  }
+  for (const auto* name : { "QuickAnswerHeadlineText", "QuickAnswerContextNoteText", "QuickAnswerActionText",
+                          "QuickAnswerHowText", "QuickAnswerWhyText", "QuickAnswerFallbackText", "CorrelationBadge" }) {
+    const auto element = primary.find(std::string("x:Name=\"") + name + "\"");
+    assert(element != std::string::npos);
+    RequireContains(primary.substr(element, primary.find('>', element) - element), "IsTextSelectionEnabled=\"True\"",
+      "The primary diagnosis must allow text selection.");
+  }
+
+  RequireContains(primary, "Modifiers=\"Control,Shift\" Key=\"C\" Invoked=\"CopySummaryAccelerator_Invoked\"",
+    "Summary copy must retain its accelerator when the advanced panel is collapsed.");
+  RequireContains(details, "Modifiers=\"Control\" Key=\"S\"", "Review save must retain its accelerator.");
+  RequireContains(cs, "ConflictCandidatesPanel.Visibility = _vm.ConflictComparisonRows.Count > 0",
+    "The basic view must reveal conflicting signals immediately.");
+  RequireContains(cs, "SecondFaultInfoBar.IsOpen = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath)",
+    "The basic view must reveal a recorded second-fault dump immediately.");
+  RequireContains(cs, "CorrelationInfoBar.IsOpen = _vm.ShowCorrelationBadge", "Repeated patterns must show an inline notice.");
+  RequireContains(cs, "PathRedactionBadge.Visibility = summary.PathRedactionApplied", "The masking badge must reflect the summary flag.");
+  RequireContains(cs, "ReviewStatusUnreviewedItem, ReviewStatusReviewedItem",
+    "Review status items must keep their localized AutomationProperties.Name in sync with Content.");
+  const auto reanalyze = skydiag::tests::source_guard::ExtractFunctionBody(cs, "private void TriageReanalyzeButton_Click(");
+  RequireContains(reanalyze, "NativeAnalyzerBridge.ResolveOutputDirectory(_vm.CurrentDumpPath, null)",
+    "Reanalyzing from Triage must not pin a default dump folder into OutputDirBox.");
+  const auto copy = skydiag::tests::source_guard::ExtractFunctionBody(cs, "private async void CopyDetailedDiagnosticsButton_Click(");
+  skydiag::tests::source_guard::AssertOrdered(copy, "await EnsureRawDataLoadedAsync()", "_vm.BuildDetailedDiagnosticsClipboardText(",
+    "Detailed copy must read the on-disk artifacts before composing the text.");
+  RequireContains(copy, "_rawDataStatus.State == RawDataLoadState.Failed",
+    "Detailed copy must report degraded summary-fallback copy when raw artifacts fail to read.");
+  skydiag::tests::source_guard::AssertOrdered(copy, "await Task.Delay(2500)", "generation == _detailedCopyGeneration",
+    "Delayed label reset must guard against a newer copy or dump.");
+  RequireContains(copy, "!_isClosed && generation == _detailedCopyGeneration", "Detailed copy must avoid touching a closed window.");
+  const auto preview = skydiag::tests::source_guard::ExtractFunctionBody(cs, "private void PreviewCopiedDataButton_Click(");
+  RequireContains(preview, "NavView.SelectedItem = NavRawData;", "Preview must open the Raw Data tab.");
 }
 
 int main()
@@ -809,6 +894,7 @@ int main()
   TestWinUiAnalysisCancellationAndRootNormalizationGuards();
   TestWinUiUxReliabilityContracts();
   TestTriageOutputButtonFollowsBusyState();
+  TestWinUiTwoLayerAnalysis();
 
   // Accessibility: interactive elements must have AutomationProperties.Name
   assert(xaml.find("AutomationProperties.Name") != std::string::npos && "No AutomationProperties.Name found in XAML");

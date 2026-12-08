@@ -42,11 +42,58 @@ internal sealed partial class MainWindowViewModel
     // ── Summary fields for UI ─────────────────────────────────
     public string SummarySentence { get; private set; } = string.Empty;
     // The quick answer card (first in the analysis view); empty for older summaries.
-    public bool HasQuickAnswer { get; private set; }
-    public string QuickAnswerHeadline { get; private set; } = string.Empty;
-    public string QuickAnswerAction { get; private set; } = string.Empty;
-    public string QuickAnswerWhy { get; private set; } = string.Empty;
-    public string QuickAnswerHow { get; private set; } = string.Empty;
+    public bool HasQuickAnswer => CurrentSummary?.QuickAnswer is not null;
+    public string DumpFileName => Path.GetFileName(CurrentDumpPath?.Replace('\\', '/')) ?? string.Empty;
+    public (string Kind, string Title) IncidentHeading => CurrentSummary switch
+    {
+        { IsFilteredCleanExit: true } or { QuickAnswer.Kind: "clean_exit" } =>
+            ("clean_exit", T("Normal exit", "정상 종료")),
+        { IsForcedClose: true } or { QuickAnswer.Kind: "forced_close" } =>
+            ("forced_close", T("Forced close", "강제 종료")),
+        { IsProcessExitCrash: true } or { QuickAnswer.Kind: "process_exit_crash" } =>
+            ("process_exit_crash", T("Error while closing the game", "프로세스 종료 중 오류")),
+        { IsSlowShutdown: true } or { QuickAnswer.Kind: "slow_shutdown" } =>
+            ("slow_shutdown", T("Slow shutdown", "느린 종료")),
+        { IsSnapshotLike: true } or { QuickAnswer.Kind: "snapshot" } =>
+            ("snapshot", T("Snapshot", "스냅샷")),
+        { QuickAnswer.Kind: "loading" } =>
+            ("freeze", T("Stuck on a loading screen", "로딩 정지")),
+        { QuickAnswer.IsFreezeKind: true } or { IsHangLike: true, QuickAnswer.Kind: not "crash" } or
+            { IsHangLike: true, QuickAnswer: null } =>
+            ("freeze", T("Game froze", "게임이 멈췄습니다")),
+        _ => ("crash", T("Game closed unexpectedly (CTD)", "게임이 갑자기 종료됐습니다 (CTD)")),
+    };
+    public string QuickAnswerModFile =>
+        (IncidentHeading.Kind is "crash" or "freeze") &&
+        CurrentSummary?.QuickAnswer is
+        {
+            Case: not ("gpu_driver" or "none" or "external_software" or "crash_logger_thread_dump" or
+                "second_fault_crash" or "crash_logger_later_crash"),
+        } answer
+            ? Path.GetFileName(answer.SuspectFile.Replace('\\', '/'))
+            : string.Empty;
+    public string QuickAnswerContextNote =>
+        QuickAnswerModFile.Length > 0 &&
+        CurrentSummary?.QuickAnswer is { } answer &&
+        !string.IsNullOrWhiteSpace(answer.Headline) &&
+        (answer.Case == "modal_dialog" ||
+         answer.Headline.Contains("separate dump", StringComparison.OrdinalIgnoreCase) ||
+         answer.Headline.Contains("보조 덤프입니다", StringComparison.Ordinal))
+            ? answer.Headline
+            : string.Empty;
+    public (int Filled, string Text) QuickAnswerConfidence => CurrentSummary?.QuickAnswer?.Likelihood switch
+    {
+        "high" => (3, T("High confidence", "확신도 높음")),
+        "medium" => (2, T("Medium confidence", "확신도 중간")),
+        "low" => (1, T("Low confidence", "확신도 낮음")),
+        _ => (0, T("Unrated", "등급 없음")),
+    };
+    public string AdvancedAnalysisCounts => string.Format(
+        T("Candidates {0} · Extra steps {1} · Stack frames {2} · Log files · Review",
+          "후보 {0} · 추가 단계 {1} · 콜스택 {2} · 로그 파일 · 검토"),
+        CurrentSummary?.ActionableCandidates.Count > 0 ? CurrentSummary.ActionableCandidates.Count : CurrentSummary?.Suspects.Count ?? 0,
+        CurrentSummary?.Recommendations.Count ?? 0,
+        CurrentSummary?.CallstackFrames.Count ?? 0);
     public string BucketText { get; private set; } = string.Empty;
     public string ModuleText { get; private set; } = string.Empty;
     public string ModNameText { get; private set; } = string.Empty;
@@ -87,11 +134,6 @@ internal sealed partial class MainWindowViewModel
     public void ClearSummary()
     {
         CurrentSummary = null;
-        HasQuickAnswer = false;
-        QuickAnswerHeadline = string.Empty;
-        QuickAnswerAction = string.Empty;
-        QuickAnswerWhy = string.Empty;
-        QuickAnswerHow = string.Empty;
         QuickEventsValue = string.Empty;
         Suspects.Clear();
         Recommendations.Clear();
@@ -108,15 +150,6 @@ internal sealed partial class MainWindowViewModel
 
     private void PopulateHeaderFields(AnalysisSummary summary)
     {
-        // Each card line from its own field: an answer without an action or a
-        // doubt line must not shift the next line into the wrong text block.
-        var quickAnswer = summary.QuickAnswer;
-        HasQuickAnswer = quickAnswer is not null;
-        QuickAnswerHeadline = quickAnswer?.HeadlineLine ?? string.Empty;
-        QuickAnswerAction = quickAnswer is null ? string.Empty : QuickAnswerActionLine(quickAnswer);
-        QuickAnswerWhy = quickAnswer is null ? string.Empty : QuickAnswerWhyLine(quickAnswer);
-        QuickAnswerHow = quickAnswer is null ? string.Empty : QuickAnswerHowLine(quickAnswer);
-
         SummarySentence = string.IsNullOrWhiteSpace(summary.SummarySentence)
             ? T("No summary sentence produced.", "요약 문장이 생성되지 않았습니다.")
             : summary.SummarySentence;
@@ -133,17 +166,11 @@ internal sealed partial class MainWindowViewModel
             ? T("Crash bucket: unavailable", "크래시 버킷: 없음")
             : T("Crash bucket: ", "크래시 버킷: ") + summary.CrashBucketKey;
 
-        if (summary.HistoryCorrelationCount > 1)
-        {
-            CorrelationBadgeText = _isKorean
-                ? $"\u26a0 동일 패턴 {summary.HistoryCorrelationCount}회 반복 발생"
-                : $"\u26a0 Same pattern repeated {summary.HistoryCorrelationCount} times";
-            ShowCorrelationBadge = true;
-        }
-        else
-        {
-            ShowCorrelationBadge = false;
-        }
+        ShowCorrelationBadge = summary.HistoryCorrelationCount > 1;
+        CorrelationBadgeText = ShowCorrelationBadge
+            ? string.Format(T("Same pattern repeated {0} times", "동일 패턴 {0}회 반복 발생"),
+                summary.HistoryCorrelationCount)
+            : string.Empty;
 
         ModuleText = summary.IsFilteredCleanExit
             ? T("Fault data retained for diagnostics only", "오류 데이터는 진단 목적으로만 보존됨")

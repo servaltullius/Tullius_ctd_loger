@@ -351,6 +351,8 @@ internal static class Program
             CheckIniTextDecoding();
             CheckLegacyLayoutFlags();
             CheckRawDataEmptyText();
+            await CheckDetailedDiagnosticsClipboardText(root, identityA);
+            await CheckPathRedactionApplied(root, identityA);
 
             await CheckAdvancedArtifactIdentityAndTailParsing(root, dumpA, dumpB, identityA);
             await CheckCrashLoggerLogPathResolution(root);
@@ -588,6 +590,183 @@ internal static class Program
         {
             Require(DumpToolInvocationOptions.Parse([flag, "x.dmp"]).DumpPath == "x.dmp",
                 $"{flag} must leave the dump path available for parsing");
+        }
+    }
+
+    private static async Task CheckDetailedDiagnosticsClipboardText(string root, DumpIdentityContract identity)
+    {
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        node["summary_sentence"] = "Conclusion detail";
+        node["crash_bucket_key"] = "bucket-key";
+        node["exception"] = new JsonObject { ["module_plus_offset"] = "example.dll+0x42" };
+        node["quick_answer"] = new JsonObject
+        {
+            ["kind"] = "freeze",
+            ["case"] = "dll",
+            ["suspect_file"] = "Example.dll",
+            ["likelihood"] = "medium",
+            ["headline"] = "Freeze lead",
+            ["action"] = "Recorded action",
+            ["why_not_certain"] = "Recorded uncertainty",
+            ["how_it_crashed"] = "Recorded mechanism",
+        };
+        node["actionable_candidates"] = new JsonArray(Enumerable.Range(1, 6).Select(i => new JsonObject
+        {
+            ["display_name"] = $"Candidate {i}",
+            ["explanation"] = $"Explanation {i}",
+        }).ToArray());
+        node["crash_logger"] = new JsonObject
+        {
+            ["object_refs"] = new JsonArray(new JsonObject
+            {
+                ["esp_name"] = "Reference.esp",
+                ["form_id"] = "0123ABCD",
+            }),
+        };
+        node["evidence"] = new JsonArray(Enumerable.Range(1, 81).Select(i => new JsonObject
+        {
+            ["title"] = $"Evidence {i}",
+            ["details"] = $"Details {i}",
+        }).ToArray());
+        node["recommendations"] = new JsonArray(Enumerable.Range(1, 13).Select(i => JsonValue.Create($"Step {i}")).ToArray());
+        node["callstack"] = new JsonObject
+        {
+            ["frames"] = new JsonArray(Enumerable.Range(1, 161).Select(i => JsonValue.Create($"Frame {i}")).ToArray()),
+        };
+        node["resources"] = new JsonArray(Enumerable.Range(1, 31).Select(i => new JsonObject
+        {
+            ["path"] = $"textures/resource-{i}.dds",
+        }).ToArray());
+
+        var path = Path.Combine(root, "detailed-diagnostics.json");
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        var summary = AnalysisSummary.LoadFromSummaryFile(path);
+        var events = new MainWindowViewModel.AdvancedArtifactsData { EventCount = 51 };
+        events.EventLines.AddRange(Enumerable.Range(1, 50).Select(i => $"Event #{i}"));
+        events.EventLines.Add(@"Event #51 | C:\Users\Worker\Folder\example.dll");
+
+        const string report = "Report data\n```\n<redacted>\\Example.dll";
+        const string wct = "{\"wait\": \"Thread 1\"}";
+        var nl = Environment.NewLine;
+        foreach (var isKorean in new[] { false, true })
+        {
+            var vm = new MainWindowViewModel(isKorean) { CurrentDumpPath = @"C:\Users\Worker\Test.dmp" };
+            vm.PopulateSummary(summary);
+            vm.PopulateAdvancedArtifacts(events);
+            var title = isKorean ? "## SkyrimDiag 상세 리포트" : "## SkyrimDiag Detailed Report";
+            var expectedWct = $"## WCT (Thread Wait Chain){nl}```json{nl}{wct}{nl}```";
+            var detailed = vm.BuildDetailedDiagnosticsClipboardText(report, wct);
+            Require(detailed == $"{title}{nl}````text{nl}{report}{nl}````{nl}{nl}{expectedWct}",
+                "report and WCT must be the only copied text, localized and framed as Markdown data");
+
+            var missingReport = isKorean ? "리포트 파일이 없습니다" : "Report file not found";
+            var fallback = vm.BuildDetailedDiagnosticsClipboardText(missingReport, wct)!;
+            Require(fallback.StartsWith(title, StringComparison.Ordinal) && fallback.EndsWith(expectedWct, StringComparison.Ordinal),
+                "missing reports must fall back to localized summary and keep existing WCT");
+            foreach (var content in new[]
+            {
+                "Test.dmp", "Conclusion detail", "bucket-key", "example.dll+0x42",
+                "Freeze lead", "Recorded action", "Recorded uncertainty", "Recorded mechanism",
+                "Candidate 6", "Explanation 6", "Reference.esp", "0123ABCD", "Evidence 81", "Details 81",
+                "Step 13", "Frame 161", "textures/resource-30.dds", "Event #51 | <redacted>",
+                isKorean ? "## 콜스택" : "## Callstack",
+            })
+            {
+                Require(fallback.Contains(content, StringComparison.Ordinal), $"diagnostic fallback is missing {content}");
+            }
+            foreach (var excluded in new[]
+            {
+                missingReport, "textures/resource-31.dds", "Event #1" + nl, @"C:\Users\Worker",
+                "ChatGPT", "Claude", "Paste into AI chat", "설명해 줘", "붙여넣",
+            })
+            {
+                Require(!fallback.Contains(excluded, StringComparison.Ordinal), $"diagnostic fallback exposes {excluded}");
+            }
+            Require(vm.BuildDetailedDiagnosticsClipboardText(report, "WCT file not found for this dump.") ==
+                    $"{title}{nl}````text{nl}{report}{nl}````",
+                "a missing WCT placeholder in either locale must not become diagnostic data");
+            Require(vm.QuickAnswerModFile == "Example.dll" && vm.QuickAnswerConfidence.Filled == 2,
+                "a module lead must expose the mod-manager filename and the analyzer's confidence");
+        }
+
+        var noSummary = new MainWindowViewModel(isKorean: false);
+        Require(noSummary.BuildDetailedDiagnosticsClipboardText(" ", "이 덤프에 대한 WCT 파일이 없습니다.") is null,
+            "empty input and a localized missing artifact are not copyable data");
+
+        var safetyVm = new MainWindowViewModel(isKorean: false);
+        foreach (var (kind, answerCase) in new[]
+        {
+            ("freeze", "gpu_driver"), ("crash", "none"), ("crash", "external_software"),
+            ("freeze", "crash_logger_thread_dump"), ("crash", "second_fault_crash"),
+            ("crash", "crash_logger_later_crash"), ("process_exit_crash", "process_exit_crash"),
+            ("clean_exit", "clean_exit"), ("forced_close", "forced_close"), ("slow_shutdown", "freeze_after_quit"),
+            ("snapshot", "snapshot"),
+        })
+        {
+            node["quick_answer"]!["kind"] = kind;
+            node["quick_answer"]!["case"] = answerCase;
+            await File.WriteAllTextAsync(path, node.ToJsonString());
+            safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            Require(safetyVm.QuickAnswerModFile.Length == 0, $"{answerCase} must not suggest searching for a mod");
+        }
+
+        // Special mod cases whose headline adds vital context (modal dialog title, second-fault dump note)
+        // must keep QuickAnswerContextNote populated, while ordinary mod leads leave it empty.
+        node["quick_answer"]!["kind"] = "freeze";
+        node["quick_answer"]!["case"] = "modal_dialog";
+        node["quick_answer"]!["headline"] = "The game froze. It is waiting for an error window (\"SKSE\") to be closed.";
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+        Require(safetyVm.QuickAnswerModFile == "Example.dll" &&
+                safetyVm.QuickAnswerContextNote.Contains("SKSE", StringComparison.Ordinal),
+            "modal_dialog mod lead must keep its headline context note");
+
+        node["quick_answer"]!["kind"] = "crash";
+        node["quick_answer"]!["case"] = "fault_module";
+        node["quick_answer"]!["headline"] = "The game crashed to desktop (CTD). This is the separate dump of an exception.";
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+        Require(safetyVm.QuickAnswerModFile == "Example.dll" &&
+                safetyVm.QuickAnswerContextNote.Contains("separate dump", StringComparison.Ordinal),
+            "second-fault dump mod lead must keep its headline context note");
+
+        node["quick_answer"]!["headline"] = "The game crashed to desktop (CTD). Suspected mod: Example (Example.dll)";
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+        Require(safetyVm.QuickAnswerModFile == "Example.dll" && safetyVm.QuickAnswerContextNote.Length == 0,
+            "ordinary mod leads should not duplicate their plain headline in QuickAnswerContextNote");
+
+        // Fallback with empty exception location and empty dump path must not emit dangling label-only lines.
+        node["exception"] = new JsonObject { ["module_plus_offset"] = "" };
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        var emptyFieldSummary = AnalysisSummary.LoadFromSummaryFile(path);
+        foreach (var isKorean in new[] { false, true })
+        {
+            var emptyVm = new MainWindowViewModel(isKorean);
+            emptyVm.PopulateSummary(emptyFieldSummary);
+            var fallbackNoExc = emptyVm.BuildDetailedDiagnosticsClipboardText(null, null)!;
+            Require(!fallbackNoExc.Contains("Exception location:", StringComparison.Ordinal) &&
+                    !fallbackNoExc.Contains("예외 위치:", StringComparison.Ordinal) &&
+                    !fallbackNoExc.Contains("Dump:", StringComparison.Ordinal) &&
+                    !fallbackNoExc.Contains("덤프:", StringComparison.Ordinal),
+                "fallback must omit label-only lines when dump filename or exception location is empty");
+        }
+    }
+
+    private static async Task CheckPathRedactionApplied(string root, DumpIdentityContract identity)
+    {
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        var path = Path.Combine(root, "path-redaction-summary.json");
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        Require(!AnalysisSummary.LoadFromSummaryFile(path).PathRedactionApplied, "old summaries must not claim path redaction");
+
+        foreach (var privacy in new[] { "{\"path_redaction_applied\":true}", "{\"path_redaction_applied\":false}",
+                                        "{\"path_redaction_applied\":1}", "{\"path_redaction_applied\":\"true\"}", "[]" })
+        {
+            node["privacy"] = JsonNode.Parse(privacy);
+            await File.WriteAllTextAsync(path, node.ToJsonString());
+            Require(AnalysisSummary.LoadFromSummaryFile(path).PathRedactionApplied == (privacy == "{\"path_redaction_applied\":true}"),
+                $"only a JSON boolean true must claim path redaction ({privacy})");
         }
     }
 
@@ -936,7 +1115,7 @@ internal static class Program
 
         var state = new DumpDiscoveryState { RegisteredRoots = new List<string> { dir } };
         var dumps = DumpDiscoveryService
-            .DiscoverRecentDumpsAndLocations(state, currentDumpPath: null, isKorean: false)
+            .DiscoverRecentDumpsAndLocations(state, isKorean: false)
             .RecentDumps;
         Require(dumps.Count >= 18, $"default recent-dump discovery cap must show at least 18 dumps, got {dumps.Count}");
 
@@ -953,7 +1132,7 @@ internal static class Program
 
         // Automatic search roots can contain more recent dumps than the test root.
         var discoveredPaths = DumpDiscoveryService
-            .DiscoverRecentDumpsAndLocations(state, currentDumpPath: null, isKorean: false, maxResults: int.MaxValue)
+            .DiscoverRecentDumpsAndLocations(state, isKorean: false, maxResults: int.MaxValue)
             .RecentDumps
             .Select(dump => dump.FullPath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
