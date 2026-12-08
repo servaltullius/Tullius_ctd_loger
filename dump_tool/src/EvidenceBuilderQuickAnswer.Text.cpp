@@ -93,17 +93,28 @@ std::wstring ActionFor(const Lead& lead, bool en)
                   : (lead.name + L" 모드를 바로 끄지 말고, 같은 프리징이 반복될 때도 이 모드가 다시 나오는지 먼저 확인하세요.");
       }
       if (lead.is_hook_framework) {
-        return en ? (L"Update " + lead.name +
-                      L" to its latest version, then play again (many mods rely on it, so disable it only to test).")
+        return en ? (L"Check whether " + lead.name +
+                      L" repeats, and if you manage your own list, verify its latest version and patches "
+                      L"(other mods depend on it, so avoid disabling it in a modlist and share this report for help).")
                   : (lead.name +
-                      L"을(를) 최신 버전으로 업데이트한 뒤 다시 플레이해 보세요(다른 모드들이 기대는 모드라 끄는 것은 시험할 때만).");
+                      L"이(가) 반복해서 나오는지 확인하고, 직접 관리 중이라면 최신 버전·호환 패치를 점검하세요"
+                      L"(다른 모드들이 의존하므로 모드팩에서는 임의로 끄지 말고 리포트를 공유해 확인하세요).");
       }
       if (lead.is_plugin_file) {
-        return en ? (L"Disable or update " + lead.name + L" (or the mod that contains it), then play again.")
-                  : (lead.name + L" 플러그인(또는 그 플러그인이 든 모드)을 끄거나 업데이트한 뒤 다시 플레이해 보세요.");
+        return en ? (L"Check " + lead.name +
+                      L" for conflicts, missing masters, or patches first. Disabling a plugin mid-playthrough can "
+                      L"break your load order or save, so if this keeps happening, share this report when asking for help.")
+                  : (lead.name +
+                      L" 관련 충돌이나 선행 모드·패치 누락을 먼저 확인하세요. 플러그인을 함부로 끄면 모드 배열이나 "
+                      L"세이브가 꼬일 수 있으니, 같은 문제가 반복되면 이 리포트를 공유해 확인해 보세요.");
       }
-      return en ? (L"Disable or update " + lead.name + L", then play again.")
-                : (lead.name + L" 모드를 끄거나 업데이트한 뒤 다시 플레이해 보세요.");
+      return en ? (L"First check whether " + lead.name +
+                    L" shows up again if this repeats, and if you added it yourself, verify its version and "
+                    L"requirements. If it came with a modlist, avoid disabling it blindly and share this report when "
+                    L"asking for help.")
+                : (lead.name +
+                    L"이(가) 같은 상황에서 반복해서 나오는지 먼저 확인하고, 직접 추가한 모드라면 버전·선행 모드를 "
+                    L"점검하세요. 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.");
     case LeadType::kProgram:
       return en ? (L"Update or reinstall " + lead.name + L", or turn its overlay off, then play again.")
                 : (lead.name + L"을(를) 업데이트하거나 다시 설치하고, 오버레이가 있다면 끈 뒤 다시 플레이해 보세요.");
@@ -612,13 +623,14 @@ void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool 
             L"calculation and froze."
           : L" 게임 계산 값이 숫자가 아닌 값(NaN)이 되어, 엔진이 같은 계산을 끝없이 반복하다 멈췄습니다.");
     freeze.action = en
-      ? (L"Check the mods you recently added or updated that change combat, animation, AI/pathing or how actors move: "
-          L"disable them one at a time and see whether the freeze stops." +
+      ? (L"If you recently added or changed any combat, animation, AI/pathing, or actor-movement mods yourself, check "
+          L"those changes first; if you are using an unmodified modlist, avoid disabling mods blindly and share this "
+          L"report for help." +
           (callPath.empty() ? std::wstring{}
                             : (L" The mods seen on the stuck task (" + callPath +
                                 L") only called into the game there, so there is no need to remove them for this.")))
-      : (L"최근에 추가하거나 업데이트한 모드 중 전투, 애니메이션, AI/길찾기, 캐릭터 움직임을 바꾸는 모드를 하나씩 꺼 보며 "
-          L"멈춤이 사라지는지 확인해 보세요." +
+      : (L"최근에 직접 추가하거나 바꾼 모드 중 전투·애니메이션·AI/길찾기 관련 모드가 있다면 그 변경을 먼저 점검하고, "
+          L"모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요." +
           (callPath.empty() ? std::wstring{}
                             : (L" 멈춘 작업에서 함께 보인 모드(" + callPath +
                                 L")는 게임 기능을 불렀을 뿐이라 이것 때문에 뺄 필요는 없습니다.")));

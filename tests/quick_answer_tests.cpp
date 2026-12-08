@@ -62,6 +62,15 @@ bool Contains(std::wstring_view text, std::wstring_view part)
   return text.find(part) != std::wstring_view::npos;
 }
 
+void RequireNoDisableInstructions(std::wstring_view action)
+{
+  for (const std::wstring_view instruction :
+       { L"끄거나 업데이트", L"Disable or update", L"하나씩 꺼 보며", L"disable them one at a time",
+         L"끄는 것은 시험할 때만", L"disable it only to test" }) {
+    Require(!Contains(action, instruction), "the action must avoid the old disable instructions");
+  }
+}
+
 // Words a player should not meet in the first lines. A file name in
 // parentheses is fine ("(SmoothCam.dll)"), so "DLL" is matched upper case.
 void RequirePlainWords(const QuickAnswer& qa, const char* what)
@@ -144,8 +153,14 @@ void TestCrashWithHighCandidate()
     Require(qa.suspect_mod == L"Example Mod" && qa.suspect_file == L"ExampleMod.dll", "MO2 mod name and file");
     Require(qa.likelihood_text == (en ? L"likely" : L"가능성 높음"), "plain likelihood");
     Require(qa.why_not_certain.empty(), "no doubt line when likely");
-    Require(Contains(qa.action, en ? L"Disable or update Example Mod" : L"Example Mod 모드를 끄거나 업데이트"),
-      "the action names the mod");
+    Require(qa.action == (en
+      ? L"First check whether Example Mod shows up again if this repeats, and if you added it yourself, verify its "
+        L"version and requirements. If it came with a modlist, avoid disabling it blindly and share this report when "
+        L"asking for help."
+      : L"Example Mod이(가) 같은 상황에서 반복해서 나오는지 먼저 확인하고, 직접 추가한 모드라면 버전·선행 모드를 "
+        L"점검하세요. 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요."),
+      "the DLL action advises checking repetition and sharing the report safely");
+    RequireNoDisableInstructions(qa.action);
     RequirePlainWords(qa, "high candidate");
   }
 }
@@ -192,6 +207,26 @@ void TestCrashWithLowFaultModuleOnly()
                                            : L"다른 모드가 일으킨 문제가 여기서 드러나는"),
       "the victim-location caveat in plain words");
     RequirePlainWords(qa, "low fault module");
+  }
+}
+
+void TestCrashWithHookFramework()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto r = CrashIn(L"hdtsmp64.dll", L"Faster HDT-SMP");
+    auto ctx = CrashContext(en, r.fault_module_filename);
+    ctx.isHookFramework = true;
+    const auto qa = BuildQuickAnswer(r, lang, ctx);
+
+    Require(qa.case_id == "hook_framework" && qa.suspect_file == L"hdtsmp64.dll", "the hook framework is the lead");
+    Require(qa.action == (en
+      ? L"Check whether Faster HDT-SMP repeats, and if you manage your own list, verify its latest version and patches "
+        L"(other mods depend on it, so avoid disabling it in a modlist and share this report for help)."
+      : L"Faster HDT-SMP이(가) 반복해서 나오는지 확인하고, 직접 관리 중이라면 최신 버전·호환 패치를 점검하세요"
+        L"(다른 모드들이 의존하므로 모드팩에서는 임의로 끄지 말고 리포트를 공유해 확인하세요)."),
+      "the hook framework action accounts for dependent mods");
+    RequireNoDisableInstructions(qa.action);
   }
 }
 
@@ -283,6 +318,8 @@ void TestExternalSoftware()
     Require(Contains(qa.headline, en ? L"Suspected program: NVIDIA" : L"의심되는 프로그램: NVIDIA"), "not called a mod");
     Require(Contains(qa.action, en ? L"overlay" : L"오버레이"), "update, reinstall or turn the overlay off");
     Require(!Contains(qa.action, en ? L"Disable or update" : L"모드를 끄거나"), "not mod advice");
+    Require(!Contains(qa.action, en ? L"verify its version and requirements" : L"버전·선행 모드를 점검"),
+      "overlay advice stays distinct from the ordinary mod action");
     RequirePlainWords(qa, "external software");
   }
 }
@@ -460,8 +497,26 @@ void TestFreezeEngineSpinNan()
     Require(Contains(qa.headline, en ? L"became NaN (not a number), so the engine kept repeating the same calculation"
                                      : L"게임 계산 값이 숫자가 아닌 값(NaN)이 되어, 엔진이 같은 계산을 끝없이 반복하다 멈췄습니다"),
       "plain words");
-    Require(Contains(qa.action, en ? L"combat, animation, AI/pathing" : L"전투, 애니메이션, AI/길찾기"), "what to check");
-    Require(Contains(qa.action, L"SkyrimUpscaler.dll, ScrabsPapyrusExtender.dll"), "the call path is said");
+    const std::wstring_view safeAction = en
+      ? L"If you recently added or changed any combat, animation, AI/pathing, or actor-movement mods yourself, check "
+        L"those changes first; if you are using an unmodified modlist, avoid disabling mods blindly and share this "
+        L"report for help."
+      : L"최근에 직접 추가하거나 바꾼 모드 중 전투·애니메이션·AI/길찾기 관련 모드가 있다면 그 변경을 먼저 점검하고, "
+        L"모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요.";
+    const std::wstring_view callPathAction = en
+      ? L" The mods seen on the stuck task (SkyrimUpscaler.dll, ScrabsPapyrusExtender.dll) only called into the game "
+        L"there, so there is no need to remove them for this."
+      : L" 멈춘 작업에서 함께 보인 모드(SkyrimUpscaler.dll, ScrabsPapyrusExtender.dll)는 게임 기능을 불렀을 뿐이라 "
+        L"이것 때문에 뺄 필요는 없습니다.";
+    Require(qa.action == std::wstring(safeAction).append(callPathAction),
+      "the NaN action includes safe checks and the existing call-path caveat");
+    RequireNoDisableInstructions(qa.action);
+
+    auto noCallPath = r;
+    noCallPath.engine_spin.call_path_modules.clear();
+    const auto withoutCallPath = BuildQuickAnswer(noCallPath, lang, FreezeContext(en));
+    Require(withoutCallPath.action == safeAction, "only the safe checks appear when the call path is empty");
+    RequireNoDisableInstructions(withoutCallPath.action);
     Require(!qa.why_not_certain.empty(), "why not certain");
     RequirePlainWords(qa, "engine spin nan");
 
@@ -3103,6 +3158,8 @@ void TestActivelyRunningBlockedGameThreadIsLow()
     Require(!Contains(r.quick_answer.action, L"Disable or update") &&
               !Contains(r.quick_answer.action, L"끄거나 업데이트"),
             "actively running Quick Answer action must not tell user to disable/update immediately");
+    Require(!Contains(r.quick_answer.action, en ? L"verify its version and requirements" : L"버전·선행 모드를 점검"),
+            "actively running workers keep their freeze-specific action");
     Require(Contains(r.quick_answer.action, L"appears in the same freeze again") ||
               Contains(r.quick_answer.action, L"같은 프리징이 반복될 때도"),
             "actively running Quick Answer action must advise confirming repetition first");
@@ -3454,6 +3511,13 @@ void TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef()
             "Quick Answer must point to VfxBurst.esp, not the depth-32 outer-loop hook");
     Require(r.quick_answer.likelihood == "low",
             "isolated object ref stays Low confidence");
+    Require(r.quick_answer.action == (lang == i18n::Language::kEnglish
+      ? L"Check VfxBurst.esp for conflicts, missing masters, or patches first. Disabling a plugin mid-playthrough can "
+        L"break your load order or save, so if this keeps happening, share this report when asking for help."
+      : L"VfxBurst.esp 관련 충돌이나 선행 모드·패치 누락을 먼저 확인하세요. 플러그인을 함부로 끄면 모드 배열이나 "
+        L"세이브가 꼬일 수 있으니, 같은 문제가 반복되면 이 리포트를 공유해 확인해 보세요."),
+      "the ESP action covers conflicts, dependencies, and save safety");
+    RequireNoDisableInstructions(r.quick_answer.action);
   }
 }
 
@@ -3678,6 +3742,7 @@ int main()
     TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();
     TestCrashWithMediumCandidateElsewhere();
     TestCrashWithLowFaultModuleOnly();
+    TestCrashWithHookFramework();
     TestConflictingCandidatesNameBoth();
     TestCrashWithNoSuspect();
     TestSystemCrashFrameClueLeadsQuickAnswerAndSummary();

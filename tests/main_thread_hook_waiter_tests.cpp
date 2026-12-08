@@ -110,8 +110,9 @@ void TestMainThreadHookWaiter(const AnalysisResult& capture, const std::filesyst
       : L"게임 메인 스레드가 이 모드의 코드에서 시작된 대기에 머물러 있었습니다. 이 모드가 시작한 무거운 작업을 "
         L"기다렸는지, 다른 스레드를 기다렸는지는 덤프만으로 알 수 없습니다.";
     Require(answer.why_not_certain == expectedDoubt, "the localized doubt describes the wait without asserting its duration");
-    Require(Contains(answer.action, en ? L"Update Community Shaders" : L"Community Shaders을(를) 최신 버전으로"),
-      "the localized action explains what the player can try");
+    Require(Contains(answer.action, en ? L"Check whether Community Shaders repeats" : L"Community Shaders이(가) 반복해서 나오는지 확인하고") &&
+            !Contains(answer.action, en ? L"disable it only to test" : L"끄는 것은 시험할 때만"),
+      "the localized action explains what the player can try safely");
     const auto next = SelectNextActionIndex(r.recommendations);
     Require(next < r.recommendations.size() && r.recommendations[next] == (en ? L"[Main thread] " : L"[메인 스레드] ") + answer.action,
       "the viewer's next action follows the same framework update advice");
