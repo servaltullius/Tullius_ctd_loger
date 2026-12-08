@@ -88,8 +88,12 @@ public sealed partial class MainWindow
         PathRedactionBadgeText.Text = T("Local PC paths auto-redacted", "내 PC 경로 자동 가림 적용됨");
         PathReviewHintText.Text = T("Check for local paths before sharing.", "공유 전에 내 PC 경로가 포함되어 있는지 확인하세요.");
 
+        PlainCluesCaptionText.Text = T("Key clues", "핵심 단서 요약");
         PlainLeadsTitleText.Text = T("Other leads to check", "함께 살펴볼 다른 후보");
+        PlainLeadsCaptionText.Text = T("Up to 3", "최대 3개");
         PlainChecksTitleText.Text = T("More things to check", "추가로 확인해 볼 점");
+        PlainChecksCaptionText.Text = T("Essentials", "핵심만");
+        TriageRelatedLogsLabelText.Text = T("Related logs", "관련 로그 파일");
         OpenRawDataDetailsLabelText.Text = T("View callstack & full report in Raw Data", "원시 데이터에서 콜스택 · 리포트 전문 보기");
         AutomationProperties.SetName(OpenRawDataDetailsButton, OpenRawDataDetailsLabelText.Text);
         AutomationProperties.SetName(RawDataTabs, T("Raw data sections", "원시 데이터 항목"));
@@ -109,7 +113,8 @@ public sealed partial class MainWindow
         RawDataEmptyDashboardButton.Content = TriageEmptyDashboardButton.Content;
         RawDataRetryButton.Content = T("Retry", "다시 읽기");
         WctLabelText.Text = T("WCT JSON", "WCT JSON");
-        ReportLabelText.Text = T("Report", "리포트");
+        WctSubtitleText.Text = T("Freeze thread wait chain", "프리징 스레드 대기 체인");
+        ReportLabelText.Text = T("Full Report", "전체 리포트");
 
         DumpPathBox.PlaceholderText = T("Select a .dmp file", ".dmp 파일을 선택하세요");
         OutputDirBox.PlaceholderText = T("Optional output directory (empty = dump folder)", "선택 출력 폴더 (비우면 덤프 폴더)");
@@ -139,7 +144,7 @@ public sealed partial class MainWindow
         CopyWctButton.Content = T("Copy WCT", "WCT 복사");
         CopyReportButton.Content = T("Copy report", "리포트 복사");
         CopySummaryButton.Content = T("Copy summary", "요약 복사");
-        CopyShareButton.Content = T("Short share", "짧은 공유문 복사");
+        CopyShareButton.Content = T("Short share", "짧은 공유문");
         ToolTipService.SetToolTip(CopySummaryButton, T("Copy summary (Ctrl+Shift+C)", "요약 복사 (Ctrl+Shift+C)"));
         foreach (var button in new[]
         {
@@ -196,20 +201,62 @@ public sealed partial class MainWindow
 
     private void UpdateRawDataTabLabels(int? eventCount = null)
     {
-        SetRawDataTabLabel(RawDataReportTab, T("Report & WCT", "리포트 · WCT"));
-        SetRawDataTabLabel(RawDataDiagnosticsTab, T("Diagnostics & Evidence", "기술 진단 · 근거"));
-        SetRawDataTabLabel(RawDataReviewTab, T("Review Feedback", "검토 피드백"));
+        SetRawDataTabLabel(RawDataReportTab, T("Report & WCT · AI Source", "리포트 · WCT · AI 원본"));
+        SetRawDataTabLabel(RawDataReviewTab, T("Review Feedback (Ctrl+S)", "검토 피드백 (Ctrl+S)"));
 
+        var diagnostics = T("Diagnostics & Evidence", "기술 진단 · 근거");
         var callstack = T("Callstack", "콜스택");
         var resources = T("Resources & Events", "리소스 · 블랙박스");
         if (_vm.CurrentSummary is { } summary)
         {
+            var candidateCount = CountRealDiagnosticsCandidates(summary);
+            var evidenceCount = summary.EvidenceItems.Count;
+            diagnostics += T($" ({candidateCount} · {evidenceCount})",
+                             $" (후보 {candidateCount} · 근거 {evidenceCount})");
             callstack += $" ({summary.CallstackFrames.Count})";
             if (eventCount is int events)
                 resources += $" ({summary.ResourceItems.Count} · {events})";
+            else if (summary.ResourceItems.Count > 0)
+                resources += $" ({summary.ResourceItems.Count})";
         }
+        SetRawDataTabLabel(RawDataDiagnosticsTab, diagnostics);
         SetRawDataTabLabel(RawDataCallstackTab, callstack);
         SetRawDataTabLabel(RawDataResourcesEventsTab, resources);
+    }
+
+    private static int CountRealDiagnosticsCandidates(AnalysisSummary summary)
+    {
+        if (summary.IsProcessExitCrash || summary.IsFilteredCleanExit || summary.IsFreezeWithNonModuleCause)
+        {
+            return 0;
+        }
+        if (summary.ActionableCandidates.Count > 0)
+        {
+            return summary.ActionableCandidates.Count;
+        }
+
+        var freezeAnswer = summary.QuickAnswer is { HasFreezeModuleCause: true } answer ? answer : null;
+        var count = freezeAnswer is not null ? 1 : 0;
+        foreach (var espRef in summary.CrashLoggerRefs)
+        {
+            if (!espRef.IsLocation)
+            {
+                count++;
+            }
+        }
+        if (!summary.IsFreezeWithoutQuickAnswerSuspect)
+        {
+            foreach (var suspect in summary.Suspects)
+            {
+                if (freezeAnswer is not null &&
+                    string.Equals(suspect.ModuleFilename, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                count++;
+            }
+        }
+        return count;
     }
 
     private static void SetRawDataTabLabel(SelectorBarItem tab, string text)

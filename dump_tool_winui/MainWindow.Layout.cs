@@ -187,9 +187,10 @@ public sealed partial class MainWindow
 
         var buttonOrientation = width < 550 ? Orientation.Vertical : Orientation.Horizontal;
         TriageHeaderActions.Orientation = buttonOrientation;
-        TriageArtifactButtonsPanel.Orientation = width < 650 ? Orientation.Vertical : Orientation.Horizontal;
+        TriageArtifactButtonsPanel.Orientation = width < 760 ? Orientation.Vertical : Orientation.Horizontal;
         RawDataActionButtons.Orientation = width < 750 ? Orientation.Vertical : Orientation.Horizontal;
         RawDataArtifactButtonsPanel.Orientation = width < 850 ? Orientation.Vertical : Orientation.Horizontal;
+        RawDataArtifactButtonsPanel.HorizontalAlignment = width < 850 ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         DetailedDiagnosticsActions.Orientation = width < 750 ? Orientation.Vertical : Orientation.Horizontal;
         Grid.SetRow(QuickAnswerConfidenceBadge, width < 550 ? 1 : 0);
         Grid.SetColumn(QuickAnswerConfidenceBadge, width < 550 ? 0 : 1);
@@ -211,6 +212,18 @@ public sealed partial class MainWindow
         Grid.SetRow(AdvancedAnalysisCountsText, narrow ? 1 : 0);
         Grid.SetColumn(AdvancedAnalysisCountsText, narrow ? 0 : 1);
         Grid.SetColumnSpan(AdvancedAnalysisCountsText, narrow ? 2 : 1);
+        RawDataHeaderTopGrid.ColumnSpacing = narrow ? 0 : 12;
+        Grid.SetColumnSpan(RawDataTitleGroup, narrow ? 2 : 1);
+        Grid.SetColumnSpan(RawDataSectionTitleText, narrow ? 2 : 1);
+        Grid.SetRow(RawDataDumpNameText, narrow ? 1 : 0);
+        Grid.SetColumn(RawDataDumpNameText, narrow ? 0 : 1);
+        Grid.SetColumnSpan(RawDataDumpNameText, narrow ? 2 : 1);
+        RawDataDumpNameText.Margin = narrow ? new Thickness(0, 4, 0, 0) : new Thickness(10, 0, 0, 2);
+        Grid.SetRow(RawDataActionButtons, narrow ? 1 : 0);
+        Grid.SetColumn(RawDataActionButtons, narrow ? 0 : 1);
+        Grid.SetColumnSpan(RawDataActionButtons, narrow ? 2 : 1);
+        RawDataActionButtons.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        RawDataActionButtons.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(0);
         UpdateQuickAnswerDetailsLayout();
         UpdatePlainDetailsLayout();
         UpdateTwoCardLayout(RawDataReportGrid, ReportCard, WctCard);
@@ -254,10 +267,10 @@ public sealed partial class MainWindow
         ResourcesList.MaxHeight = compact ? 320 : 500;
         EventsList.MaxHeight = compact ? 380 : 600;
 
-        WctTextBox.MinHeight = compact ? 160 : 200;
-        WctTextBox.MaxHeight = compact ? 300 : 400;
-        ReportTextBox.MinHeight = compact ? 180 : 200;
-        ReportTextBox.MaxHeight = compact ? 360 : 500;
+        WctTextBox.MinHeight = compact ? 220 : 260;
+        WctTextBox.MaxHeight = compact ? 400 : 520;
+        ReportTextBox.MinHeight = compact ? 240 : 280;
+        ReportTextBox.MaxHeight = compact ? 440 : 560;
     }
 
     private void UpdatePlainDetailsLayout()
@@ -266,6 +279,7 @@ public sealed partial class MainWindow
 
         var narrow = _currentLayoutTier == LayoutTier.Narrow;
         var hasLogs = TriageArtifactButtonsPanel.Visibility == Visibility.Visible;
+        TriageRelatedLogsLabelText.Visibility = hasLogs ? Visibility.Visible : Visibility.Collapsed;
         Grid.SetColumnSpan(TriageArtifactButtonsPanel, narrow ? 2 : 1);
         Grid.SetColumn(OpenRawDataDetailsButton, narrow || !hasLogs ? 0 : 1);
         Grid.SetColumnSpan(OpenRawDataDetailsButton, narrow || !hasLogs ? 2 : 1);
@@ -293,27 +307,30 @@ public sealed partial class MainWindow
     private void UpdateRawDataMetaLayout()
     {
         var narrow = _currentLayoutTier == LayoutTier.Narrow;
-        var showMod = RawDataModChipBox.Visibility == Visibility.Visible;
-        RawDataModChipColumn.Width = showMod ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        RawDataModuleChipBox.MaxWidth = narrow ? double.PositiveInfinity : 320;
+        RawDataBucketChipBox.MaxWidth = narrow ? double.PositiveInfinity : 300;
+        RawDataPathRedactionBadge.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+
         var chips = new[] { RawDataModuleChipBox, RawDataBucketChipBox, RawDataModChipBox, RawDataPathRedactionBadge };
-        var visibleCount = 0;
+        var hasPreviousChip = false;
         for (var i = 0; i < chips.Length; i++)
         {
             var chip = chips[i];
             Grid.SetRow(chip, narrow ? i : 0);
             Grid.SetColumn(chip, narrow ? 0 : i);
             Grid.SetColumnSpan(chip, narrow ? 4 : 1);
-            if (chip.Visibility == Visibility.Visible)
+            var visible = chip.Visibility == Visibility.Visible;
+            if (visible && hasPreviousChip)
             {
                 chip.Margin = narrow
-                    ? (visibleCount > 0 ? new Thickness(0, 6, 0, 0) : new Thickness(0))
-                    : (visibleCount > 0 ? new Thickness(8, 0, 0, 0) : new Thickness(0));
-                visibleCount++;
+                    ? new Thickness(0, 6, 0, 0)
+                    : new Thickness(chip == RawDataPathRedactionBadge ? 12 : 8, 0, 0, 0);
             }
             else
             {
                 chip.Margin = new Thickness(0);
             }
+            hasPreviousChip |= visible;
         }
     }
 
