@@ -23,9 +23,6 @@ public sealed partial class MainWindow
         var statusAtStart = StatusText.Text;
         try
         {
-            var hintDumpPath = !string.IsNullOrWhiteSpace(DumpPathBox.Text)
-                ? DumpPathBox.Text.Trim()
-                : _startupOptions.DumpPath;
             var isKorean = _vm.IsKorean;
 
             var (state, recentDumps, searchLocations) = await Task.Run(() =>
@@ -33,7 +30,7 @@ public sealed partial class MainWindow
                 // Pick up folders another viewer window registered meanwhile.
                 var latestState = DumpDiscoveryStore.Load();
                 var (dumps, locations) = DumpDiscoveryService.DiscoverRecentDumpsAndLocations(
-                    latestState, hintDumpPath, isKorean);
+                    latestState, isKorean);
                 return (latestState, dumps, locations);
             });
             if (_isClosed)
