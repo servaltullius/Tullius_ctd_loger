@@ -9,6 +9,29 @@
     Title="Tullius CTD Logger">
 
   <Grid x:Name="RootGrid" Background="Transparent">
+    <Grid.Resources>
+      <DataTemplate x:Key="DocumentButtonContentTemplate">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <FontIcon Glyph="&#xE8A5;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    AutomationProperties.AccessibilityView="Raw" />
+          <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+        </StackPanel>
+      </DataTemplate>
+      <DataTemplate x:Key="SecondFaultButtonContentTemplate">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    AutomationProperties.AccessibilityView="Raw" />
+          <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+        </StackPanel>
+      </DataTemplate>
+      <DataTemplate x:Key="CopyButtonContentTemplate">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <FontIcon Glyph="&#xE8C8;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    AutomationProperties.AccessibilityView="Raw" />
+          <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+        </StackPanel>
+      </DataTemplate>
+    </Grid.Resources>
     <Grid.KeyboardAccelerators>
       <KeyboardAccelerator Modifiers="Control,Shift" Key="C" Invoked="CopySummaryAccelerator_Invoked" />
     </Grid.KeyboardAccelerators>
@@ -528,10 +551,19 @@
                     <HyperlinkButton x:Name="PreviewCopiedDataButton" Click="PreviewCopiedDataButton_Click"
                                      AutomationProperties.Name="View raw report" />
                   </StackPanel>
-                  <Border x:Name="PathRedactionBadge" Padding="8,4" CornerRadius="6" Visibility="Collapsed"
-                          Background="{ThemeResource AccentSoftBrush}" HorizontalAlignment="Left">
-                    <TextBlock x:Name="PathRedactionBadgeText" FontSize="12" IsTextSelectionEnabled="True"
-                               TextWrapping="Wrap" Foreground="{ThemeResource AccentBrush}" />
+                  <Border x:Name="PathRedactionBadge" Padding="10,5" CornerRadius="6" Visibility="Collapsed"
+                          Background="{ThemeResource BadgeBackgroundBrush}" HorizontalAlignment="Left"
+                          BorderBrush="{ThemeResource BadgeBorderBrush}" BorderThickness="1">
+                    <Grid ColumnSpacing="6" VerticalAlignment="Center">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <FontIcon Glyph="&#xEA18;" FontSize="12" Foreground="{ThemeResource AccentBrush}"
+                                AutomationProperties.AccessibilityView="Raw" />
+                      <TextBlock x:Name="PathRedactionBadgeText" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                                 IsTextSelectionEnabled="True" TextWrapping="Wrap" Foreground="{ThemeResource AccentBrush}" />
+                    </Grid>
                   </Border>
                   <TextBlock x:Name="PathReviewHintText" Visibility="Collapsed" FontSize="12"
                              IsTextSelectionEnabled="True" TextWrapping="Wrap"
@@ -541,8 +573,21 @@
 
               <ToggleButton x:Name="AdvancedAnalysisToggleButton" IsChecked="False"
                             Click="AdvancedAnalysisToggleButton_Click" HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch" Padding="12,8"
+                            HorizontalContentAlignment="Stretch" Padding="16,11" CornerRadius="8"
+                            Background="{ThemeResource CardBackgroundBrush}"
+                            BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
                             AutomationProperties.Name="Show detailed analysis (advanced)">
+                <ToggleButton.Resources>
+                  <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="CardBackgroundBrush" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="AccentSoftBrush" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="InsetBackgroundBrush" />
+                  <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TextFillColorPrimaryBrush" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                  <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="BadgeBorderBrush" />
+                  <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="BadgeBorderBrush" />
+                  <StaticResource x:Key="ToggleButtonBorderBrushCheckedPressed" ResourceKey="BadgeBorderBrush" />
+                </ToggleButton.Resources>
                 <Grid ColumnSpacing="8">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -562,38 +607,46 @@
                                FontSize="12" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                   </Grid>
-                  <FontIcon x:Name="AdvancedAnalysisChevron" Grid.Column="1" FontSize="12" Glyph="&#xE70D;" />
+                  <FontIcon x:Name="AdvancedAnalysisChevron" Grid.Column="1" FontSize="12" Glyph="&#xE70D;"
+                            Foreground="{ThemeResource AccentBrush}" AutomationProperties.AccessibilityView="Raw" />
                 </Grid>
               </ToggleButton>
 
               <StackPanel x:Name="AdvancedAnalysisPanel" Visibility="Collapsed">
                 <Border x:Name="PlainDetailsCard" Background="{ThemeResource CardBackgroundBrush}"
-                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18,16">
                   <StackPanel Spacing="14">
                     <StackPanel x:Name="PlainCluesSection" Spacing="8">
                       <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="Auto" />
                           <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <FontIcon Glyph="&#xE946;" FontSize="16" Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="PlainCluesTitleText" Grid.Column="1" FontSize="18"
+                        <FontIcon Glyph="&#xE946;" FontSize="15" Foreground="{ThemeResource AccentBrush}"
+                                  AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock x:Name="PlainCluesTitleText" Grid.Column="1" FontSize="15"
                                    FontWeight="SemiBold" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                    AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock x:Name="PlainCluesCaptionText" Grid.Column="2" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                       </Grid>
                       <ItemsControl x:Name="PlainCluesList">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
-                            <Grid ColumnSpacing="8" Margin="2,0,0,4">
-                              <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                              </Grid.ColumnDefinitions>
-                              <Ellipse Width="5" Height="5" Margin="0,8,0,0" VerticalAlignment="Top"
-                                       Fill="{ThemeResource AccentBrush}" AutomationProperties.AccessibilityView="Raw" />
-                              <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap"
-                                         IsTextSelectionEnabled="True" />
-                            </Grid>
+                            <Border Background="{ThemeResource InsetBackgroundBrush}" BorderBrush="{ThemeResource ItemBorderBrush}"
+                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,8">
+                              <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                  <ColumnDefinition Width="Auto" />
+                                  <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Ellipse Width="6" Height="6" Margin="0,7,0,0" VerticalAlignment="Top"
+                                         Fill="{ThemeResource AccentBrush}" AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock Grid.Column="1" Text="{Binding}" FontSize="14"
+                                           TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                              </Grid>
+                            </Border>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
@@ -609,42 +662,70 @@
                         <ColumnDefinition Width="*" />
                       </Grid.ColumnDefinitions>
                       <Border x:Name="PlainLeadsBox" Background="{ThemeResource InsetBackgroundBrush}"
-                              CornerRadius="8" Padding="12" Visibility="Collapsed">
+                              BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
+                              CornerRadius="8" Padding="14" Visibility="Collapsed">
                         <StackPanel Spacing="8">
-                          <TextBlock x:Name="PlainLeadsTitleText" FontWeight="SemiBold"
-                                     TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                     AutomationProperties.HeadingLevel="Level3" />
+                          <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="Auto" />
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE716;" FontSize="14" Foreground="{ThemeResource AccentBrush}"
+                                      AutomationProperties.AccessibilityView="Raw" />
+                            <TextBlock x:Name="PlainLeadsTitleText" Grid.Column="1" FontSize="14" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.HeadingLevel="Level3" />
+                            <TextBlock x:Name="PlainLeadsCaptionText" Grid.Column="2" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                          </Grid>
                           <ItemsControl x:Name="PlainLeadsList">
                             <ItemsControl.ItemTemplate>
                               <DataTemplate x:DataType="local:PlainLeadItem">
-                                <StackPanel Spacing="3" Margin="0,0,0,8">
-                                  <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                      <ColumnDefinition Width="*" />
-                                      <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextWrapping="Wrap"
-                                               IsTextSelectionEnabled="True" />
-                                    <Border Grid.Column="1" Background="{ThemeResource BadgeBackgroundBrush}"
-                                            CornerRadius="4" Padding="6,2" VerticalAlignment="Top">
-                                      <TextBlock Text="{x:Bind ConfidenceLabel}" FontSize="12"
+                                <Border Background="{ThemeResource CardBackgroundBrush}" BorderBrush="{ThemeResource ItemBorderBrush}"
+                                        BorderThickness="1" CornerRadius="7" Padding="11,9" Margin="0,0,0,8">
+                                  <StackPanel Spacing="3">
+                                    <Grid ColumnSpacing="8">
+                                      <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                      </Grid.ColumnDefinitions>
+                                      <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextWrapping="Wrap"
                                                  IsTextSelectionEnabled="True" />
-                                    </Border>
-                                  </Grid>
-                                  <TextBlock Text="{x:Bind Summary}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </StackPanel>
+                                      <Border Grid.Column="1" Background="{ThemeResource BadgeBackgroundBrush}"
+                                              BorderBrush="{ThemeResource BadgeBorderBrush}" BorderThickness="1"
+                                              CornerRadius="999" Padding="8,2" VerticalAlignment="Top">
+                                        <TextBlock Text="{x:Bind ConfidenceLabel}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{ThemeResource AccentBrush}" IsTextSelectionEnabled="True" />
+                                      </Border>
+                                    </Grid>
+                                    <TextBlock Text="{x:Bind Summary}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                  </StackPanel>
+                                </Border>
                               </DataTemplate>
                             </ItemsControl.ItemTemplate>
                           </ItemsControl>
                         </StackPanel>
                       </Border>
                       <Border x:Name="PlainChecksBox" Grid.Column="1" Background="{ThemeResource InsetBackgroundBrush}"
-                              CornerRadius="8" Padding="12" Visibility="Collapsed">
+                              BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
+                              CornerRadius="8" Padding="14" Visibility="Collapsed">
                         <StackPanel Spacing="8">
-                          <TextBlock x:Name="PlainChecksTitleText" FontWeight="SemiBold"
-                                     TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                     AutomationProperties.HeadingLevel="Level3" />
+                          <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="Auto" />
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE73E;" FontSize="14" Foreground="{ThemeResource AccentBrush}"
+                                      AutomationProperties.AccessibilityView="Raw" />
+                            <TextBlock x:Name="PlainChecksTitleText" Grid.Column="1" FontSize="14" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.HeadingLevel="Level3" />
+                            <TextBlock x:Name="PlainChecksCaptionText" Grid.Column="2" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                          </Grid>
                           <ItemsControl x:Name="PlainChecksList">
                             <ItemsControl.ItemTemplate>
                               <DataTemplate x:DataType="local:PlainCheckItem">
@@ -654,9 +735,11 @@
                                     <ColumnDefinition Width="*" />
                                   </Grid.ColumnDefinitions>
                                   <Border Width="22" Height="22" CornerRadius="11" VerticalAlignment="Top"
-                                          Background="{ThemeResource BadgeBackgroundBrush}">
+                                          Background="{ThemeResource BadgeBackgroundBrush}"
+                                          BorderBrush="{ThemeResource BadgeBorderBrush}" BorderThickness="1">
                                     <TextBlock Text="{x:Bind Number}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                               FontSize="12" IsTextSelectionEnabled="True" />
+                                               FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentBrush}"
+                                               IsTextSelectionEnabled="True" />
                                   </Border>
                                   <TextBlock Grid.Column="1" Text="{x:Bind Text}" TextWrapping="Wrap"
                                              IsTextSelectionEnabled="True" />
@@ -668,45 +751,56 @@
                       </Border>
                     </Grid>
 
-                    <Grid x:Name="PlainDetailsFooterGrid" RowSpacing="0" ColumnSpacing="0">
-                      <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                      </Grid.RowDefinitions>
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                      </Grid.ColumnDefinitions>
-                      <StackPanel x:Name="TriageArtifactButtonsPanel" Orientation="Horizontal" Spacing="8"
-                                  Visibility="Collapsed">
-                        <Button x:Name="TriageOpenSecondFaultButton"
-                                Click="OpenSecondFaultDumpButton_Click"
-                                Visibility="Collapsed"
-                                Padding="12,6"
-                                FontSize="13"
-                                Content="Open second-fault dump"
-                                AutomationProperties.Name="Open second-fault dump" />
-                        <Button x:Name="TriageOpenHelperLogButton"
-                                Click="OpenHelperLogButton_Click"
-                                Visibility="Collapsed"
-                                Padding="12,6"
-                                FontSize="13"
-                                Content="Open Helper log"
-                                AutomationProperties.Name="Open session Helper log" />
-                        <Button x:Name="TriageOpenCrashLoggerButton"
-                                Click="OpenCrashLoggerLogButton_Click"
-                                Visibility="Collapsed"
-                                Padding="12,6"
-                                FontSize="13"
-                                Content="Open Crash Logger log"
-                                AutomationProperties.Name="Open paired Crash Logger log" />
-                      </StackPanel>
-                      <HyperlinkButton x:Name="OpenRawDataDetailsButton" Grid.Column="1"
-                                       Click="PreviewCopiedDataButton_Click" HorizontalAlignment="Right"
-                                       VerticalAlignment="Center" AutomationProperties.Name="View callstack and full report in Raw Data">
-                        <TextBlock x:Name="OpenRawDataDetailsLabelText" TextWrapping="Wrap" />
-                      </HyperlinkButton>
-                    </Grid>
+                    <Border BorderBrush="{ThemeResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                      <Grid x:Name="PlainDetailsFooterGrid">
+                        <Grid.RowDefinitions>
+                          <RowDefinition Height="Auto" />
+                          <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto" />
+                          <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel x:Name="TriageArtifactButtonsPanel" Orientation="Horizontal" Spacing="8"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed">
+                          <TextBlock x:Name="TriageRelatedLogsLabelText" FontSize="12" VerticalAlignment="Center"
+                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                          <Button x:Name="TriageOpenCrashLoggerButton" Click="OpenCrashLoggerLogButton_Click" Visibility="Collapsed"
+                                  Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource DocumentButtonContentTemplate}"
+                                  Content="Open Crash Logger log" AutomationProperties.Name="Open paired Crash Logger log" />
+                          <Button x:Name="TriageOpenHelperLogButton" Click="OpenHelperLogButton_Click" Visibility="Collapsed"
+                                  Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource DocumentButtonContentTemplate}"
+                                  Content="Open Helper log" AutomationProperties.Name="Open session Helper log" />
+                          <Button x:Name="TriageOpenSecondFaultButton" Click="OpenSecondFaultDumpButton_Click" Visibility="Collapsed"
+                                  Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource SecondFaultButtonContentTemplate}"
+                                  Content="Open second-fault dump" AutomationProperties.Name="Open second-fault dump" />
+                        </StackPanel>
+                        <Button x:Name="OpenRawDataDetailsButton" Grid.Column="1"
+                                Click="PreviewCopiedDataButton_Click" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Style="{StaticResource CompactUtilityButtonStyle}" Background="{ThemeResource AccentSoftBrush}"
+                                BorderBrush="{ThemeResource BadgeBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,7"
+                                AutomationProperties.Name="View callstack and full report in Raw Data">
+                          <Button.Resources>
+                            <SolidColorBrush x:Key="ButtonBackground" Color="#204CC2FF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#334CC2FF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#184CC2FF" />
+                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#474CC2FF" />
+                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#664CC2FF" />
+                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#474CC2FF" />
+                          </Button.Resources>
+                          <Grid ColumnSpacing="6" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="OpenRawDataDetailsLabelText" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource AccentBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <FontIcon Grid.Column="1" Glyph="&#xE72A;" FontSize="12" Foreground="{ThemeResource AccentBrush}"
+                                      VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
+                          </Grid>
+                        </Button>
+                      </Grid>
+                    </Border>
                   </StackPanel>
                 </Border>
               </StackPanel>
@@ -732,36 +826,106 @@
             </Border>
 
             <StackPanel x:Name="RawDataResultContent" Visibility="Collapsed" Spacing="12">
+              <StackPanel x:Name="RawDataArtifactButtonsPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                <Button x:Name="RawDataOpenCrashLoggerButton" Click="OpenCrashLoggerLogButton_Click" Visibility="Collapsed"
+                        Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource DocumentButtonContentTemplate}"
+                        Content="Open Crash Logger log" AutomationProperties.Name="Open paired Crash Logger log" />
+                <Button x:Name="RawDataOpenHelperLogButton" Click="OpenHelperLogButton_Click" Visibility="Collapsed"
+                        Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource DocumentButtonContentTemplate}"
+                        Content="Open Helper log" AutomationProperties.Name="Open session Helper log" />
+                <Button x:Name="RawDataOpenSecondFaultButton" Click="OpenSecondFaultDumpButton_Click" Visibility="Collapsed"
+                        Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource SecondFaultButtonContentTemplate}"
+                        Content="Open second-fault dump" AutomationProperties.Name="Open second-fault dump" />
+                <Button x:Name="RawDataOpenOutputButton" Click="OpenOutputButton_Click"
+                        Style="{StaticResource CompactUtilityButtonStyle}" Content="Open results folder"
+                        AutomationProperties.Name="Open results folder">
+                  <Button.ContentTemplate>
+                    <DataTemplate>
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE8B7;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </Button.ContentTemplate>
+                </Button>
+              </StackPanel>
               <Border x:Name="RawDataHeaderCard" Background="{ThemeResource CardBackgroundBrush}"
-                      BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                      BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18,16">
                 <StackPanel Spacing="12">
-                  <StackPanel Spacing="4">
-                    <TextBlock x:Name="RawDataSectionTitleText" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap"
-                               IsTextSelectionEnabled="True" AutomationProperties.HeadingLevel="Level1" />
-                    <TextBlock x:Name="RawDataDumpNameText" FontFamily="Cascadia Code" TextWrapping="Wrap"
-                               IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                  </StackPanel>
+                  <Grid x:Name="RawDataHeaderTopGrid" ColumnSpacing="12">
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid x:Name="RawDataTitleGroup" VerticalAlignment="Center">
+                      <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                      </Grid.RowDefinitions>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock x:Name="RawDataSectionTitleText" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Bottom"
+                                 TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.HeadingLevel="Level1" />
+                      <TextBlock x:Name="RawDataDumpNameText" Grid.Column="1" Margin="10,0,0,2" VerticalAlignment="Bottom"
+                                 FontFamily="Cascadia Code" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                    <StackPanel x:Name="RawDataActionButtons" Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                HorizontalAlignment="Right" VerticalAlignment="Center">
+                      <Button x:Name="RawDataCopyDetailedButton" Click="CopyDetailedDiagnosticsButton_Click"
+                              IsEnabled="False" Style="{StaticResource CompactPrimaryActionButtonStyle}"
+                              AutomationProperties.Name="Copy detailed diagnostics">
+                        <Grid ColumnSpacing="6" VerticalAlignment="Center">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                          </Grid.ColumnDefinitions>
+                          <FontIcon Glyph="&#xE8C8;" FontSize="13" VerticalAlignment="Center"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                          <TextBlock x:Name="RawDataCopyDetailedLabelText" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </Grid>
+                      </Button>
+                      <Button x:Name="CopySummaryButton" Click="CopySummaryButton_Click"
+                              Style="{StaticResource CompactUtilityButtonStyle}" Content="Copy summary"
+                              AutomationProperties.Name="Copy summary to clipboard"
+                              ToolTipService.ToolTip="Copy summary (Ctrl+Shift+C)">
+                        <Button.ContentTemplate>
+                          <DataTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <FontIcon Glyph="&#xE8C8;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        AutomationProperties.AccessibilityView="Raw" />
+                              <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+                              <TextBlock Text="Ctrl+Shift+C" FontFamily="Cascadia Code" FontSize="11" Margin="4,0,0,0"
+                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"
+                                         AutomationProperties.AccessibilityView="Raw" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </Button.ContentTemplate>
+                      </Button>
+                      <Button x:Name="CopyShareButton" Click="CopyShareButton_Click"
+                              Style="{StaticResource CompactUtilityButtonStyle}" Content="Short share"
+                              AutomationProperties.Name="Copy share text to clipboard">
+                        <Button.ContentTemplate>
+                          <DataTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <FontIcon Glyph="&#xE72D;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        AutomationProperties.AccessibilityView="Raw" />
+                              <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </Button.ContentTemplate>
+                      </Button>
+                    </StackPanel>
+                  </Grid>
 
-                  <StackPanel x:Name="RawDataActionButtons" Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="RawDataCopyDetailedButton" Click="CopyDetailedDiagnosticsButton_Click"
-                            IsEnabled="False" Style="{StaticResource PrimaryActionButtonStyle}"
-                            AutomationProperties.Name="Copy detailed diagnostics">
-                      <TextBlock x:Name="RawDataCopyDetailedLabelText" TextWrapping="Wrap" />
-                    </Button>
-                    <Button x:Name="CopySummaryButton"
-                            Click="CopySummaryButton_Click"
-                            Padding="14,8"
-                            FontSize="13"
-                            Content="Copy summary"
-                            AutomationProperties.Name="Copy summary to clipboard"
-                            ToolTipService.ToolTip="Copy summary (Ctrl+Shift+C)" />
-                    <Button x:Name="CopyShareButton"
-                            Click="CopyShareButton_Click"
-                            Padding="14,8"
-                            FontSize="13"
-                            Content="Short share"
-                            AutomationProperties.Name="Copy share text to clipboard" />
-                  </StackPanel>
+                  <Border Height="1" Background="{ThemeResource SubtleDividerBrush}" />
 
                   <Grid x:Name="RawDataMetaStrip">
                     <Grid.RowDefinitions>
@@ -771,68 +935,58 @@
                       <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="*" />
-                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="Auto" />
                       <ColumnDefinition Width="*" x:Name="RawDataModChipColumn" />
                       <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Border x:Name="RawDataModuleChipBox" Background="{ThemeResource InsetBackgroundBrush}"
-                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top">
                       <TextBlock x:Name="RawDataModuleChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <Border x:Name="RawDataBucketChipBox" Grid.Column="1" Background="{ThemeResource InsetBackgroundBrush}"
-                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top">
                       <TextBlock x:Name="RawDataBucketChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <Border x:Name="RawDataModChipBox" Grid.Column="2" Background="{ThemeResource InsetBackgroundBrush}"
-                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top">
                       <TextBlock x:Name="RawDataModChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <Border x:Name="RawDataPathRedactionBadge" Grid.Column="3" Background="{ThemeResource BadgeBackgroundBrush}"
-                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
-                      <TextBlock x:Name="RawDataPathRedactionBadgeText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            BorderBrush="{ThemeResource BadgeBorderBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed">
+                      <Grid ColumnSpacing="6" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto" />
+                          <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xEA18;" FontSize="12" Foreground="{ThemeResource AccentBrush}"
+                                  AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock x:Name="RawDataPathRedactionBadgeText" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource AccentBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                      </Grid>
                     </Border>
                   </Grid>
-
-                  <StackPanel x:Name="RawDataArtifactButtonsPanel" Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="RawDataOpenSecondFaultButton"
-                            Click="OpenSecondFaultDumpButton_Click"
-                            Visibility="Collapsed"
-                            Padding="12,6"
-                            FontSize="13"
-                            Content="Open second-fault dump"
-                            AutomationProperties.Name="Open second-fault dump" />
-                    <Button x:Name="RawDataOpenHelperLogButton"
-                            Click="OpenHelperLogButton_Click"
-                            Visibility="Collapsed"
-                            Padding="12,6"
-                            FontSize="13"
-                            Content="Open Helper log"
-                            AutomationProperties.Name="Open session Helper log" />
-                    <Button x:Name="RawDataOpenCrashLoggerButton"
-                            Click="OpenCrashLoggerLogButton_Click"
-                            Visibility="Collapsed"
-                            Padding="12,6"
-                            FontSize="13"
-                            Content="Open Crash Logger log"
-                            AutomationProperties.Name="Open paired Crash Logger log" />
-                    <Button x:Name="RawDataOpenOutputButton" Click="OpenOutputButton_Click" Padding="12,6"
-                            FontSize="13" AutomationProperties.Name="Open results folder" />
-                  </StackPanel>
                 </StackPanel>
               </Border>
 
-              <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
-                            VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-                <SelectorBar x:Name="RawDataTabs" SelectionChanged="RawDataTabs_SelectionChanged"
-                             AutomationProperties.Name="Raw data sections">
-                  <SelectorBarItem x:Name="RawDataReportTab" AutomationProperties.Name="Report and WCT" />
-                  <SelectorBarItem x:Name="RawDataDiagnosticsTab" AutomationProperties.Name="Diagnostics and evidence" />
-                  <SelectorBarItem x:Name="RawDataCallstackTab" AutomationProperties.Name="Callstack" />
-                  <SelectorBarItem x:Name="RawDataResourcesEventsTab" AutomationProperties.Name="Resources and events" />
-                  <SelectorBarItem x:Name="RawDataReviewTab" AutomationProperties.Name="Review feedback" />
-                </SelectorBar>
-              </ScrollViewer>
+              <Border x:Name="RawDataTabsContainer" Background="{ThemeResource TabBarBackgroundBrush}"
+                      BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="6,2">
+                <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                  <SelectorBar x:Name="RawDataTabs" SelectionChanged="RawDataTabs_SelectionChanged"
+                               AutomationProperties.Name="Raw data sections">
+                    <SelectorBarItem x:Name="RawDataReportTab" AutomationProperties.Name="Report and WCT" />
+                    <SelectorBarItem x:Name="RawDataDiagnosticsTab" AutomationProperties.Name="Diagnostics and evidence" />
+                    <SelectorBarItem x:Name="RawDataCallstackTab" AutomationProperties.Name="Callstack" />
+                    <SelectorBarItem x:Name="RawDataResourcesEventsTab" AutomationProperties.Name="Resources and events" />
+                    <SelectorBarItem x:Name="RawDataReviewTab" AutomationProperties.Name="Review feedback" />
+                  </SelectorBar>
+                </ScrollViewer>
+              </Border>
 
               <StackPanel x:Name="RawDataReportPanel" Spacing="12">
                 <Border x:Name="RawDataFileStatusCard" Background="{ThemeResource CardBackgroundBrush}"
@@ -859,20 +1013,31 @@
                           Visibility="Collapsed"
                           Background="{ThemeResource CardBackgroundBrush}"
                           BorderBrush="{ThemeResource CardBorderBrush}"
-                          BorderThickness="1" CornerRadius="8" Padding="20">
+                          BorderThickness="1" CornerRadius="10" Padding="16">
                     <StackPanel Spacing="10">
                       <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="*" />
                           <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ReportLabelText" IsTextSelectionEnabled="True" Grid.Column="0" Text="Report"
-                                   FontSize="22" FontWeight="SemiBold"
-                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Grid ColumnSpacing="8" VerticalAlignment="Center">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                          </Grid.ColumnDefinitions>
+                          <FontIcon Glyph="&#xE8A5;" FontSize="15" Foreground="{ThemeResource AccentBrush}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                          <TextBlock x:Name="ReportLabelText" Grid.Column="1" FontSize="15" FontWeight="SemiBold"
+                                     IsTextSelectionEnabled="True" VerticalAlignment="Center" />
+                          <TextBlock x:Name="ReportSubtitleText" Grid.Column="2" Text="SkyrimDiagReport.txt" FontFamily="Cascadia Code" FontSize="12"
+                                     TextTrimming="CharacterEllipsis"
+                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                        </Grid>
                         <Button x:Name="CopyReportButton" Grid.Column="1"
                                 Click="CopyReportButton_Click"
-                                VerticalAlignment="Center"
-                                Padding="12,6" FontSize="13"
+                                VerticalAlignment="Center" Padding="10,5"
+                                Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource CopyButtonContentTemplate}"
                                 Content="Copy report"
                                 AutomationProperties.Name="Copy analysis report to clipboard" />
                       </Grid>
@@ -880,29 +1045,46 @@
                                IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                ScrollViewer.VerticalScrollBarVisibility="Auto"
-                               FontSize="13"
-                               MinHeight="200" MaxHeight="500"
-                               AutomationProperties.Name="Analysis report text" />
+                               FontFamily="Cascadia Code" FontSize="12"
+                               Background="{ThemeResource CodeSurfaceBrush}" BorderBrush="{ThemeResource CardBorderBrush}"
+                               CornerRadius="8" Padding="14,12" MinHeight="280" MaxHeight="560"
+                               AutomationProperties.Name="Analysis report text">
+                        <TextBox.Resources>
+                          <SolidColorBrush x:Key="TextControlBackground" Color="#16181E" />
+                          <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#181A21" />
+                          <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#16181E" />
+                        </TextBox.Resources>
+                      </TextBox>
                     </StackPanel>
                   </Border>
                   <Border x:Name="WctCard" Grid.Column="1"
                           Visibility="Collapsed"
                           Background="{ThemeResource CardBackgroundBrush}"
                           BorderBrush="{ThemeResource CardBorderBrush}"
-                          BorderThickness="1" CornerRadius="8" Padding="20">
+                          BorderThickness="1" CornerRadius="10" Padding="16">
                     <StackPanel Spacing="10">
                       <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="*" />
                           <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="WctLabelText" IsTextSelectionEnabled="True" Grid.Column="0" Text="WCT JSON"
-                                   FontSize="22" FontWeight="SemiBold"
-                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Grid ColumnSpacing="8" VerticalAlignment="Center">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                          </Grid.ColumnDefinitions>
+                          <FontIcon Glyph="&#xE943;" FontSize="15" Foreground="{ThemeResource AccentBrush}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                          <TextBlock x:Name="WctLabelText" Grid.Column="1" FontSize="15" FontWeight="SemiBold"
+                                     IsTextSelectionEnabled="True" VerticalAlignment="Center" />
+                          <TextBlock x:Name="WctSubtitleText" Grid.Column="2" FontSize="12" TextTrimming="CharacterEllipsis"
+                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                        </Grid>
                         <Button x:Name="CopyWctButton" Grid.Column="1"
                                 Click="CopyWctButton_Click"
-                                VerticalAlignment="Center"
-                                Padding="12,6" FontSize="13"
+                                VerticalAlignment="Center" Padding="10,5"
+                                Style="{StaticResource CompactUtilityButtonStyle}" ContentTemplate="{StaticResource CopyButtonContentTemplate}"
                                 Content="Copy WCT"
                                 AutomationProperties.Name="Copy WCT JSON to clipboard" />
                       </Grid>
@@ -911,8 +1093,15 @@
                                ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                ScrollViewer.VerticalScrollBarVisibility="Auto"
                                FontFamily="Cascadia Code" FontSize="12"
-                               MinHeight="200" MaxHeight="400"
-                               AutomationProperties.Name="WCT JSON content" />
+                               Background="{ThemeResource CodeSurfaceBrush}" BorderBrush="{ThemeResource CardBorderBrush}"
+                               CornerRadius="8" Padding="14,12" MinHeight="260" MaxHeight="520"
+                               AutomationProperties.Name="WCT JSON content">
+                        <TextBox.Resources>
+                          <SolidColorBrush x:Key="TextControlBackground" Color="#16181E" />
+                          <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#181A21" />
+                          <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#16181E" />
+                        </TextBox.Resources>
+                      </TextBox>
                     </StackPanel>
                   </Border>
                 </Grid>
@@ -1040,7 +1229,7 @@
                         <FontIcon Glyph="&#xE8D7;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
                         <TextBlock x:Name="SuspectsSectionTitleText" IsTextSelectionEnabled="True"
-                                   FontSize="22" FontWeight="SemiBold"
+                                   FontSize="16" FontWeight="SemiBold"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}">
                           Actionable Candidates
                         </TextBlock>
@@ -1277,7 +1466,7 @@
                   <Border x:Name="TroubleshootingCard"
                           Background="{ThemeResource CardBackgroundBrush}"
                           BorderBrush="{ThemeResource CardBorderBrush}"
-                          BorderThickness="1" CornerRadius="8" Padding="8"
+                          BorderThickness="1" CornerRadius="8" Padding="16"
                           Visibility="Collapsed">
                     <StackPanel Spacing="8">
                       <StackPanel Orientation="Horizontal" Spacing="8">
@@ -1305,24 +1494,27 @@
                         BorderThickness="1" CornerRadius="8" Padding="16">
                   <StackPanel Spacing="8">
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                      <FontIcon Glyph="&#xE7B8;" FontSize="18"
+                      <FontIcon Glyph="&#xE7B8;" FontSize="16"
                                 Foreground="{ThemeResource AccentBrush}" />
                       <TextBlock x:Name="CallstackLabelText" IsTextSelectionEnabled="True" Text="Callstack"
-                                 FontWeight="SemiBold" FontSize="17"
+                                 FontWeight="SemiBold" FontSize="16"
                                  Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                     </StackPanel>
-                    <ListView x:Name="CallstackList" MaxHeight="500" SelectionMode="None"
-                              Background="Transparent" BorderThickness="0"
-                              AutomationProperties.Name="Callstack frames">
-                      <ListView.ItemTemplate>
-                        <DataTemplate>
-                          <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords"
-                                     IsTextSelectionEnabled="True"
-                                     FontFamily="Cascadia Code" FontSize="12" Margin="0,0,0,4"
-                                     Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                        </DataTemplate>
-                      </ListView.ItemTemplate>
-                    </ListView>
+                    <Border Background="{ThemeResource CodeSurfaceBrush}" BorderBrush="{ThemeResource CardBorderBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="12,10">
+                      <ListView x:Name="CallstackList" MaxHeight="500" SelectionMode="None"
+                                Background="Transparent" BorderThickness="0"
+                                AutomationProperties.Name="Callstack frames">
+                        <ListView.ItemTemplate>
+                          <DataTemplate>
+                            <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords"
+                                       IsTextSelectionEnabled="True"
+                                       FontFamily="Cascadia Code" FontSize="12" Margin="0,0,0,4"
+                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                          </DataTemplate>
+                        </ListView.ItemTemplate>
+                      </ListView>
+                    </Border>
                   </StackPanel>
                 </Border>
               </StackPanel>
@@ -1333,10 +1525,10 @@
                           BorderThickness="1" CornerRadius="8" Padding="16">
                     <StackPanel Spacing="8">
                       <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE8B7;" FontSize="18"
+                        <FontIcon Glyph="&#xE8B7;" FontSize="16"
                                   Foreground="{ThemeResource AccentBrush}" />
                         <TextBlock x:Name="ResourcesLabelText" IsTextSelectionEnabled="True" Text="Recent Resources"
-                                   FontWeight="SemiBold" FontSize="17"
+                                   FontWeight="SemiBold" FontSize="16"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       </StackPanel>
                       <ListView x:Name="ResourcesList" MaxHeight="500" SelectionMode="None"
@@ -1374,32 +1566,35 @@
                           BorderThickness="1" CornerRadius="8" Padding="16">
                     <StackPanel Spacing="8">
                       <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE916;" FontSize="18"
+                        <FontIcon Glyph="&#xE916;" FontSize="16"
                                   Foreground="{ThemeResource AccentBrush}" />
                         <TextBlock x:Name="EventsLabelText" IsTextSelectionEnabled="True" Text="Events (Blackbox)"
-                                   FontWeight="SemiBold" FontSize="17"
+                                   FontWeight="SemiBold" FontSize="16"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       </StackPanel>
-                      <ListView x:Name="EventsList" MaxHeight="600" SelectionMode="None"
-                                Background="Transparent" BorderThickness="0"
-                                AutomationProperties.Name="Blackbox events list">
-                        <ListView.ItemTemplate>
-                          <DataTemplate>
-                            <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords"
-                                       IsTextSelectionEnabled="True"
-                                       FontFamily="Cascadia Code" FontSize="12" Margin="0,0,0,4"
-                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                          </DataTemplate>
-                        </ListView.ItemTemplate>
-                      </ListView>
+                      <Border Background="{ThemeResource CodeSurfaceBrush}" BorderBrush="{ThemeResource CardBorderBrush}"
+                              BorderThickness="1" CornerRadius="8" Padding="12,10">
+                        <ListView x:Name="EventsList" MaxHeight="600" SelectionMode="None"
+                                  Background="Transparent" BorderThickness="0"
+                                  AutomationProperties.Name="Blackbox events list">
+                          <ListView.ItemTemplate>
+                            <DataTemplate>
+                              <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords"
+                                         IsTextSelectionEnabled="True"
+                                         FontFamily="Cascadia Code" FontSize="12" Margin="0,0,0,4"
+                                         Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </DataTemplate>
+                          </ListView.ItemTemplate>
+                        </ListView>
+                      </Border>
                     </StackPanel>
                   </Border>
               </StackPanel>
               <StackPanel x:Name="RawDataReviewPanel" Visibility="Collapsed">
                 <Border x:Name="ReviewFeedbackCard"
-                        Background="{ThemeResource InsetBackgroundBrush}"
+                        Background="{ThemeResource CardBackgroundBrush}"
                         BorderBrush="{ThemeResource CardBorderBrush}"
-                        BorderThickness="1" CornerRadius="8" Padding="8">
+                        BorderThickness="1" CornerRadius="8" Padding="18">
                   <StackPanel Spacing="8">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                       <FontIcon Glyph="&#xE70F;" FontSize="16"
