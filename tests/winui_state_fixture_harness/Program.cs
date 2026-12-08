@@ -1420,6 +1420,44 @@ internal static class Program
             Require(vm.PlainCheckItems.Count == 1 && vm.PlainCheckItems[0].Text == firstCheck,
                 "plain checks must filter out wrapped duplicates, unsafe mod-disabling advice, and technical jargon");
 
+            var technicalChecks = korean
+                ? new[]
+                {
+                    $"Tullius 콜스택이 DLL 후보 {primary}을(를) 가리킵니다.",
+                    "콜 스택에서 시스템 DLL이 아닌 첫 모듈을 확인하세요.",
+                    "Crash Logger의 오브젝트 참조 목록을 확인하세요.",
+                    "RSI/BSTriShape 충돌 지점을 확인하세요.",
+                    "xEdit에서 연결된 MGEF에 투사체(PROJ)가 있는지 확인하세요.",
+                    "WCT cycle이 없으면 무한루프/바쁜 대기(busy wait) 가능성도 있습니다.",
+                    "신호 하나가 winmm.dll을(를) 가리킵니다(근거: 스택 분석).",
+                    "신호 하나가 PrismaUI.dll을(를) 가리킵니다(근거: 후킹 점프 코드 주인).",
+                }
+                : new[]
+                {
+                    $"Tullius callstack points to DLL candidate {primary}.",
+                    "Check the first non-system module in the CALL STACK.",
+                    "Inspect Crash Logger object references for the spell.",
+                    "Check the SpellItem* in register RSI.",
+                    "Check the linked MGEF for an empty Projectile (PROJ) field.",
+                    "No WCT cycle: possible infinite loop / busy wait.",
+                    "One signal points to winmm.dll (actionable stack).",
+                    "One signal points to PrismaUI.dll (hook stub owner).",
+                };
+            var fileNameCheck = korean
+                ? "CallstackTools.dll이 현재 게임 버전과 맞는지 확인하세요."
+                : "Check whether CallstackTools.dll supports your game version.";
+            var taggedTechnicalChecks = technicalChecks.Select(text => $"[Check] {text}").ToArray();
+            node["recommendations"] = new JsonArray(taggedTechnicalChecks
+                .Concat(new[] { $"[Check] {firstCheck}", $"[Verify] {lastCheck}", $"[Verify] {fileNameCheck}" })
+                .Select(text => JsonValue.Create(text)).ToArray());
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainCheckItems.Select(item => item.Text).SequenceEqual(new[] { firstCheck, lastCheck, fileNameCheck }),
+                "plain checks must hide stack and object analysis while keeping repeat, update and version checks");
+            Require(vm.ImmediateRecommendations.SequenceEqual(technicalChecks.Append(firstCheck)) &&
+                    vm.Recommendations.Take(technicalChecks.Length).SequenceEqual(taggedTechnicalChecks) &&
+                    vm.VerificationRecommendations.SequenceEqual(new[] { lastCheck, fileNameCheck }),
+                "raw diagnostics must keep the original technical and ordinary recommendations");
+
             // Freeze history correlation must say freeze/프리징, not crash/크래시.
             node["history_correlation"] = new JsonObject { ["count"] = 3 };
             node.Remove("recommendations");

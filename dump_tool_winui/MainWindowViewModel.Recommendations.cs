@@ -93,9 +93,10 @@ internal sealed partial class MainWindowViewModel
     }
 
     private static bool IsTechnicalPlainCheck(string text) =>
-        Regex.IsMatch(text, @"(?i)\b(?:0x[0-9a-f]+|ExceptionCode=|isCycle=|DumpMode=|stackwalk|first-chance|minidump|sidecar|PDB)\b") ||
-        Regex.IsMatch(text, @"(?i)\b(?:Crash\s+Logger\s+frame|WCT\s+tab|Events?\s+tab|troubleshooting\s+checklist|crash\s+bucket)\b") ||
-        Regex.IsMatch(text, @"(?:WCT\s*탭|이벤트\s*탭|단계별\s*체크리스트|사이드카|크래시\s*버킷|선행\s*예외|스택\s*워크|Crash\s*Logger\s*프레임)");
+        Regex.IsMatch(text, @"(?i)\b(?:0x[0-9a-f]+|ExceptionCode=|isCycle=|DumpMode=|stackwalk|call\s*stack|actionable\s+stack|hook\s+stub\s+owner|freed\s+hook\s+owner|first-chance|minidump|sidecar|PDB)\b") ||
+        Regex.IsMatch(text, @"(?i)\b(?:Crash\s*Logger\s+(?:frames?|object\s+ref(?:erence)?s?)|WCT\s+(?:tab|cycles?|thread\s+chains?)|Events?\s+tab|troubleshooting\s+checklist|crash\s+bucket)\b") ||
+        Regex.IsMatch(text, @"(?i)\b(?:register\s+RSI|RSI\s*/\s*BSTriShape|SpellItem)\b|\bMGEF.*\bPROJ\b") ||
+        Regex.IsMatch(text, @"(?i)(?:\b콜\s*스택|스택\s*분석|후킹\s*점프\s*코드\s*주인|해제된\s*후킹\s*코드\s*주인|WCT(?:\s*탭|에\s*순환|\s*스레드\s*체인|\s*cycles?)|이벤트\s*탭|단계별\s*체크리스트|사이드카|크래시\s*버킷|선행\s*예외|스택\s*워크|Crash\s*Logger(?:의)?\s*(?:프레임|오브젝트))");
 
     private static string NormalizePlainCheck(string? text)
     {
