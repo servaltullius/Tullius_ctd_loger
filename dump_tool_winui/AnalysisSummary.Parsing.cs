@@ -5,6 +5,12 @@ namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class AnalysisSummary
 {
+    private static bool ParsePathRedactionApplied(JsonElement root) =>
+        root.TryGetProperty("privacy", out var privacy) &&
+        privacy.ValueKind == JsonValueKind.Object &&
+        privacy.TryGetProperty("path_redaction_applied", out var applied) &&
+        applied.ValueKind == JsonValueKind.True;
+
     private static List<SuspectItem> ParseSuspects(JsonElement root)
     {
         return ParseObjectArray(root, "suspects", item =>

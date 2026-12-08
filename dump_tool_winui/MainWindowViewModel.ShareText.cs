@@ -1,7 +1,103 @@
+using System.Text.RegularExpressions;
+
 namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class MainWindowViewModel
 {
+    internal const string MissingReportEn = "Report file not found.";
+    internal const string MissingReportKo = "리포트 파일이 없습니다.";
+    internal const string MissingWctEn = "WCT file not found for this dump.";
+    internal const string MissingWctKo = "이 덤프에 대한 WCT 파일이 없습니다.";
+
+    public string? BuildDetailedDiagnosticsClipboardText(string? reportText, string? wctText)
+    {
+        var lines = new List<string>();
+        if (HasArtifactText(reportText, MissingReportEn, MissingReportKo))
+        {
+            AddArtifact(T("SkyrimDiag Detailed Report", "SkyrimDiag 상세 리포트"), reportText!, "text");
+        }
+        else if (CurrentSummary is { } summary)
+        {
+            AddSection(T("SkyrimDiag Detailed Report", "SkyrimDiag 상세 리포트"), new[]
+            {
+                IncidentHeading.Title,
+                string.IsNullOrWhiteSpace(DumpFileName) ? string.Empty : T("Dump: ", "덤프: ") + DumpFileName,
+                string.IsNullOrWhiteSpace(SummarySentence) ? string.Empty : T("Conclusion: ", "결론: ") + SummarySentence,
+                BucketText,
+                string.IsNullOrWhiteSpace(summary.ModulePlusOffset)
+                    ? string.Empty
+                    : T("Exception location: ", "예외 위치: ") + summary.ModulePlusOffset,
+                ModNameText,
+                string.IsNullOrWhiteSpace(summary.AnalyzerVersion) ? string.Empty :
+                    "SkyrimDiag " + summary.AnalyzerVersion +
+                    (string.IsNullOrWhiteSpace(summary.AnalyzerBuild) ? string.Empty : $" ({summary.AnalyzerBuild})"),
+                ShowCorrelationBadge ? CorrelationBadgeText : string.Empty,
+            }.Where(line => !string.IsNullOrWhiteSpace(line)));
+            AddSection(T("Quick answer", "빠른 답"), BuildQuickAnswerLines(summary));
+            AddSection(T("Actionable candidates", "행동 우선 후보"), summary.ActionableCandidates.Select(c =>
+                $"- {BuildCandidateDisplayName(c)} [{c.StatusId}, {c.Confidence}] — {BuildCandidateReason(c)}"));
+            AddSection(T("Suspects", "원인 후보"), summary.Suspects.Select(s =>
+                $"- {s.Module} [{s.Confidence}] — {s.Reason}"));
+            AddSection(T("Crash Logger references", "Crash Logger 참조"),
+                new[] { CrashLoggerContextSummary }.Concat(summary.CrashLoggerRefs.Select(r =>
+                    $"- {r.EspName} [{r.FormId}] · {r.ObjectType} · {r.ObjectName} · {r.Location} " +
+                    $"({T("refs", "참조")}: {r.RefCount}, {T("relevance", "관련도")}: {r.RelevanceScore})")));
+            AddSection(T("Evidence", "근거"), summary.EvidenceItems.Select(e =>
+                $"- [{e.Confidence}] {e.Title} — {e.Details}"));
+            AddSection(T("Recommended steps", "권장 단계"), summary.Recommendations.Select(r => "- " + r));
+            if (ShowRecaptureContext)
+            {
+                AddSection(RecaptureContextTitle, new[] { RecaptureContextDetails });
+            }
+            AddSection(TroubleshootingTitle, summary.TroubleshootingSteps.Select(s => "- " + s));
+            AddSection(T("Callstack", "콜스택"), summary.CallstackFrames.Select(f => "- " + f));
+            AddSection(T("Recent resources", "최근 리소스"), summary.ResourceItems.Take(30).Select(r =>
+                $"- [{r.Kind}] {r.Path} · {r.Providers} {r.Conflict}".TrimEnd()));
+            AddSection(T("Blackbox events", "블랙박스 이벤트"), EventItems.TakeLast(50).Select(e =>
+                // The separate Blackbox.jsonl doesn't have the report's path masking.
+                "- " + Regex.Replace(e, @"(?<![\w:/\\])(?:[A-Za-z]:[\\/]|\\\\|//)[^\r\n""|]+", "<redacted>")));
+            AddSection(T("Diagnostics", "진단 정보"), summary.Diagnostics.Select(d => "- " + d));
+        }
+
+        if (HasArtifactText(wctText, MissingWctEn, MissingWctKo) &&
+            !string.Equals(wctText?.Trim().TrimEnd('.'), "WCT file not found", StringComparison.OrdinalIgnoreCase))
+        {
+            AddArtifact("WCT (Thread Wait Chain)", wctText!, "json");
+        }
+
+        return lines.Count == 0 ? null : string.Join(Environment.NewLine, lines);
+
+        void AddSection(string title, IEnumerable<string> entries)
+        {
+            var section = entries.ToList();
+            if (section.Count == 0)
+            {
+                return;
+            }
+            if (lines.Count > 0)
+            {
+                lines.Add(string.Empty);
+            }
+            lines.Add("## " + title);
+            lines.AddRange(section);
+        }
+
+        void AddArtifact(string title, string content, string language)
+        {
+            var longestRun = Regex.Matches(content, "`{3,}").Select(match => match.Length).DefaultIfEmpty(2).Max();
+            var fence = new string('`', longestRun + 1);
+            AddSection(title, new[] { fence + language, content.TrimEnd('\r', '\n'), fence });
+        }
+    }
+
+    private static bool HasArtifactText(string? text, string missingEn, string missingKo)
+    {
+        var trimmed = text?.Trim().TrimEnd('.');
+        return !string.IsNullOrWhiteSpace(trimmed) &&
+            !string.Equals(trimmed, missingEn.TrimEnd('.'), StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(trimmed, missingKo.TrimEnd('.'), StringComparison.Ordinal);
+    }
+
     private string BuildSharedAgreementLine(AnalysisSummary summary)
     {
         return T("Evidence agreement: ", "근거 합의: ") + BuildAgreementSummary(summary);

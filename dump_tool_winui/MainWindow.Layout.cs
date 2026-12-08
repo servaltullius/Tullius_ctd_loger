@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -77,6 +78,7 @@ public sealed partial class MainWindow
             AnalyzePanel.Visibility = tag == "analyze" ? Visibility.Visible : Visibility.Collapsed;
             TriagePanel.Visibility = tag == "triage" ? Visibility.Visible : Visibility.Collapsed;
             RawDataPanel.Visibility = tag == "rawdata" ? Visibility.Visible : Visibility.Collapsed;
+            RootScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
             if (tag == "rawdata")
             {
                 _ = EnsureRawDataLoadedAsync();
@@ -91,21 +93,54 @@ public sealed partial class MainWindow
 
     private void SetAnalysisContentVisibility(bool hasAnalysis)
     {
-        var contentVisibility = hasAnalysis ? Visibility.Visible : Visibility.Collapsed;
+        TriageResultContent.Visibility = hasAnalysis ? Visibility.Visible : Visibility.Collapsed;
         TriageEmptyStateCard.Visibility = hasAnalysis ? Visibility.Collapsed : Visibility.Visible;
         if (!hasAnalysis)
         {
-            // RenderSummary shows it again when the summary has a quick answer.
             QuickAnswerCard.Visibility = Visibility.Collapsed;
-        }
-        SummarySentenceCard.Visibility = contentVisibility;
-        QuickSummaryGrid.Visibility = contentVisibility;
-        TriageTwoColumnGrid.Visibility = contentVisibility;
-
-        if (!hasAnalysis)
-        {
+            QuickAnswerFallbackCard.Visibility = Visibility.Collapsed;
             ConflictCandidatesPanel.Visibility = Visibility.Collapsed;
+            SecondFaultInfoBar.IsOpen = false;
+            CorrelationInfoBar.IsOpen = false;
+            SetAdvancedAnalysisExpanded(false);
         }
+    }
+
+    private void AdvancedAnalysisToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetAdvancedAnalysisExpanded(AdvancedAnalysisToggleButton.IsChecked == true);
+    }
+
+    private void SetAdvancedAnalysisExpanded(bool isExpanded)
+    {
+        AdvancedAnalysisToggleButton.IsChecked = isExpanded;
+        AdvancedAnalysisPanel.Visibility = isExpanded ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedAnalysisChevron.Glyph = isExpanded ? "\uE70E" : "\uE70D";
+        AdvancedAnalysisToggleLabelText.Text = isExpanded
+            ? T("Hide detailed analysis", "자세한 분석 정보 숨기기")
+            : T("Show detailed analysis (advanced)", "자세한 분석 정보 보기 (고급)");
+        AutomationProperties.SetName(AdvancedAnalysisToggleButton, AdvancedAnalysisToggleLabelText.Text);
+        AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
+        if (!isExpanded && _vm.CurrentSummary is null)
+        {
+            AdvancedAnalysisTabs.SelectedItem = AdvancedCandidatesTab;
+        }
+    }
+
+    private void AdvancedAnalysisTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        var selected = sender.SelectedItem;
+        AdvancedCandidatesPanel.Visibility = ReferenceEquals(selected, AdvancedCandidatesTab) ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedStepsPanel.Visibility = ReferenceEquals(selected, AdvancedStepsTab) ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedCallstackPanel.Visibility = ReferenceEquals(selected, AdvancedCallstackTab) ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedResourcesPanel.Visibility = ReferenceEquals(selected, AdvancedResourcesTab) ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedEventsPanel.Visibility = ReferenceEquals(selected, AdvancedEventsTab) ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedReviewPanel.Visibility = ReferenceEquals(selected, AdvancedReviewTab) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PreviewCopiedDataButton_Click(object sender, RoutedEventArgs e)
+    {
+        NavView.SelectedItem = NavRawData;
     }
 
     private void SetRawDataContentVisibility(bool hasReport, bool hasWct)
@@ -136,17 +171,24 @@ public sealed partial class MainWindow
             tier = LayoutTier.Wide;
 
         var maxContentWidth = tier == LayoutTier.Narrow ? 960 : (tier == LayoutTier.Compact ? 1140 : 1240);
-        var minContentWidth = tier == LayoutTier.Narrow ? 0 : (tier == LayoutTier.Compact ? 640 : 1060);
         RootContentGrid.MaxWidth = maxContentWidth;
-        RootContentGrid.MinWidth = minContentWidth;
 
         var availableContentWidth = RootScrollViewer.ViewportWidth > 0
             ? RootScrollViewer.ViewportWidth
             : RootScrollViewer.ActualWidth;
         if (availableContentWidth > 0)
         {
-            RootContentGrid.Width = Math.Clamp(availableContentWidth, minContentWidth, maxContentWidth);
+            RootContentGrid.Width = Math.Min(availableContentWidth, maxContentWidth);
         }
+
+        var buttonOrientation = width < 550 ? Orientation.Vertical : Orientation.Horizontal;
+        TriageHeaderActions.Orientation = buttonOrientation;
+        TriageArtifactButtonsPanel.Orientation = buttonOrientation;
+        TriageCopyButtons.Orientation = buttonOrientation;
+        DetailedDiagnosticsActions.Orientation = width < 750 ? Orientation.Vertical : Orientation.Horizontal;
+        Grid.SetRow(QuickAnswerConfidenceBadge, width < 550 ? 1 : 0);
+        Grid.SetColumn(QuickAnswerConfidenceBadge, width < 550 ? 0 : 1);
+        Grid.SetColumnSpan(QuickAnswerConfidenceBadge, width < 550 ? 2 : 1);
 
         if (tier == _currentLayoutTier)
         {
@@ -157,9 +199,14 @@ public sealed partial class MainWindow
         var compact = tier != LayoutTier.Wide;
         var narrow = tier == LayoutTier.Narrow;
 
-        NavView.OpenPaneLength = narrow ? 52 : (compact ? 206 : 228);
-        NavView.IsPaneOpen = !narrow;
-        NavView.IsPaneToggleButtonVisible = narrow;
+        Grid.SetRow(TriageHeaderActions, narrow ? 1 : 0);
+        Grid.SetColumn(TriageHeaderActions, narrow ? 0 : 1);
+        Grid.SetColumnSpan(TriageHeaderActions, narrow ? 2 : 1);
+        Grid.SetColumnSpan(AdvancedAnalysisToggleLabelText, narrow ? 2 : 1);
+        Grid.SetRow(AdvancedAnalysisCountsText, narrow ? 1 : 0);
+        Grid.SetColumn(AdvancedAnalysisCountsText, narrow ? 0 : 1);
+        Grid.SetColumnSpan(AdvancedAnalysisCountsText, narrow ? 2 : 1);
+        UpdateQuickAnswerDetailsLayout();
 
         RootContentGrid.Padding = narrow
             ? new Thickness(10, 8, 10, 8)
@@ -176,60 +223,15 @@ public sealed partial class MainWindow
         RecentDumpsTitleText.FontSize = compact ? 22 : 24;
         SnapshotSectionTitleText.FontSize = narrow ? 22 : (compact ? 26 : 30);
 
-        if (narrow)
-        {
-            QuickSummaryGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-            QuickSummaryGrid.ColumnDefinitions[1].Width = new GridLength(0);
-            QuickSummaryGrid.ColumnDefinitions[2].Width = new GridLength(0);
-            QuickSummaryGrid.RowDefinitions.Clear();
-            QuickSummaryGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            QuickSummaryGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            QuickSummaryGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(CrashLoggerContextCard, 0);
-            Grid.SetColumn(CrashLoggerContextCard, 0);
-            Grid.SetRow(EvidenceAgreementCard, 1);
-            Grid.SetColumn(EvidenceAgreementCard, 0);
-            Grid.SetRow(NextActionCard, 2);
-            Grid.SetColumn(NextActionCard, 0);
-
-            TriageTwoColumnGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-            TriageTwoColumnGrid.ColumnDefinitions[1].Width = new GridLength(0);
-
-            if (TriageTwoColumnGrid.RowDefinitions.Count < 2)
-            {
-                TriageTwoColumnGrid.RowDefinitions.Clear();
-                TriageTwoColumnGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                TriageTwoColumnGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
-            Grid.SetRow(TriageSidebar, 1);
-            Grid.SetColumn(TriageSidebar, 0);
-            MainColumnDivider.BorderThickness = new Thickness(0);
-        }
-        else
-        {
-            QuickSummaryGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-            QuickSummaryGrid.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
-            QuickSummaryGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
-            QuickSummaryGrid.RowDefinitions.Clear();
-            Grid.SetRow(CrashLoggerContextCard, 0);
-            Grid.SetColumn(CrashLoggerContextCard, 0);
-            Grid.SetRow(EvidenceAgreementCard, 0);
-            Grid.SetColumn(EvidenceAgreementCard, 1);
-            Grid.SetRow(NextActionCard, 0);
-            Grid.SetColumn(NextActionCard, 2);
-
-            TriageTwoColumnGrid.RowDefinitions.Clear();
-            Grid.SetRow(TriageSidebar, 0);
-            Grid.SetColumn(TriageSidebar, 1);
-            MainColumnDivider.BorderThickness = new Thickness(0, 0, 1, 0);
-
-            TriageTwoColumnGrid.ColumnDefinitions[0].Width = compact
-                ? new GridLength(5, GridUnitType.Star)
-                : new GridLength(3, GridUnitType.Star);
-            TriageTwoColumnGrid.ColumnDefinitions[1].Width = compact
-                ? new GridLength(3, GridUnitType.Star)
-                : new GridLength(2, GridUnitType.Star);
-        }
+        Grid.SetColumnSpan(CrashLoggerContextCard, narrow ? 3 : 1);
+        Grid.SetRow(EvidenceAgreementCard, narrow ? 1 : 0);
+        Grid.SetColumn(EvidenceAgreementCard, narrow ? 0 : 1);
+        Grid.SetColumnSpan(EvidenceAgreementCard, narrow ? 3 : 1);
+        Grid.SetRow(NextActionCard, narrow ? 2 : 0);
+        Grid.SetColumn(NextActionCard, narrow ? 0 : 2);
+        Grid.SetColumnSpan(NextActionCard, narrow ? 3 : 1);
+        QuickSummaryGrid.RowSpacing = narrow ? 12 : 0;
+        QuickSummaryGrid.ColumnSpacing = narrow ? 0 : 12;
 
         QuickPrimaryValueText.FontSize = compact ? 16 : 18;
         QuickConfidenceValueText.FontSize = compact ? 16 : 18;
@@ -248,5 +250,22 @@ public sealed partial class MainWindow
         WctTextBox.MaxHeight = compact ? 300 : 400;
         ReportTextBox.MinHeight = compact ? 180 : 200;
         ReportTextBox.MaxHeight = compact ? 360 : 500;
+    }
+
+    private void UpdateQuickAnswerDetailsLayout()
+    {
+        var showBoth = QuickAnswerHowBox.Visibility == Visibility.Visible &&
+                       QuickAnswerWhyBox.Visibility == Visibility.Visible;
+        var twoColumns = showBoth && _currentLayoutTier != LayoutTier.Narrow;
+        Grid.SetColumnSpan(QuickAnswerHowBox, twoColumns ? 1 : 2);
+        Grid.SetRow(QuickAnswerWhyBox, showBoth && !twoColumns ? 1 : 0);
+        Grid.SetColumn(QuickAnswerWhyBox, twoColumns ? 1 : 0);
+        Grid.SetColumnSpan(QuickAnswerWhyBox, twoColumns ? 1 : 2);
+        QuickAnswerDetailsGrid.RowSpacing = showBoth && !twoColumns ? 8 : 0;
+        QuickAnswerDetailsGrid.ColumnSpacing = twoColumns ? 8 : 0;
+        QuickAnswerDetailsGrid.Visibility = QuickAnswerHowBox.Visibility == Visibility.Visible ||
+                                            QuickAnswerWhyBox.Visibility == Visibility.Visible
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 }

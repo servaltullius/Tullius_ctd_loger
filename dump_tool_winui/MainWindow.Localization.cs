@@ -1,14 +1,23 @@
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
 namespace SkyrimDiagDumpToolWinUI;
 
 public sealed partial class MainWindow
 {
+    private string DetailedCopyLabel => T("Copy detailed diagnostics", "질문용 상세 진단 데이터 복사");
+
     private void ApplyLocalizedStaticText()
     {
         Title = T("Tullius CTD Logger", "툴리우스 CTD 로거");
 
-        NavAnalyze.Content = T("Dashboard", "대시보드");
-        NavTriage.Content = T("Triage", "분석 결과");
+        NavAnalyze.Content = T("Dashboard", "최근 기록");
+        NavTriage.Content = T("Analysis results", "분석 결과");
         NavRawData.Content = T("Raw Data", "원시 데이터");
+        AutomationProperties.SetName(NavView, T("Viewer pages", "뷰어 페이지"));
+        AutomationProperties.SetName(NavAnalyze, (string)NavAnalyze.Content);
+        AutomationProperties.SetName(NavTriage, (string)NavTriage.Content);
+        AutomationProperties.SetName(NavRawData, (string)NavRawData.Content);
 
         HeaderSubtitleText.Text = T(
             "Ready for dump triage.",
@@ -33,7 +42,6 @@ public sealed partial class MainWindow
             "No dump output locations are saved yet.",
             "저장된 덤프 출력 위치가 아직 없습니다.");
 
-        SnapshotSectionTitleText.Text = T("Crash Summary", "크래시 요약");
         TriageEmptyTitleText.Text = T("No analysis yet", "아직 분석 결과가 없습니다");
         TriageEmptyHintText.Text = T(
             "Choose a dump on the dashboard and run analysis to see candidates and next steps.",
@@ -45,7 +53,8 @@ public sealed partial class MainWindow
         QuickConfidenceLabelText.Text = T("Evidence agreement", "근거 합의");
         QuickActionsLabelText.Text = T("Next action", "다음 조치");
         QuickEventsLabelText.Text = T("Blackbox events", "블랙박스 이벤트");
-        ConflictCandidatesTitleText.Text = T("Signal Comparison", "신호 비교");
+        ConflictCandidatesTitleText.Text = T("The clues point to different causes", "단서가 서로 다른 원인을 가리킵니다");
+        AdvancedConflictCandidatesTitleText.Text = T("Signal comparison", "신호 비교");
         CrashContextTitleText.Text = T("Crash context", "크래시 컨텍스트");
         ImmediateRecommendationsTitleText.Text = T("Do This Now", "지금 바로");
         VerificationRecommendationsTitleText.Text = T("Verify Next", "추가 확인");
@@ -58,7 +67,41 @@ public sealed partial class MainWindow
         QuickEventsValueText.Text = "-";
 
         SummarySentenceText.Text = T("No analysis yet.", "아직 분석 결과가 없습니다.");
-        QuickAnswerLabelText.Text = T("Quick answer", "빠른 답");
+        QuickAnswerHowLabelText.Text = T("What caused this?", "무슨 문제로 발생했나요?");
+        QuickAnswerWhyLabelText.Text = T("Why isn't this certain?", "왜 100% 확실하지 않나요?");
+        SecondFaultMessageText.Text = T(
+            "A separate dump captured the second error that actually closed the game.",
+            "게임을 실제로 끝낸 2차 예외 보조 덤프가 따로 기록되었습니다.");
+        TryNowTitleText.Text = T("What you can do now", "지금 해 볼 일");
+        FirstStepTitleText.Text = T("Step 1 · Check the lead", "1단계 · 먼저 확인해 보기");
+        ModSafetyText.Text = T(
+            "This is a lead, not proof — avoid blindly disabling mods in a modlist.",
+            "확정 원인이 아니므로 모드팩 사용 중에는 모드를 함부로 끄지 마세요.");
+        SecondStepTitleText.Text = T("Step 2 · Ask an AI chat, agent, or community", "2단계 · AI 채팅·에이전트 또는 커뮤니티에 물어보기");
+        DetailedDiagnosticsHintText.Text = T(
+            "Copy the detailed diagnostic data so an AI chat or agent (ChatGPT, Claude, Gemini, etc.) or a community member can investigate. Paste it as-is into your chat or question.",
+            "아래 버튼을 누르면 AI(ChatGPT·Claude·Gemini 등)나 커뮤니티 답변자가 원인을 파악할 수 있는 순수 상세 진단 데이터가 복사됩니다. 채팅창이나 질문 글에 그대로 붙여넣고 물어보세요.");
+        CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
+        AutomationProperties.SetName(CopyDetailedDiagnosticsButton, DetailedCopyLabel);
+        PreviewCopiedDataButton.Content = T("View raw report", "복사될 내용 보기");
+        AutomationProperties.SetName(PreviewCopiedDataButton, (string)PreviewCopiedDataButton.Content);
+        PathRedactionBadgeText.Text = T("Local PC paths auto-redacted", "내 PC 경로 자동 가림 적용됨");
+        PathReviewHintText.Text = T("Check for local paths before sharing.", "공유 전에 내 PC 경로가 포함되어 있는지 확인하세요.");
+
+        AutomationProperties.SetName(AdvancedAnalysisTabs, T("Detailed analysis sections", "자세한 분석 항목"));
+        foreach (var (tab, text) in new (SelectorBarItem Tab, string Text)[]
+        {
+            (AdvancedCandidatesTab, T("Candidates and evidence", "후보 및 근거")),
+            (AdvancedStepsTab, T("Additional steps", "추가 권장 단계")),
+            (AdvancedCallstackTab, T("Callstack", "콜스택")),
+            (AdvancedResourcesTab, T("Recent resources", "최근 리소스")),
+            (AdvancedEventsTab, T("Blackbox events", "블랙박스 이벤트")),
+            (AdvancedReviewTab, T("Save review feedback", "검토 피드백 저장")),
+        })
+        {
+            tab.Text = text;
+            AutomationProperties.SetName(tab, text);
+        }
         CallstackLabelText.Text = T("Callstack", "콜스택");
         EvidenceLabelText.Text = T("Evidence", "근거");
         ResourcesLabelText.Text = T("Recent Resources", "최근 리소스");
@@ -84,14 +127,25 @@ public sealed partial class MainWindow
         AnalyzeButton.Content = T("ANALYZE NOW", "지금 분석");
         CancelAnalyzeButton.Content = T("Cancel analysis", "분석 취소");
         OpenOutputButton.Content = T("Open report folder", "리포트 폴더 열기");
-        TriageOpenOutputButton.Content = T("Open report folder", "리포트 폴더 열기");
+        TriageReanalyzeButton.Content = T("Analyze again", "다시 분석");
+        TriageOpenOutputButton.Content = T("Open results folder", "결과 폴더 열기");
         TriageOpenSecondFaultButton.Content = T("Open second-fault dump", "보조 덤프 열기");
+        TriageOpenSecondFaultPrimaryButton.Content = TriageOpenSecondFaultButton.Content;
         TriageOpenHelperLogButton.Content = T("Open Helper log", "Helper 로그 열기");
         TriageOpenCrashLoggerButton.Content = T("Open Crash Logger log", "Crash Logger 로그 열기");
         CopyWctButton.Content = T("Copy WCT", "WCT 복사");
         CopyReportButton.Content = T("Copy report", "리포트 복사");
         CopySummaryButton.Content = T("Copy summary", "요약 복사");
-        CopyShareButton.Content = T("Share", "공유");
+        CopyShareButton.Content = T("Short share", "짧은 공유문 복사");
+        ToolTipService.SetToolTip(CopySummaryButton, T("Copy summary (Ctrl+Shift+C)", "요약 복사 (Ctrl+Shift+C)"));
+        foreach (var button in new[]
+        {
+            TriageReanalyzeButton, TriageOpenOutputButton, TriageOpenSecondFaultPrimaryButton, TriageOpenSecondFaultButton,
+            TriageOpenHelperLogButton, TriageOpenCrashLoggerButton, CopySummaryButton, CopyShareButton,
+        })
+        {
+            AutomationProperties.SetName(button, (string)button.Content);
+        }
         TriageEditorTitleText.Text = T("Review Feedback", "검토 피드백");
         ReviewStatusLabelText.Text = T("Review status", "검토 상태");
         ReviewStatusUnreviewedItem.Content = T("Unreviewed", "미검토");
@@ -99,6 +153,14 @@ public sealed partial class MainWindow
         ReviewStatusConfirmedItem.Content = T("Confirmed", "확인됨");
         ReviewStatusTriagedItem.Content = T("Triaged", "분류됨");
         ReviewStatusDoneItem.Content = T("Done", "완료");
+        foreach (var item in new[]
+        {
+            ReviewStatusUnreviewedItem, ReviewStatusReviewedItem, ReviewStatusConfirmedItem,
+            ReviewStatusTriagedItem, ReviewStatusDoneItem,
+        })
+        {
+            AutomationProperties.SetName(item, (string)item.Content);
+        }
         VerdictLabelText.Text = T("Verdict", "판정");
         VerdictBox.PlaceholderText = T("Top conclusion or short verdict", "최종 결론 또는 짧은 판정");
         ActualCauseLabelText.Text = T("Actual cause", "실제 원인");
