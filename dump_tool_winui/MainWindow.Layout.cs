@@ -79,7 +79,7 @@ public sealed partial class MainWindow
             TriagePanel.Visibility = tag == "triage" ? Visibility.Visible : Visibility.Collapsed;
             RawDataPanel.Visibility = tag == "rawdata" ? Visibility.Visible : Visibility.Collapsed;
             RootScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-            if (tag == "rawdata")
+            if (tag == "rawdata" && ReferenceEquals(RawDataTabs.SelectedItem, RawDataReportTab))
             {
                 _ = EnsureRawDataLoadedAsync();
             }
@@ -95,6 +95,8 @@ public sealed partial class MainWindow
     {
         TriageResultContent.Visibility = hasAnalysis ? Visibility.Visible : Visibility.Collapsed;
         TriageEmptyStateCard.Visibility = hasAnalysis ? Visibility.Collapsed : Visibility.Visible;
+        RawDataResultContent.Visibility = hasAnalysis ? Visibility.Visible : Visibility.Collapsed;
+        RawDataEmptyStateCard.Visibility = hasAnalysis ? Visibility.Collapsed : Visibility.Visible;
         if (!hasAnalysis)
         {
             QuickAnswerCard.Visibility = Visibility.Collapsed;
@@ -117,39 +119,41 @@ public sealed partial class MainWindow
         AdvancedAnalysisPanel.Visibility = isExpanded ? Visibility.Visible : Visibility.Collapsed;
         AdvancedAnalysisChevron.Glyph = isExpanded ? "\uE70E" : "\uE70D";
         AdvancedAnalysisToggleLabelText.Text = isExpanded
-            ? T("Hide detailed analysis", "자세한 분석 정보 숨기기")
-            : T("Show detailed analysis (advanced)", "자세한 분석 정보 보기 (고급)");
+            ? T("Hide details", "자세한 분석 정보 숨기기")
+            : T("Show more details", "자세한 분석 정보 보기");
         AutomationProperties.SetName(AdvancedAnalysisToggleButton, AdvancedAnalysisToggleLabelText.Text);
         AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
-        if (!isExpanded && _vm.CurrentSummary is null)
-        {
-            AdvancedAnalysisTabs.SelectedItem = AdvancedCandidatesTab;
-        }
     }
 
-    private void AdvancedAnalysisTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private void RawDataTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         var selected = sender.SelectedItem;
-        AdvancedCandidatesPanel.Visibility = ReferenceEquals(selected, AdvancedCandidatesTab) ? Visibility.Visible : Visibility.Collapsed;
-        AdvancedStepsPanel.Visibility = ReferenceEquals(selected, AdvancedStepsTab) ? Visibility.Visible : Visibility.Collapsed;
-        AdvancedCallstackPanel.Visibility = ReferenceEquals(selected, AdvancedCallstackTab) ? Visibility.Visible : Visibility.Collapsed;
-        AdvancedResourcesPanel.Visibility = ReferenceEquals(selected, AdvancedResourcesTab) ? Visibility.Visible : Visibility.Collapsed;
-        AdvancedEventsPanel.Visibility = ReferenceEquals(selected, AdvancedEventsTab) ? Visibility.Visible : Visibility.Collapsed;
-        AdvancedReviewPanel.Visibility = ReferenceEquals(selected, AdvancedReviewTab) ? Visibility.Visible : Visibility.Collapsed;
+        RawDataReportPanel.Visibility = ReferenceEquals(selected, RawDataReportTab) ? Visibility.Visible : Visibility.Collapsed;
+        RawDataDiagnosticsPanel.Visibility = ReferenceEquals(selected, RawDataDiagnosticsTab) ? Visibility.Visible : Visibility.Collapsed;
+        RawDataCallstackPanel.Visibility = ReferenceEquals(selected, RawDataCallstackTab) ? Visibility.Visible : Visibility.Collapsed;
+        RawDataResourcesEventsPanel.Visibility = ReferenceEquals(selected, RawDataResourcesEventsTab) ? Visibility.Visible : Visibility.Collapsed;
+        RawDataReviewPanel.Visibility = ReferenceEquals(selected, RawDataReviewTab) ? Visibility.Visible : Visibility.Collapsed;
+
+        if (ReferenceEquals(selected, RawDataReportTab) && RawDataPanel.Visibility == Visibility.Visible)
+        {
+            _ = EnsureRawDataLoadedAsync();
+        }
     }
 
     private void PreviewCopiedDataButton_Click(object sender, RoutedEventArgs e)
     {
+        RawDataTabs.SelectedItem = RawDataReportTab;
         NavView.SelectedItem = NavRawData;
     }
 
-    private void SetRawDataContentVisibility(bool hasReport, bool hasWct)
+    private void UpdateRawDataFileStatus()
     {
-        ReportCard.Visibility = hasReport ? Visibility.Visible : Visibility.Collapsed;
-        WctCard.Visibility = hasWct ? Visibility.Visible : Visibility.Collapsed;
-        RawDataEmptyStateCard.Visibility = hasReport || hasWct
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        ReportCard.Visibility = _rawDataArtifacts?.HasReport == true ? Visibility.Visible : Visibility.Collapsed;
+        WctCard.Visibility = _rawDataArtifacts?.HasWct == true ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTwoCardLayout(RawDataReportGrid, ReportCard, WctCard);
+        RawDataFileStatusCard.Visibility = RawDataReportGrid.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
+        ApplyRawDataFileStatusText();
     }
 
     private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -183,8 +187,9 @@ public sealed partial class MainWindow
 
         var buttonOrientation = width < 550 ? Orientation.Vertical : Orientation.Horizontal;
         TriageHeaderActions.Orientation = buttonOrientation;
-        TriageArtifactButtonsPanel.Orientation = buttonOrientation;
-        TriageCopyButtons.Orientation = buttonOrientation;
+        TriageArtifactButtonsPanel.Orientation = width < 650 ? Orientation.Vertical : Orientation.Horizontal;
+        RawDataActionButtons.Orientation = width < 750 ? Orientation.Vertical : Orientation.Horizontal;
+        RawDataArtifactButtonsPanel.Orientation = width < 850 ? Orientation.Vertical : Orientation.Horizontal;
         DetailedDiagnosticsActions.Orientation = width < 750 ? Orientation.Vertical : Orientation.Horizontal;
         Grid.SetRow(QuickAnswerConfidenceBadge, width < 550 ? 1 : 0);
         Grid.SetColumn(QuickAnswerConfidenceBadge, width < 550 ? 0 : 1);
@@ -207,6 +212,9 @@ public sealed partial class MainWindow
         Grid.SetColumn(AdvancedAnalysisCountsText, narrow ? 0 : 1);
         Grid.SetColumnSpan(AdvancedAnalysisCountsText, narrow ? 2 : 1);
         UpdateQuickAnswerDetailsLayout();
+        UpdatePlainDetailsLayout();
+        UpdateTwoCardLayout(RawDataReportGrid, ReportCard, WctCard);
+        UpdateRawDataMetaLayout();
 
         RootContentGrid.Padding = narrow
             ? new Thickness(10, 8, 10, 8)
@@ -250,6 +258,63 @@ public sealed partial class MainWindow
         WctTextBox.MaxHeight = compact ? 300 : 400;
         ReportTextBox.MinHeight = compact ? 180 : 200;
         ReportTextBox.MaxHeight = compact ? 360 : 500;
+    }
+
+    private void UpdatePlainDetailsLayout()
+    {
+        UpdateTwoCardLayout(PlainDetailsColumnsGrid, PlainLeadsBox, PlainChecksBox);
+
+        var narrow = _currentLayoutTier == LayoutTier.Narrow;
+        var hasLogs = TriageArtifactButtonsPanel.Visibility == Visibility.Visible;
+        Grid.SetColumnSpan(TriageArtifactButtonsPanel, narrow ? 2 : 1);
+        Grid.SetColumn(OpenRawDataDetailsButton, narrow || !hasLogs ? 0 : 1);
+        Grid.SetColumnSpan(OpenRawDataDetailsButton, narrow || !hasLogs ? 2 : 1);
+        Grid.SetRow(OpenRawDataDetailsButton, narrow && hasLogs ? 1 : 0);
+        OpenRawDataDetailsButton.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        PlainDetailsFooterGrid.RowSpacing = narrow && hasLogs ? 8 : 0;
+        PlainDetailsFooterGrid.ColumnSpacing = !narrow && hasLogs ? 12 : 0;
+    }
+
+    private void UpdateTwoCardLayout(Grid grid, FrameworkElement first, FrameworkElement second)
+    {
+        var firstVisible = first.Visibility == Visibility.Visible;
+        var secondVisible = second.Visibility == Visibility.Visible;
+        var bothVisible = firstVisible && secondVisible;
+        var sideBySide = bothVisible && _currentLayoutTier != LayoutTier.Narrow;
+        Grid.SetColumnSpan(first, sideBySide ? 1 : 2);
+        Grid.SetColumnSpan(second, sideBySide ? 1 : 2);
+        Grid.SetColumn(second, sideBySide ? 1 : 0);
+        Grid.SetRow(second, bothVisible && !sideBySide ? 1 : 0);
+        grid.ColumnSpacing = sideBySide ? 12 : 0;
+        grid.RowSpacing = bothVisible && !sideBySide ? 12 : 0;
+        grid.Visibility = firstVisible || secondVisible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateRawDataMetaLayout()
+    {
+        var narrow = _currentLayoutTier == LayoutTier.Narrow;
+        var showMod = RawDataModChipBox.Visibility == Visibility.Visible;
+        RawDataModChipColumn.Width = showMod ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        var chips = new[] { RawDataModuleChipBox, RawDataBucketChipBox, RawDataModChipBox, RawDataPathRedactionBadge };
+        var visibleCount = 0;
+        for (var i = 0; i < chips.Length; i++)
+        {
+            var chip = chips[i];
+            Grid.SetRow(chip, narrow ? i : 0);
+            Grid.SetColumn(chip, narrow ? 0 : i);
+            Grid.SetColumnSpan(chip, narrow ? 4 : 1);
+            if (chip.Visibility == Visibility.Visible)
+            {
+                chip.Margin = narrow
+                    ? (visibleCount > 0 ? new Thickness(0, 6, 0, 0) : new Thickness(0))
+                    : (visibleCount > 0 ? new Thickness(8, 0, 0, 0) : new Thickness(0));
+                visibleCount++;
+            }
+            else
+            {
+                chip.Margin = new Thickness(0);
+            }
+        }
     }
 
     private void UpdateQuickAnswerDetailsLayout()

@@ -362,6 +362,7 @@ internal static class Program
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
             await CheckProcessExitPresentation(root);
             await CheckMainThreadWaiterPresentation(root, identityA);
+            CheckPlainDetails(root, identityA);
 
             Console.WriteLine("winui_state_fixture_harness: OK");
             return 0;
@@ -1288,6 +1289,280 @@ internal static class Program
                         community.Contains("⚖️ " + secondLine) && clipboard.Contains(conflictAgreement) &&
                         clipboard.Contains(clipboardLabel + firstLine) && clipboard.Contains(clipboardLabel + secondLine),
                     "the usual conflicting candidates must retain both conflict lines in each share text");
+            }
+        }
+    }
+
+    private static void CheckPlainDetails(string root, DumpIdentityContract identity)
+    {
+        const string primary = "FirstMod.dll";
+        const string secondary = "SecondMod.dll";
+        var path = Path.Combine(root, "plain-details-summary.json");
+
+        AnalysisSummary Load(JsonObject node)
+        {
+            File.WriteAllText(path, node.ToJsonString());
+            return AnalysisSummary.LoadFromSummaryFile(path);
+        }
+
+        static JsonObject Candidate(string name, string grade, string status, params string[] families) => new()
+        {
+            ["status_id"] = status,
+            ["confidence"] = grade,
+            ["module_filename"] = name,
+            ["primary_identifier"] = name,
+            ["explanation"] = "actionable_stack at 0x1234 [machine detail]",
+            ["supporting_families"] = new JsonArray(families.Select(family => JsonValue.Create(family)).ToArray()),
+        };
+
+        foreach (var korean in new[] { false, true })
+        {
+            var vm = new MainWindowViewModel(isKorean: korean);
+            var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+            var action = korean ? "게임을 다시 켜 보세요." : "Restart the game.";
+            var firstCheck = korean ? "같은 위치에서 재현되나요?" : "Does it happen in the same place?";
+            var secondCheck = korean ? "그래픽 드라이버를 확인하세요." : "Check the graphics driver.";
+            var lastCheck = korean ? "최근 업데이트한 모드를 확인하세요." : "Check mods you updated recently.";
+            var answer = new JsonObject
+            {
+                ["kind"] = "crash",
+                ["case"] = "candidate",
+                ["headline"] = primary,
+                ["suspect_file"] = primary,
+                ["action"] = action,
+            };
+            var top = Candidate(primary, "High", "cross_validated", "crash_logger_frame", "actionable_stack");
+            var candidates = new JsonArray(top,
+                Candidate(secondary, "High", "related", "actionable_stack"),
+                Candidate("Ref.esp", "High", "reference_clue", "crash_logger_object_ref"),
+                Candidate("ThirdMod.dll", "중간", "related", "crash_logger_frame"),
+                Candidate("FourthMod.dll", "Low", "related", "actionable_stack"));
+            var crashLogger = new JsonObject
+            {
+                ["object_refs"] = new JsonArray(
+                    new JsonObject { ["esp_name"] = "Nearby.esp", ["best_object_type"] = "NPC", ["relevance_score"] = 14 }),
+            };
+            node["quick_answer"] = answer;
+            node["actionable_candidates"] = candidates;
+            node["crash_logger"] = crashLogger;
+            node["history_correlation"] = new JsonObject { ["count"] = 4 };
+            node["recommendations"] = new JsonArray(
+                $"[Check] 12. {action}", $"[Check] {firstCheck}", $"[Verify] {firstCheck}",
+                $"[Verify]   {secondCheck}", " ", "[Check]",
+                "No recommendation text was generated.", "권장 조치 문구가 생성되지 않았습니다.");
+            node["troubleshooting_steps"] = new JsonObject
+            {
+                ["steps"] = new JsonArray($"[Verify] {secondCheck}", $"17. [Check] {lastCheck}", "Extra step"),
+            };
+
+            vm.PopulateSummary(Load(node), hasRelatedLogs: true);
+            Require(vm.PlainCluesHeading == (korean ? "왜 이 모드를 의심했나요?" : "Why this mod?"),
+                "the plain clue heading should identify a named mod");
+            Require(vm.PlainClueItems.Count == 3 &&
+                    vm.PlainClueItems[0].Contains("Crash Logger") && vm.PlainClueItems[0].Contains(primary) &&
+                    vm.PlainClueItems[0].Contains(korean ? "모두" : "Both") &&
+                    vm.PlainClueItems[1].Contains("Nearby.esp") && vm.PlainClueItems[2].Contains("4"),
+                "the simple CTD explanation should show the two sources, the different ESP and the repeat count");
+            Require(vm.PlainLeadItems.Select(item => item.Name).SequenceEqual(new[] { secondary, "Ref.esp", "ThirdMod.dll" }) &&
+                    vm.PlainLeadItems.Select(item => item.ConfidenceLabel).SequenceEqual(korean
+                        ? new[] { "가능성 높음", "참고 단서", "가능성 중간" }
+                        : new[] { "High", "Reference clue", "Medium" }) &&
+                    vm.PlainLeadItems[1].Summary.Contains(korean ? "참고 단서" : "a clue to check"),
+                "only three other leads should appear in source order with localized labels and short explanations");
+            Require(vm.PlainClueItems.Concat(vm.PlainLeadItems.Select(item => item.Summary)).All(text =>
+                    !text.Contains("actionable_stack") && !text.Contains("0x1234") && !text.Contains("[machine detail]")),
+                "the plain explanation should never echo analyzer IDs, addresses or machine tags");
+            Require(vm.PlainCheckItems.SequenceEqual(new[]
+                {
+                    new PlainCheckItem("1", firstCheck), new PlainCheckItem("2", secondCheck), new PlainCheckItem("3", lastCheck),
+                }), "additional checks should be de-tagged, deduplicated against the first action and capped at three");
+            Require(vm.PlainDetailsHint == (korean
+                    ? "핵심 단서 요약 · 함께 볼 후보 · 추가 확인 · 관련 로그"
+                    : "Key clues · Other leads · More checks · Related logs"),
+                "the localized hint should list only sections the current result contains");
+
+            top["has_conflict"] = true;
+            candidates[1]!["has_conflict"] = true;
+            crashLogger["pairing"] = new JsonObject { ["ambiguous"] = true };
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainClueItems.Count == 2 && vm.PlainClueItems[0].Contains(primary) &&
+                    vm.PlainClueItems[0].Contains(secondary) && vm.PlainClueItems[0].Contains(korean ? "갈려" : "split") &&
+                    !vm.PlainClueItems.Any(clue => clue.Contains("Nearby.esp")) &&
+                    !vm.PlainDetailsHint.Contains(korean ? "관련 로그" : "Related logs"),
+                "conflicts should name both leads and omit an ambiguously paired ESP and unavailable log links");
+            Require(vm.PlainLeadItems.Count > 0 && vm.PlainLeadItems[0].Name == secondary &&
+                    !vm.PlainLeadItems[0].Summary.Contains(korean ? "다른 원인을 가리키는 단서" : "while others point elsewhere") &&
+                    vm.PlainLeadItems[0].Summary.Contains(korean ? "실행 기록" : "what the game was running"),
+                "the second conflicting lead should describe its own signal rather than repeating generic conflict text");
+
+            // Conflict where the other candidate IS the CrashLogger culprit ESP must not duplicate that ESP in clues.
+            candidates[1]!["primary_identifier"] = "Nearby.esp";
+            candidates[1]!["module_filename"] = "Nearby.esp";
+            crashLogger["pairing"] = new JsonObject { ["ambiguous"] = false };
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainClueItems.Count(clue => clue.Contains("Nearby.esp")) == 1,
+                "conflict clue already naming the culprit ESP must not duplicate it as a nearby-data clue");
+            candidates[1]!["primary_identifier"] = secondary;
+            candidates[1]!["module_filename"] = secondary;
+            candidates[1]!["has_conflict"] = false;
+            crashLogger["pairing"] = new JsonObject { ["ambiguous"] = true };
+
+            // Unsafe disable recommendations, technical jargon, and partial primary-action duplicates must be filtered out.
+            node["recommendations"] = new JsonArray(
+                $"[Check] {action} Extra context after primary action.",
+                "[Check] Disable or remove BadMod.dll to test.",
+                "[Check] BadMod.dll 모드를 비활성화하고 다시 테스트하세요.",
+                "[Check] ExceptionCode=0xC0000005 (Access Violation). Check the WCT tab.",
+                "[Check] Crash Logger frame first: inspect stackwalk.",
+                $"[Verify] {firstCheck}");
+            node.Remove("troubleshooting_steps");
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainCheckItems.Count == 1 && vm.PlainCheckItems[0].Text == firstCheck,
+                "plain checks must filter out wrapped duplicates, unsafe mod-disabling advice, and technical jargon");
+
+            // Freeze history correlation must say freeze/프리징, not crash/크래시.
+            node["history_correlation"] = new JsonObject { ["count"] = 3 };
+            node.Remove("recommendations");
+            node.Remove("troubleshooting_steps");
+            top["status_id"] = "main_thread_waiter";
+            top["has_conflict"] = false;
+            top["supporting_families"] = new JsonArray("main_thread_waiter");
+            answer["kind"] = "freeze";
+            answer["case"] = "main_thread_waiter";
+            node["analysis"]!["is_hang_like"] = true;
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainClueItems.Count == 2 && vm.PlainClueItems[0].Contains(primary) &&
+                    vm.PlainClueItems[0].Contains(korean ? "기다리며" : "waiting") &&
+                    vm.PlainClueItems[1].Contains(korean ? "프리징" : "freeze pattern") &&
+                    vm.PlainCheckItems.Count == 0,
+                "a freeze should explain what the game was waiting for, use freeze wording for repeats, and discard earlier steps");
+
+            // lock_owner freeze where QuickAnswerModFile != ActionableCandidates[0] must explain QuickAnswer's mod.
+            node.Remove("history_correlation");
+            answer["case"] = "lock_owner";
+            answer["suspect_mod"] = "LockHolder";
+            answer["suspect_file"] = "LockHolder.dll";
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainClueItems.Single().Contains("LockHolder") &&
+                    !vm.PlainClueItems[0].Contains(primary),
+                "when QuickAnswer names a mod absent from ActionableCandidates[0], the primary clue must match QuickAnswer");
+            answer["suspect_mod"] = primary;
+            answer["suspect_file"] = primary;
+
+            answer["case"] = "modal_dialog";
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainClueItems.Single().Contains(korean ? "오류 창" : "error window"),
+                "an error dialog should take precedence over candidate-specific freeze wording");
+
+            // Non-mod causes keep suspect_file in real summaries (e.g. external_software, gpu_driver, second_fault_crash)
+            // and must still hide residual candidates and keep "Why this result?".
+            foreach (var cause in new[]
+            {
+                "gpu_driver", "external_software", "crash_logger_thread_dump", "damaged_save",
+                "engine_lock_deadlock", "engine_spin_nan", "second_fault_crash", "crash_logger_later_crash",
+                "known_issue", "known_mechanism",
+            })
+            {
+                answer["case"] = cause;
+                answer["suspect_file"] = cause is "gpu_driver" or "external_software" or "crash_logger_thread_dump"
+                    or "second_fault_crash" or "crash_logger_later_crash" ? "ExternalOrSecond.dll" : "";
+                vm.PopulateSummary(Load(node));
+                Require(vm.PlainLeadItems.Count == 0 && vm.PlainClueItems.Count is 1 or 2 &&
+                        !vm.PlainClueItems.Any(clue => clue.Contains(primary)) &&
+                        vm.PlainCluesHeading == (korean ? "왜 이렇게 판단했나요?" : "Why this result?") &&
+                        vm.PlainDetailsHint == (korean ? "핵심 단서 요약" : "Key clues"),
+                    $"non-mod cause {cause} should explain the incident without surfacing residual candidates");
+            }
+            answer.Remove("suspect_file");
+            answer["case"] = "candidate";
+            // Non-incidents must suppress PlainCheckItems even when recommendations exist.
+            node["recommendations"] = new JsonArray("[Forced close] ExceptionCode=0xC0000005", "[Check] Extra step");
+            foreach (var kind in new[] { "clean_exit", "forced_close", "slow_shutdown", "snapshot" })
+            {
+                answer["kind"] = kind;
+                vm.PopulateSummary(Load(node));
+                Require(vm.PlainLeadItems.Count == 0 && vm.PlainCheckItems.Count == 0 &&
+                        vm.PlainClueItems.Count is 1 or 2 &&
+                        !vm.PlainClueItems.Any(clue => clue.Contains(primary)),
+                    $"non-incident {kind} should have a tailored clue and no mod candidates or extra checks");
+            }
+            answer["kind"] = "process_exit_crash";
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainLeadItems.Count == 0 && vm.PlainClueItems.Count is 1 or 2 &&
+                    !vm.PlainClueItems.Any(clue => clue.Contains(primary)),
+                "process_exit_crash should have a tailored clue and no mod candidates");
+            node.Remove("recommendations");
+
+            node.Remove("actionable_candidates");
+            node.Remove("crash_logger");
+            node["analysis"]!["is_hang_like"] = false;
+            answer["kind"] = "crash";
+            answer["why_not_certain"] = korean ? "단서가 하나만 남았습니다." : "Only one clue survived.";
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainClueItems.Single() == answer["why_not_certain"]!.GetValue<string>() &&
+                    vm.PlainLeadItems.Count == 0, "sparse results should fall back to the plain reason and hide placeholder leads");
+
+            // Truly legacy summary with quick_answer == null must fall back cleanly without crashing.
+            var legacyNode = JsonNode.Parse(node.ToJsonString())!.AsObject();
+            legacyNode.Remove("quick_answer");
+            legacyNode["summary_sentence"] = korean ? "이전 요약 결론입니다." : "Legacy summary conclusion.";
+            vm.PopulateSummary(Load(legacyNode));
+            Require(vm.PlainClueItems.Single() == legacyNode["summary_sentence"]!.GetValue<string>(),
+                "summaries without quick_answer must fall back cleanly to SummarySentence");
+
+            node["suspects"] = new JsonArray(new JsonObject
+            {
+                ["module_filename"] = "LegacyMod.dll",
+                ["confidence"] = "Low",
+            });
+            vm.PopulateSummary(Load(node));
+            Require(vm.PlainLeadItems.Single().Name == "LegacyMod.dll" &&
+                    vm.PlainLeadItems[0].ConfidenceLabel == (korean ? "가능성 낮음" : "Low"),
+                "legacy module suspects should still appear as an alternative when structured candidates are absent");
+
+            answer["kind"] = "freeze";
+            answer["case"] = "main_thread_waiter";
+            answer["suspect_file"] = primary;
+            answer["suspect_mod"] = "First Mod";
+            node["analysis"]!["is_hang_like"] = true;
+            vm.PopulateSummary(Load(node));
+            Require(vm.Suspects[0].Module.Contains(primary) && vm.PlainLeadItems.Count == 0,
+                "a legacy freeze must not repeat the primary mod or suggest stack entries marked as non-candidates");
+            vm.ClearSummary();
+            Require(vm.PlainClueItems.Count == 0 && vm.PlainLeadItems.Count == 0 && vm.PlainCheckItems.Count == 0 &&
+                    vm.PlainCluesHeading.Length == 0 && vm.PlainDetailsHint.Length == 0,
+                "clearing the result must also clear all plain details");
+
+            // Real share_text_cases fixtures must stay jargon-free and non-contradictory.
+            var casesDir = Path.Combine(Directory.GetCurrentDirectory(), "tests", "data", "share_text_cases");
+            if (Directory.Exists(casesDir))
+            {
+                var forced = AnalysisSummary.LoadFromSummaryFile(Path.Combine(casesDir, "forced_close_summary.json"));
+                vm.PopulateSummary(forced);
+                Require(vm.PlainLeadItems.Count == 0 && vm.PlainCheckItems.Count == 0,
+                    "real forced_close fixture must emit no leads or extra checks in Tier 2");
+
+                var slow = AnalysisSummary.LoadFromSummaryFile(Path.Combine(casesDir, "slow_shutdown_summary.json"));
+                vm.PopulateSummary(slow);
+                Require(vm.PlainLeadItems.Count == 0 && vm.PlainCheckItems.Count == 0,
+                    "real slow_shutdown fixture must emit no leads or extra checks in Tier 2");
+
+                var freezeEsp = AnalysisSummary.LoadFromSummaryFile(Path.Combine(casesDir, "freeze_scan_esp_reference_summary.json"));
+                vm.PopulateSummary(freezeEsp);
+                Require(vm.PlainLeadItems.Count == 0 &&
+                        !vm.PlainClueItems.Any(c => c.Contains("튕길 때") || c.Contains("crash log also mentions")),
+                    "real freeze_scan_esp_reference fixture must not emit crash wording or ESP leads");
+
+                var qaFixture = AnalysisSummary.LoadFromSummaryFile(Path.Combine(casesDir, "quick_answer_summary.json"));
+                vm.PopulateSummary(qaFixture);
+                Require(!vm.PlainCheckItems.Any(c => c.Text.Contains("Crash Logger frame") || c.Text.Contains("0x")),
+                    "real quick_answer fixture must filter technical recommendations from Tier 2 checks");
+
+                var conflictFixture = AnalysisSummary.LoadFromSummaryFile(Path.Combine(casesDir, "conflicting_summary.json"));
+                vm.PopulateSummary(conflictFixture);
+                Require(vm.PlainClueItems.Count == 1 && vm.PlainLeadItems.Count >= 1 &&
+                        !vm.PlainLeadItems[0].Summary.Contains(korean ? "다른 원인을 가리키는 단서" : "while others point elsewhere"),
+                    "real conflicting fixture must not duplicate the conflicting ESP and must explain the secondary lead's own signal");
             }
         }
     }

@@ -12,6 +12,7 @@ internal enum RawDataLoadState { Empty, Loading, Failed }
 internal sealed partial class MainWindowViewModel
 {
     private readonly bool _isKorean;
+    private bool _hasPlainRelatedLogs;
 
     public MainWindowViewModel(bool isKorean)
     {
@@ -32,6 +33,9 @@ internal sealed partial class MainWindowViewModel
     public ObservableCollection<string> VerificationRecommendations { get; } = new();
     public ObservableCollection<string> RecaptureRecommendations { get; } = new();
     public ObservableCollection<ConflictComparisonRow> ConflictComparisonRows { get; } = new();
+    public ObservableCollection<string> PlainClueItems { get; } = new();
+    public ObservableCollection<PlainLeadItem> PlainLeadItems { get; } = new();
+    public ObservableCollection<PlainCheckItem> PlainCheckItems { get; } = new();
     public ObservableCollection<string> CallstackFrames { get; } = new();
     public ObservableCollection<EvidenceViewItem> EvidenceItems { get; } = new();
     public ObservableCollection<ResourceViewItem> ResourceItems { get; } = new();
@@ -88,12 +92,29 @@ internal sealed partial class MainWindowViewModel
         "low" => (1, T("Low confidence", "확신도 낮음")),
         _ => (0, T("Unrated", "등급 없음")),
     };
-    public string AdvancedAnalysisCounts => string.Format(
-        T("Candidates {0} · Extra steps {1} · Stack frames {2} · Log files · Review",
-          "후보 {0} · 추가 단계 {1} · 콜스택 {2} · 로그 파일 · 검토"),
-        CurrentSummary?.ActionableCandidates.Count > 0 ? CurrentSummary.ActionableCandidates.Count : CurrentSummary?.Suspects.Count ?? 0,
-        CurrentSummary?.Recommendations.Count ?? 0,
-        CurrentSummary?.CallstackFrames.Count ?? 0);
+    public string PlainCluesHeading => CurrentSummary is null
+        ? string.Empty
+        : QuickAnswerModFile.Length > 0
+            ? T("Why this mod?", "왜 이 모드를 의심했나요?")
+            : T("Why this result?", "왜 이렇게 판단했나요?");
+
+    public string PlainDetailsHint
+    {
+        get
+        {
+            var sections = new List<string>(4);
+            if (PlainClueItems.Count > 0)
+                sections.Add(T("Key clues", "핵심 단서 요약"));
+            if (PlainLeadItems.Count > 0)
+                sections.Add(T("Other leads", "함께 볼 후보"));
+            if (PlainCheckItems.Count > 0)
+                sections.Add(T("More checks", "추가 확인"));
+            if (_hasPlainRelatedLogs)
+                sections.Add(T("Related logs", "관련 로그"));
+            return string.Join(" · ", sections);
+        }
+    }
+
     public string BucketText { get; private set; } = string.Empty;
     public string ModuleText { get; private set; } = string.Empty;
     public string ModNameText { get; private set; } = string.Empty;
@@ -115,7 +136,7 @@ internal sealed partial class MainWindowViewModel
     public bool ShowTroubleshooting { get; private set; }
     // ── Populate from analysis result ─────────────────────────
 
-    public void PopulateSummary(AnalysisSummary summary)
+    public void PopulateSummary(AnalysisSummary summary, bool hasRelatedLogs = false)
     {
         CurrentSummary = summary;
         PopulateHeaderFields(summary);
@@ -124,6 +145,9 @@ internal sealed partial class MainWindowViewModel
         PopulateRecaptureContext(summary);
         PopulateConflictComparison(summary);
         PopulateTroubleshooting(summary);
+        _hasPlainRelatedLogs = hasRelatedLogs;
+        PopulatePlainCluesAndLeads(summary);
+        PopulatePlainChecks(summary);
         PopulateCallstack(summary);
         PopulateEvidence(summary);
         PopulateResources(summary);
@@ -134,6 +158,10 @@ internal sealed partial class MainWindowViewModel
     public void ClearSummary()
     {
         CurrentSummary = null;
+        _hasPlainRelatedLogs = false;
+        PlainClueItems.Clear();
+        PlainLeadItems.Clear();
+        PlainCheckItems.Clear();
         QuickEventsValue = string.Empty;
         Suspects.Clear();
         Recommendations.Clear();
@@ -513,3 +541,6 @@ public sealed record DumpDiscoveryItem(
     string AnalyzeLabel);
 
 public sealed record DumpSearchLocationItem(string Path, string SourceLabel, bool IsRemovable);
+
+public sealed record PlainLeadItem(string Name, string ConfidenceLabel, string Summary);
+public sealed record PlainCheckItem(string Number, string Text);

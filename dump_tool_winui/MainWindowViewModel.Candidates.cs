@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class MainWindowViewModel
@@ -28,6 +30,228 @@ internal sealed partial class MainWindowViewModel
         }
         return rows;
     }
+
+    private void PopulatePlainCluesAndLeads(AnalysisSummary summary)
+    {
+        PlainClueItems.Clear();
+        PlainLeadItems.Clear();
+
+        var incidentClue = BuildPlainIncidentClue(summary);
+        if (incidentClue.Length > 0)
+        {
+            PlainClueItems.Add(incidentClue);
+            return;
+        }
+
+        var candidates = summary.ActionableCandidates;
+        var primaryFile = QuickAnswerModFile;
+        var primaryName = summary.QuickAnswer?.SuspectMod;
+        var primary = primaryFile.Length > 0
+            ? candidates.FirstOrDefault(c => CandidateMatchesPrimary(c, primaryFile, primaryName))
+            : candidates.FirstOrDefault();
+        string? mentionedOther = null;
+
+        if (summary.ModalDialogWaitDetected || summary.QuickAnswer?.Case == "modal_dialog")
+        {
+            PlainClueItems.Add(PlainModalDialogClue);
+        }
+        else if (primary is not null && BuildCandidateDisplayName(primary) is { Length: > 0 } name)
+        {
+            mentionedOther = candidates.Where(c => !ReferenceEquals(c, primary))
+                .Select(BuildCandidateDisplayName)
+                .FirstOrDefault(n => n.Length > 0 && !string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+            PlainClueItems.Add(BuildPlainCandidateClue(primary, name, mentionedOther, includeConflictSentence: true));
+        }
+        else if (primaryFile.Length > 0)
+        {
+            var leadLabel = AnalysisSummary.FirstNonEmpty(primaryName ?? string.Empty, primaryFile);
+            PlainClueItems.Add(summary.QuickAnswer?.Case == "lock_owner"
+                ? T($"Another game thread was waiting for a lock held by {leadLabel}.",
+                    $"다른 게임 스레드가 기다리던 잠금을 {leadLabel}이(가) 쥐고 있었습니다.")
+                : T($"The records point to {leadLabel} as the strongest lead around the time of the problem.",
+                    $"문제가 생길 무렵 기록에서 {leadLabel}이(가) 가장 유력한 단서로 확인됐습니다."));
+        }
+
+        if (IncidentHeading.Kind == "crash" &&
+            !summary.CrashLoggerPairingAmbiguous && summary.CulpritRef is { IsLocation: false } reference &&
+            !string.IsNullOrWhiteSpace(reference.EspName) &&
+            !string.Equals(reference.EspName, primaryFile, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(reference.EspName, mentionedOther, StringComparison.OrdinalIgnoreCase) &&
+            (primary is null || !new[] { primary.PluginName, primary.ModuleFilename, BuildCandidateDisplayName(primary) }
+                .Contains(reference.EspName, StringComparer.OrdinalIgnoreCase)))
+        {
+            PlainClueItems.Add(T($"The crash log also mentions {reference.EspName} among nearby game data.",
+                $"튕길 때 주변 게임 데이터에 {reference.EspName}도 함께 보였습니다."));
+        }
+        if (summary.HistoryCorrelationCount > 1)
+        {
+            PlainClueItems.Add(IncidentHeading.Kind == "freeze"
+                ? T($"The same freeze pattern showed up {summary.HistoryCorrelationCount} times.",
+                    $"이전에 기록된 프리징과 같은 형태가 총 {summary.HistoryCorrelationCount}번 반복 확인됐습니다.")
+                : T($"The same crash pattern showed up {summary.HistoryCorrelationCount} times.",
+                    $"이전에 기록된 크래시와 같은 형태가 총 {summary.HistoryCorrelationCount}번 반복 확인됐습니다."));
+        }
+        if (PlainClueItems.Count == 0)
+        {
+            var fallback = new[] { summary.QuickAnswer?.WhyNotCertain, summary.SummarySentence }
+                .SelectMany(text => Regex.Split(text ?? string.Empty, @"(?<=[.!?])\s+|\r?\n"))
+                .Select(text => text.Trim())
+                .FirstOrDefault(text => text.Length is > 0 and <= 200 &&
+                    !Regex.IsMatch(text, @"(?i)\b(?:0x[0-9a-f]+|\w+_\w+)\b|\[[^\]]+\]"));
+            PlainClueItems.Add(fallback ?? T("The available clues are too limited to pinpoint a cause.",
+                "남아 있는 단서만으로는 원인을 좁히기 어렵습니다."));
+        }
+
+        PopulatePlainLeads(summary);
+    }
+
+    private static bool CandidateMatchesPrimary(ActionableCandidateItem candidate, string primaryFile, string? primaryName)
+    {
+        var moduleFile = Path.GetFileName(candidate.ModuleFilename.Replace('\\', '/'));
+        var pluginFile = Path.GetFileName(candidate.PluginName.Replace('\\', '/'));
+        return string.Equals(moduleFile, primaryFile, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(pluginFile, primaryFile, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(candidate.PrimaryIdentifier, primaryFile, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrWhiteSpace(primaryName) &&
+                (string.Equals(candidate.ModName, primaryName, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(candidate.DisplayName, primaryName, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private string BuildPlainIncidentClue(AnalysisSummary summary) => IncidentHeading.Kind switch
+    {
+        "clean_exit" => T("The game finished closing normally.", "기록상 게임이 정상적으로 종료됐습니다."),
+        "forced_close" => T("The game was closed by a force-quit request.", "게임이 강제 종료 요청으로 닫혔습니다."),
+        "process_exit_crash" => T("An error occurred while the game was finishing up after quitting.", "게임을 끈 뒤 마무리 작업 중에 오류가 났습니다."),
+        "slow_shutdown" => T("The game took longer than usual to finish closing.", "게임이 종료 작업을 마치는 데 평소보다 오래 걸렸습니다."),
+        "snapshot" => T("This capture shows what the game was doing at the time it was taken.", "기록을 남긴 순간에 게임이 하던 작업이 담겨 있습니다."),
+        _ => summary.QuickAnswer?.Case switch
+        {
+            "gpu_driver" => T("The records point to a problem while the graphics driver was working.", "그래픽 드라이버가 작업하던 중에 문제가 생긴 흔적이 있습니다."),
+            "external_software" => T("The records point to a program running alongside the game.", "게임과 함께 실행 중이던 외부 프로그램을 가리키는 단서가 있습니다."),
+            "crash_logger_thread_dump" => T("The game stopped responding while Crash Logger was collecting its records.", "Crash Logger가 기록을 모으는 동안 게임이 응답을 멈췄습니다."),
+            "damaged_save" => T("The records suggest the saved game may be damaged.", "기록을 보면 저장 파일이 손상되었을 수 있습니다."),
+            "engine_lock_deadlock" => T("The game got stuck waiting for its own tasks to finish.", "게임 내부 작업들이 끝나기를 기다리다가 멈췄습니다."),
+            "engine_spin_nan" => T("The game kept repeating a calculation and could not move on.", "게임이 같은 계산을 반복하며 다음 작업으로 넘어가지 못했습니다."),
+            "second_fault_crash" => T("A separate capture recorded the later error that closed the game.", "게임을 종료시킨 뒤이은 오류는 별도 덤프에 기록됐습니다."),
+            "crash_logger_later_crash" => T("Crash Logger recorded a later error. That log has clues about why the game closed.", "Crash Logger가 뒤이은 오류를 기록했습니다. 그 로그에 게임 종료 원인을 살펴볼 단서가 있습니다."),
+            "known_issue" => T("This matches a known issue pattern with a recorded fix.", "해결 방법이 알려진 문제 유형과 일치하는 단서가 확인됐습니다."),
+            "known_mechanism" => T("The records match a known crash pattern, but no single mod could be named.", "알려진 크래시 형태와 일치하지만 특정 모드 하나를 지목할 단서는 부족합니다."),
+            _ => string.Empty,
+        },
+    };
+
+    private string PlainModalDialogClue => T("The game got stuck waiting for an error window to close.",
+        "게임이 띄운 오류 창이 닫히기를 기다리며 멈췄습니다.");
+
+    private string BuildPlainCandidateClue(
+        ActionableCandidateItem candidate,
+        string name,
+        string? other = null,
+        bool includeConflictSentence = true)
+    {
+        if (includeConflictSentence && (candidate.StatusId == "conflicting" || candidate.HasConflict))
+        {
+            return other is null
+                ? T($"Some clues point to {name}, while others point elsewhere.",
+                    $"{name}을(를) 가리키는 단서와 다른 원인을 가리키는 단서가 함께 있습니다.")
+                : T($"The clues are split between {name} and {other}.",
+                    $"단서가 {name}와(과) {other}(으)로 갈려 한쪽을 단정하기 어렵습니다.");
+        }
+        if (candidate.StatusId == "main_thread_waiter" || HasFamily(candidate, "main_thread_waiter"))
+            return T($"The game got stuck waiting for work started by {name} to finish.",
+                $"게임이 {name}에서 시작된 작업이 끝나길 기다리며 멈췄습니다.");
+        if (HasFamily(candidate, "modal_dialog_owner"))
+            return PlainModalDialogClue;
+        if (HasFamily(candidate, "hook_stub_owner") || HasFamily(candidate, "freed_hook_owner"))
+            return T($"The crash occurred while the game was using code that {name} had redirected.",
+                $"게임이 {name}에서 연결을 바꾼 코드를 실행하던 중에 튕겼습니다.");
+        var hasCrashLog = HasFamily(candidate, "crash_logger_frame");
+        var hasStack = candidate.StandaloneCallstack || HasFamily(candidate, "actionable_stack");
+        if (hasCrashLog && hasStack)
+            return T($"Both Crash Logger and the record of what the game was running point to {name}.",
+                $"충돌 기록(Crash Logger)과 게임 실행 기록이 모두 {name}을(를) 가리킵니다.");
+        if (candidate.CrossValidated || candidate.StatusId == "cross_validated")
+            return T($"Separate clues in the records point to {name}.", $"기록에서 서로 다른 단서가 {name}을(를) 가리킵니다.");
+        if ((candidate.StatusId == "reference_clue" || (!hasCrashLog && !hasStack)) &&
+            HasFamily(candidate, "crash_logger_object_ref"))
+            return T($"The log mentions game data from {name} around the crash. This is a clue to check.",
+                $"게임이 튕길 무렵의 로그에 {name}의 데이터가 참고 단서로 남았습니다.");
+        if (hasCrashLog)
+            return T($"Crash Logger recorded {name} around the time of the crash.",
+                $"Crash Logger에 게임이 튕길 무렵 {name}이(가) 기록됐습니다.");
+        if (hasStack)
+            return T($"The record of what the game was running includes {name}.",
+                $"문제가 생길 무렵 게임 실행 기록에 {name}이(가) 보입니다.");
+        return T($"The records mention {name} around the time of the problem.",
+            $"문제가 생길 무렵의 기록에 {name}이(가) 보입니다.");
+    }
+
+    private void PopulatePlainLeads(AnalysisSummary summary)
+    {
+        if (summary.IsFreezeWithoutQuickAnswerSuspect || summary.IsFreezeWithNonModuleCause)
+        {
+            return;
+        }
+
+        var shownNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var primaryName = summary.QuickAnswer?.SuspectMod;
+        var primaryFile = QuickAnswerModFile;
+
+        bool IsOtherLead(string name, string file)
+        {
+            return !string.IsNullOrWhiteSpace(name) &&
+                   !name.StartsWith("No strong suspect", StringComparison.OrdinalIgnoreCase) &&
+                   !name.StartsWith("Not classified", StringComparison.OrdinalIgnoreCase) &&
+                   !name.StartsWith("강한 원인 후보를 추출하지 못", StringComparison.Ordinal) &&
+                   !name.StartsWith("CTD로 분류되지 않음", StringComparison.Ordinal) &&
+                   (primaryFile.Length == 0 ||
+                    (!string.Equals(name, primaryName, StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(name, primaryFile, StringComparison.OrdinalIgnoreCase) &&
+                     !name.EndsWith($" ({primaryFile})", StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(Path.GetFileName(file.Replace('\\', '/')), primaryFile, StringComparison.OrdinalIgnoreCase))) &&
+                   shownNames.Add(name);
+        }
+
+        if (summary.ActionableCandidates.Count > 0)
+        {
+            foreach (var candidate in summary.ActionableCandidates)
+            {
+                var name = BuildCandidateDisplayName(candidate);
+                var file = AnalysisSummary.FirstNonEmpty(candidate.ModuleFilename, candidate.PluginName);
+                if (!IsOtherLead(name, file))
+                    continue;
+                PlainLeadItems.Add(new PlainLeadItem(name,
+                    PlainConfidenceLabel(candidate.Confidence, candidate.StatusId == "reference_clue"),
+                    BuildPlainCandidateClue(candidate, name, includeConflictSentence: false)));
+                if (PlainLeadItems.Count == 3)
+                    break;
+            }
+            return;
+        }
+
+        foreach (var suspect in Suspects)
+        {
+            var name = AnalysisSummary.FirstNonEmpty(suspect.ModuleFilename, suspect.Module);
+            if (suspect.Confidence is "Not a candidate" or "후보 아님" or "No mod candidate" or "모드 후보 없음" ||
+                !IsOtherLead(name, suspect.ModuleFilename))
+                continue;
+            var isReference = suspect.Confidence.StartsWith("ESP ", StringComparison.Ordinal);
+            var detail = isReference
+                ? T("The log mentions game data from this plugin.", "로그에서 이 플러그인의 게임 데이터가 보입니다.")
+                : T("This mod appears in the game's activity around the problem.", "문제가 생길 무렵 게임 실행 기록에 이 모드가 보입니다.");
+            PlainLeadItems.Add(new PlainLeadItem(name, PlainConfidenceLabel(suspect.Confidence, isReference), detail));
+            if (PlainLeadItems.Count == 3)
+                break;
+        }
+    }
+
+    private string PlainConfidenceLabel(string confidence, bool isReference) => (isReference, confidence.ToLowerInvariant()) switch
+    {
+        (false, "high" or "높음") => T("High", "가능성 높음"),
+        (false, "medium" or "중간") => T("Medium", "가능성 중간"),
+        (false, "low" or "낮음") => T("Low", "가능성 낮음"),
+        _ => T("Reference clue", "참고 단서"),
+    };
 
     private string DescribeActionableCandidateLabel(ActionableCandidateItem candidate) => candidate.StatusId switch
     {
