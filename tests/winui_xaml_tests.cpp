@@ -990,6 +990,34 @@ static void TestWinUiRawDataWorkspace()
   RequireContains(GetNamedElementTag(rawData, "RawDataModChipColumn"), "Width=\"*\"",
     "The mod column must reserve the space before the right-aligned masking badge.");
   RequireNotContains(cs, "RawDataModChipColumn.Width", "Hiding the mod chip must leave its star column intact.");
+  const auto metaStart = rawData.find(GetNamedElementTag(rawData, "RawDataMetaStrip"));
+  const auto metaStrip = rawData.substr(metaStart, rawData.find(tabsContainer, metaStart) - metaStart);
+  for (const auto* name : { "RawDataModuleChipBox", "RawDataBucketChipBox", "RawDataModChipBox", "RawDataPathRedactionBadge" }) {
+    RequireContains(GetNamedElementTag(metaStrip, name), "VerticalAlignment=\"Stretch\"",
+      "Raw Data chips and badge must fill the shared row when text wraps.");
+  }
+  for (const auto* name : { "RawDataModuleChipText", "RawDataBucketChipText", "RawDataModChipText" }) {
+    RequireContains(GetNamedElementTag(metaStrip, name), "VerticalAlignment=\"Center\"",
+      "Raw Data chip text must be vertically centered when another chip wraps.");
+  }
+  const auto badge = metaStrip.substr(metaStrip.find(GetNamedElementTag(metaStrip, "RawDataPathRedactionBadge")));
+  RequireContains(badge, "<Grid ColumnSpacing=\"6\" VerticalAlignment=\"Center\">",
+    "The path masking badge contents must be vertically centered.");
+  std::istringstream metaLines(metaStrip);
+  std::string metaLine;
+  int autoRows = 0;
+  while (std::getline(metaLines, metaLine)) {
+    if (metaLine.find("<RowDefinition ") != std::string::npos) {
+      RequireContains(metaLine, "Height=\"Auto\"", "Each narrow Raw Data chip row must size to its contents.");
+      ++autoRows;
+    }
+  }
+  assert(autoRows == 4 && "Raw Data needs four Auto rows for the narrow layout.");
+  const auto metaLayout = skydiag::tests::source_guard::ExtractFunctionBody(cs, "private void UpdateRawDataMetaLayout(");
+  RequireContains(metaLayout, "Grid.SetRow(chip, narrow ? i : 0)", "Only the narrow layout must stack the Raw Data chips.");
+  RequireContains(metaLayout, "Grid.SetColumn(chip, narrow ? 0 : i)", "Narrow Raw Data chips must start in the first column.");
+  RequireContains(metaLayout, "RawDataPathRedactionBadge.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right",
+    "The path masking badge must align to the right in the wide and standard layouts.");
   const auto app = ReadAllText(repoRoot / "dump_tool_winui" / "App.xaml");
   for (const auto* token : { "x:Key=\"CodeSurfaceBrush\"", "x:Key=\"TabBarBackgroundBrush\"", "x:Key=\"SubtleDividerBrush\"",
                              "x:Key=\"CompactPrimaryActionButtonStyle\"", "x:Key=\"CompactUtilityButtonStyle\"" }) {
