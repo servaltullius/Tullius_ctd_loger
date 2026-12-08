@@ -942,22 +942,22 @@
                     </Grid.ColumnDefinitions>
                     <Border x:Name="RawDataModuleChipBox" Background="{ThemeResource InsetBackgroundBrush}"
                             BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top">
-                      <TextBlock x:Name="RawDataModuleChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+                      <TextBlock x:Name="RawDataModuleChipText" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <Border x:Name="RawDataBucketChipBox" Grid.Column="1" Background="{ThemeResource InsetBackgroundBrush}"
                             BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top">
-                      <TextBlock x:Name="RawDataBucketChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+                      <TextBlock x:Name="RawDataBucketChipText" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <Border x:Name="RawDataModChipBox" Grid.Column="2" Background="{ThemeResource InsetBackgroundBrush}"
                             BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top">
-                      <TextBlock x:Name="RawDataModChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+                      <TextBlock x:Name="RawDataModChipText" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <Border x:Name="RawDataPathRedactionBadge" Grid.Column="3" Background="{ThemeResource BadgeBackgroundBrush}"
                             BorderBrush="{ThemeResource BadgeBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed">
+                            CornerRadius="6" Padding="10,5" HorizontalAlignment="Right" VerticalAlignment="Stretch" Visibility="Collapsed">
                       <Grid ColumnSpacing="6" VerticalAlignment="Center">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="Auto" />
