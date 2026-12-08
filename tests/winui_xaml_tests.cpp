@@ -477,6 +477,10 @@ static void TestWinUiRawDataTextBoxesExposeScrollbars()
     "The full report must remain selectable read-only text with wrapping.");
   RequireContains(report, "ScrollViewer.HorizontalScrollBarVisibility=\"Disabled\"", "Horizontal scrolling must be disabled for the report.");
   RequireContains(report, "ScrollViewer.VerticalScrollBarVisibility=\"Auto\"", "The report must expose vertical scrolling.");
+  for (const auto* box : { &wct, &report }) {
+    RequireContains(*box, "FontFamily=\"Cascadia Code\"", "Raw data text boxes must use the code font.");
+    RequireContains(*box, "Background=\"{ThemeResource CodeSurfaceBrush}\"", "Raw data text boxes must use the recessed code surface.");
+  }
 }
 
 static void TestWinUiUsesAvailableWidthAndStacksQuickCards()
@@ -912,6 +916,9 @@ static void TestWinUiRawDataWorkspace()
   const auto tabs = rawData.find("<SelectorBar x:Name=\"RawDataTabs\"");
   const auto scroll = rawData.rfind("<ScrollViewer", tabs);
   assert(tabs != std::string::npos && scroll != std::string::npos);
+  const auto tabsContainer = GetNamedElementTag(rawData.substr(0, scroll), "RawDataTabsContainer");
+  RequireContains(tabsContainer, "Background=\"{ThemeResource TabBarBackgroundBrush}\"", "The tabs must sit on the recessed tab surface.");
+  assert(rawData.rfind('<', tabs - 1) == scroll && "The tab selector must be the direct child of its scroll viewer.");
   RequireContains(rawData.substr(scroll, tabs - scroll), "HorizontalScrollBarVisibility=\"Auto\"",
     "The raw-data tabs must be reachable in narrow windows.");
   RequireContains(GetNamedElementTag(rawData, "RawDataTabs"), "SelectionChanged=\"RawDataTabs_SelectionChanged\"",
@@ -977,6 +984,30 @@ static void TestWinUiRawDataWorkspace()
                             "RawDataOpenCrashLoggerButton", "RawDataOpenOutputButton" }) {
     GetNamedElementTag(rawData.substr(0, scroll), name);
   }
+  skydiag::tests::source_guard::AssertOrdered(rawData, "x:Name=\"RawDataArtifactButtonsPanel\"", "x:Name=\"RawDataHeaderCard\"",
+    "The artifact utility row must precede the header card.");
+  GetNamedElementTag(rawData, "RawDataHeaderTopGrid");
+  RequireContains(GetNamedElementTag(rawData, "RawDataModChipColumn"), "Width=\"*\"",
+    "The mod column must reserve the space before the right-aligned masking badge.");
+  RequireNotContains(cs, "RawDataModChipColumn.Width", "Hiding the mod chip must leave its star column intact.");
+  const auto app = ReadAllText(repoRoot / "dump_tool_winui" / "App.xaml");
+  for (const auto* token : { "x:Key=\"CodeSurfaceBrush\"", "x:Key=\"TabBarBackgroundBrush\"", "x:Key=\"SubtleDividerBrush\"",
+                             "x:Key=\"CompactPrimaryActionButtonStyle\"", "x:Key=\"CompactUtilityButtonStyle\"" }) {
+    RequireContains(app, token, "App resources must define the shared surface brushes and compact button styles.");
+  }
+  const auto openRawDataPos = xaml.find("x:Name=\"OpenRawDataDetailsButton\"");
+  assert(openRawDataPos != std::string::npos);
+  RequireContains(xaml.substr(openRawDataPos, xaml.find("</Button>", openRawDataPos) - openRawDataPos),
+    "ButtonBackgroundPointerOver",
+    "The Raw Data jump pill button must preserve its accent styling on pointer-over.");
+  for (const auto* caption : { "PlainCluesCaptionText", "PlainLeadsCaptionText", "PlainChecksCaptionText", "TriageRelatedLogsLabelText" }) {
+    GetNamedElementTag(xaml, caption);
+  }
+  const auto tabLabels = skydiag::tests::source_guard::ExtractFunctionBody(cs, "private void UpdateRawDataTabLabels(");
+  RequireContains(tabLabels, "CountRealDiagnosticsCandidates(summary)",
+    "Diagnostics tab count must reflect real candidates rather than placeholder list rows.");
+  RequireContains(tabLabels, "summary.EvidenceItems.Count",
+    "Diagnostics tab count must use the raw evidence count rather than the truncated/placeholder display list.");
   RequireContains(GetNamedElementTag(rawData, "RawDataDumpNameText"), "IsTextSelectionEnabled=\"True\"",
     "The dump name must be selectable.");
   RequireContains(GetNamedElementTag(rawData, "RawDataCopyDetailedButton"), "Click=\"CopyDetailedDiagnosticsButton_Click\"",

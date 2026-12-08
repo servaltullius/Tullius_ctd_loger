@@ -13,7 +13,10 @@
       <Color x:Key="SystemAccentColor">#FF4CC2FF</Color>
       <SolidColorBrush x:Key="CardBackgroundBrush" Color="#242730" />
       <SolidColorBrush x:Key="InsetBackgroundBrush" Color="#1D2027" />
+      <SolidColorBrush x:Key="CodeSurfaceBrush" Color="#16181E" />
+      <SolidColorBrush x:Key="TabBarBackgroundBrush" Color="#17191F" />
       <SolidColorBrush x:Key="CardBorderBrush" Color="#1AFFFFFF" />
+      <SolidColorBrush x:Key="SubtleDividerBrush" Color="#14FFFFFF" />
       <SolidColorBrush x:Key="AccentBrush" Color="#4CC2FF" />
       <SolidColorBrush x:Key="AccentSoftBrush" Color="#204CC2FF" />
       <SolidColorBrush x:Key="InputBackgroundBrush" Color="#1D2027" />
@@ -22,7 +25,7 @@
       <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#1D2027" />
       <SolidColorBrush x:Key="StatusBorderBrush" Color="#1AFFFFFF" />
       <SolidColorBrush x:Key="BadgeBackgroundBrush" Color="#204CC2FF" />
-      <SolidColorBrush x:Key="BadgeBorderBrush" Color="#334CC2FF" />
+      <SolidColorBrush x:Key="BadgeBorderBrush" Color="#474CC2FF" />
       <SolidColorBrush x:Key="ConfidenceHighBrush" Color="#FF867C" />
       <SolidColorBrush x:Key="ConfidenceMediumBrush" Color="#FFC36E" />
       <SolidColorBrush x:Key="ConfidenceLowBrush" Color="#B3BDD0" />
@@ -45,6 +48,21 @@
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="FontSize" Value="16" />
         <Setter Property="FontFamily" Value="Segoe UI Variable" />
+      </Style>
+
+      <Style x:Key="CompactPrimaryActionButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryActionButtonStyle}">
+        <Setter Property="Padding" Value="14,7" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="CornerRadius" Value="8" />
+      </Style>
+
+      <Style x:Key="CompactUtilityButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Background" Value="{ThemeResource InsetBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource CardBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="11,6" />
+        <Setter Property="FontSize" Value="12" />
       </Style>
 
       <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
