@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
@@ -81,34 +82,32 @@ public sealed partial class MainWindow
         DetailedDiagnosticsHintText.Text = T(
             "Copy the detailed diagnostic data so an AI chat or agent (ChatGPT, Claude, Gemini, etc.) or a community member can investigate. Paste it as-is into your chat or question.",
             "아래 버튼을 누르면 AI(ChatGPT·Claude·Gemini 등)나 커뮤니티 답변자가 원인을 파악할 수 있는 순수 상세 진단 데이터가 복사됩니다. 채팅창이나 질문 글에 그대로 붙여넣고 물어보세요.");
-        CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
-        AutomationProperties.SetName(CopyDetailedDiagnosticsButton, DetailedCopyLabel);
+        SetDetailedCopyLabel(DetailedCopyLabel);
         PreviewCopiedDataButton.Content = T("View raw report", "복사될 내용 보기");
         AutomationProperties.SetName(PreviewCopiedDataButton, (string)PreviewCopiedDataButton.Content);
         PathRedactionBadgeText.Text = T("Local PC paths auto-redacted", "내 PC 경로 자동 가림 적용됨");
         PathReviewHintText.Text = T("Check for local paths before sharing.", "공유 전에 내 PC 경로가 포함되어 있는지 확인하세요.");
 
-        AutomationProperties.SetName(AdvancedAnalysisTabs, T("Detailed analysis sections", "자세한 분석 항목"));
-        foreach (var (tab, text) in new (SelectorBarItem Tab, string Text)[]
-        {
-            (AdvancedCandidatesTab, T("Candidates and evidence", "후보 및 근거")),
-            (AdvancedStepsTab, T("Additional steps", "추가 권장 단계")),
-            (AdvancedCallstackTab, T("Callstack", "콜스택")),
-            (AdvancedResourcesTab, T("Recent resources", "최근 리소스")),
-            (AdvancedEventsTab, T("Blackbox events", "블랙박스 이벤트")),
-            (AdvancedReviewTab, T("Save review feedback", "검토 피드백 저장")),
-        })
-        {
-            tab.Text = text;
-            AutomationProperties.SetName(tab, text);
-        }
+        PlainLeadsTitleText.Text = T("Other leads to check", "함께 살펴볼 다른 후보");
+        PlainChecksTitleText.Text = T("More things to check", "추가로 확인해 볼 점");
+        OpenRawDataDetailsLabelText.Text = T("View callstack & full report in Raw Data", "원시 데이터에서 콜스택 · 리포트 전문 보기");
+        AutomationProperties.SetName(OpenRawDataDetailsButton, OpenRawDataDetailsLabelText.Text);
+        AutomationProperties.SetName(RawDataTabs, T("Raw data sections", "원시 데이터 항목"));
+        UpdateRawDataTabLabels();
+
         CallstackLabelText.Text = T("Callstack", "콜스택");
         EvidenceLabelText.Text = T("Evidence", "근거");
         ResourcesLabelText.Text = T("Recent Resources", "최근 리소스");
         EventsLabelText.Text = T("Events (Blackbox)", "이벤트 (블랙박스)");
         TroubleshootingTitleText.Text = T("Troubleshooting", "문제 해결 절차");
-        RawDataSectionTitleText.Text = T("Reports & Raw Data", "리포트 및 원시 데이터");
-        ApplyRawDataEmptyText();
+        RawDataSectionTitleText.Text = T("Raw Data & Technical Details", "원시 데이터 · 기술 상세");
+        RawDataPathRedactionBadgeText.Text = PathRedactionBadgeText.Text;
+        RawDataEmptyTitleText.Text = T("No analysis yet", "아직 분석 결과가 없습니다");
+        RawDataEmptyHintText.Text = T(
+            "Choose a dump on the dashboard and run analysis to see its report and diagnostic data.",
+            "대시보드에서 덤프를 선택해 분석하면 리포트와 진단 데이터를 볼 수 있습니다.");
+        RawDataEmptyDashboardButton.Content = TriageEmptyDashboardButton.Content;
+        RawDataRetryButton.Content = T("Retry", "다시 읽기");
         WctLabelText.Text = T("WCT JSON", "WCT JSON");
         ReportLabelText.Text = T("Report", "리포트");
 
@@ -133,6 +132,10 @@ public sealed partial class MainWindow
         TriageOpenSecondFaultPrimaryButton.Content = TriageOpenSecondFaultButton.Content;
         TriageOpenHelperLogButton.Content = T("Open Helper log", "Helper 로그 열기");
         TriageOpenCrashLoggerButton.Content = T("Open Crash Logger log", "Crash Logger 로그 열기");
+        RawDataOpenOutputButton.Content = TriageOpenOutputButton.Content;
+        RawDataOpenSecondFaultButton.Content = TriageOpenSecondFaultButton.Content;
+        RawDataOpenHelperLogButton.Content = TriageOpenHelperLogButton.Content;
+        RawDataOpenCrashLoggerButton.Content = TriageOpenCrashLoggerButton.Content;
         CopyWctButton.Content = T("Copy WCT", "WCT 복사");
         CopyReportButton.Content = T("Copy report", "리포트 복사");
         CopySummaryButton.Content = T("Copy summary", "요약 복사");
@@ -142,6 +145,8 @@ public sealed partial class MainWindow
         {
             TriageReanalyzeButton, TriageOpenOutputButton, TriageOpenSecondFaultPrimaryButton, TriageOpenSecondFaultButton,
             TriageOpenHelperLogButton, TriageOpenCrashLoggerButton, CopySummaryButton, CopyShareButton,
+            RawDataOpenOutputButton, RawDataOpenSecondFaultButton, RawDataOpenHelperLogButton, RawDataOpenCrashLoggerButton,
+            CopyReportButton, CopyWctButton, RawDataRetryButton, RawDataEmptyDashboardButton,
         })
         {
             AutomationProperties.SetName(button, (string)button.Content);
@@ -173,17 +178,70 @@ public sealed partial class MainWindow
         TriageMetaText.Text = T(
             "Run analysis first, then save review feedback into the summary JSON.",
             "먼저 분석을 실행한 뒤, 검토 피드백을 요약 JSON에 저장하세요.");
+        AutomationProperties.SetName(ReportTextBox, ReportLabelText.Text);
+        AutomationProperties.SetName(WctTextBox, WctLabelText.Text);
+        AutomationProperties.SetName(CallstackList, CallstackLabelText.Text);
+        AutomationProperties.SetName(ResourcesList, ResourcesLabelText.Text);
+        AutomationProperties.SetName(EventsList, EventsLabelText.Text);
+        AutomationProperties.SetName(SuspectsList, SuspectsSectionTitleText.Text);
+        AutomationProperties.SetName(EvidenceList, EvidenceLabelText.Text);
+        AutomationProperties.SetName(ReviewStatusComboBox, ReviewStatusLabelText.Text);
+        AutomationProperties.SetName(VerdictBox, VerdictLabelText.Text);
+        AutomationProperties.SetName(ActualCauseBox, ActualCauseLabelText.Text);
+        AutomationProperties.SetName(GroundTruthModBox, GroundTruthModLabelText.Text);
+        AutomationProperties.SetName(ReviewNotesBox, ReviewNotesLabelText.Text);
+        AutomationProperties.SetName(SaveTriageButton, (string)SaveTriageButton.Content);
+        ToolTipService.SetToolTip(SaveTriageButton, T("Save review (Ctrl+S)", "검토 저장 (Ctrl+S)"));
     }
 
-    private void ApplyRawDataEmptyText()
+    private void UpdateRawDataTabLabels(int? eventCount = null)
     {
-        var (title, hint) = _vm.GetRawDataEmptyText(_rawDataStatus.State, _rawDataStatus.ErrorMessage);
-        RawDataEmptyTitleText.Text = title;
-        RawDataEmptyHintText.Text = hint;
-        RawDataRetryButton.Content = T("Retry", "다시 읽기");
-        RawDataRetryButton.Visibility = _rawDataStatus.State == RawDataLoadState.Failed
-            ? Microsoft.UI.Xaml.Visibility.Visible
-            : Microsoft.UI.Xaml.Visibility.Collapsed;
+        SetRawDataTabLabel(RawDataReportTab, T("Report & WCT", "리포트 · WCT"));
+        SetRawDataTabLabel(RawDataDiagnosticsTab, T("Diagnostics & Evidence", "기술 진단 · 근거"));
+        SetRawDataTabLabel(RawDataReviewTab, T("Review Feedback", "검토 피드백"));
+
+        var callstack = T("Callstack", "콜스택");
+        var resources = T("Resources & Events", "리소스 · 블랙박스");
+        if (_vm.CurrentSummary is { } summary)
+        {
+            callstack += $" ({summary.CallstackFrames.Count})";
+            if (eventCount is int events)
+                resources += $" ({summary.ResourceItems.Count} · {events})";
+        }
+        SetRawDataTabLabel(RawDataCallstackTab, callstack);
+        SetRawDataTabLabel(RawDataResourcesEventsTab, resources);
+    }
+
+    private static void SetRawDataTabLabel(SelectorBarItem tab, string text)
+    {
+        tab.Text = text;
+        AutomationProperties.SetName(tab, text);
+    }
+
+    private void SetDetailedCopyLabel(string label)
+    {
+        CopyDetailedDiagnosticsLabelText.Text = RawDataCopyDetailedLabelText.Text = label;
+        AutomationProperties.SetName(CopyDetailedDiagnosticsButton, label);
+        AutomationProperties.SetName(RawDataCopyDetailedButton, label);
+    }
+
+    private void ApplyRawDataFileStatusText()
+    {
+        var notLoadedYet = _rawDataStatus.State == RawDataLoadState.Empty && _rawDataArtifacts is null;
+        var (title, hint) = _rawDataStatus.State == RawDataLoadState.Empty
+            ? notLoadedYet
+                ? (T("Raw files not loaded yet", "리포트·WCT 파일을 아직 불러오지 않았습니다"),
+                   T("Select Retry to read the report and WCT files.",
+                     "다시 읽기를 눌러 리포트와 WCT 파일을 불러오세요."))
+                : (T("No report or WCT file", "리포트와 WCT 파일이 없습니다"),
+                   T("This analysis has neither file. Check the other tabs for available diagnostics.",
+                     "이번 분석에 두 파일이 없습니다. 다른 탭에서 남아 있는 진단 정보를 확인하세요."))
+            : _vm.GetRawDataEmptyText(_rawDataStatus.State, _rawDataStatus.ErrorMessage);
+        RawDataFileStatusTitleText.Text = title;
+        RawDataFileStatusHintText.Text = hint;
+        RawDataRetryButton.Visibility = _rawDataStatus.State == RawDataLoadState.Failed || notLoadedYet
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private string T(string en, string ko) => _vm.T(en, ko);
