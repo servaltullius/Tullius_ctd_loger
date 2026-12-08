@@ -406,14 +406,33 @@ public sealed partial class MainWindow
 
     private void RenderSummary(AnalysisSummary summary, ResolvedCompanionPaths? companions = null)
     {
-        _vm.PopulateSummary(summary);
+        _currentCrashLoggerLogPath = companions is not null
+            ? companions.CrashLoggerLogPath
+            : MainWindowViewModel.ResolveCrashLoggerLogPath(summary.CrashLoggerLogPath, _vm.CurrentDumpPath, _vm.CurrentOutDir);
+        _currentSecondFaultDumpPath = companions is not null
+            ? companions.SecondFaultDumpPath
+            : MainWindowViewModel.ResolveSecondFaultDumpPath(summary.SecondFaultDumpFilename, _vm.CurrentDumpPath);
+        _currentHelperLogPath = companions is not null
+            ? companions.HelperLogPath
+            : MainWindowViewModel.ResolveHelperLogPath(_vm.CurrentDumpPath, _vm.CurrentOutDir);
+        UpdateArtifactButtonVisibility();
+
+        _vm.PopulateSummary(summary, hasRelatedLogs: TriageArtifactButtonsPanel.Visibility == Visibility.Visible);
         SetAnalysisContentVisibility(true);
 
         RenderPrimaryAnalysis(summary);
 
         SummarySentenceText.Text = _vm.SummarySentence;
         BucketText.Text = _vm.BucketText;
-        TriageTechnicalMetaText.Text = string.Join(" · ", _vm.ModuleText, _vm.BucketText);
+        RawDataDumpNameText.Text = _vm.DumpFileName;
+        RawDataModuleChipText.Text = _vm.ModuleText;
+        RawDataBucketChipText.Text = _vm.BucketText;
+        RawDataModChipText.Text = _vm.ModNameText;
+        RawDataModChipBox.Visibility = string.IsNullOrWhiteSpace(_vm.ModNameText)
+            ? Visibility.Collapsed : Visibility.Visible;
+        RawDataPathRedactionBadge.Visibility = summary.PathRedactionApplied ? Visibility.Visible : Visibility.Collapsed;
+        UpdateRawDataMetaLayout();
+        UpdateRawDataTabLabels();
 
         CrashContextSummaryText.Text = _vm.CrashContextSummary;
         ModuleText.Text = _vm.ModuleText;
@@ -457,42 +476,6 @@ public sealed partial class MainWindow
         {
             TroubleshootingCard.Visibility = Visibility.Collapsed;
         }
-
-        _currentCrashLoggerLogPath = companions is not null
-            ? companions.CrashLoggerLogPath
-            : MainWindowViewModel.ResolveCrashLoggerLogPath(
-                summary.CrashLoggerLogPath,
-                _vm.CurrentDumpPath,
-                _vm.CurrentOutDir);
-        TriageOpenCrashLoggerButton.Visibility = !string.IsNullOrWhiteSpace(_currentCrashLoggerLogPath)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
-        _currentSecondFaultDumpPath = companions is not null
-            ? companions.SecondFaultDumpPath
-            : MainWindowViewModel.ResolveSecondFaultDumpPath(
-                summary.SecondFaultDumpFilename,
-                _vm.CurrentDumpPath);
-        TriageOpenSecondFaultButton.Visibility = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        SecondFaultInfoBar.IsOpen = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath);
-
-        _currentHelperLogPath = companions is not null
-            ? companions.HelperLogPath
-            : MainWindowViewModel.ResolveHelperLogPath(
-                _vm.CurrentDumpPath,
-                _vm.CurrentOutDir);
-        TriageOpenHelperLogButton.Visibility = !string.IsNullOrWhiteSpace(_currentHelperLogPath)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
-        TriageArtifactButtonsPanel.Visibility =
-            !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath) ||
-            !string.IsNullOrWhiteSpace(_currentHelperLogPath) ||
-            !string.IsNullOrWhiteSpace(_currentCrashLoggerLogPath)
-                ? Visibility.Visible
-                : Visibility.Collapsed;
 
         PopulateTriageEditor(summary);
     }
@@ -566,8 +549,29 @@ public sealed partial class MainWindow
         CorrelationInfoBar.IsOpen = _vm.ShowCorrelationBadge;
         PathRedactionBadge.Visibility = summary.PathRedactionApplied ? Visibility.Visible : Visibility.Collapsed;
         PathReviewHintText.Visibility = summary.PathRedactionApplied ? Visibility.Collapsed : Visibility.Visible;
-        AdvancedAnalysisCountsText.Text = _vm.AdvancedAnalysisCounts;
+        PlainCluesTitleText.Text = _vm.PlainCluesHeading;
+        PlainCluesSection.Visibility = _vm.PlainClueItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PlainLeadsBox.Visibility = _vm.PlainLeadItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PlainChecksBox.Visibility = _vm.PlainCheckItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePlainDetailsLayout();
+        AdvancedAnalysisCountsText.Text = _vm.PlainDetailsHint;
         AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
+    }
+
+    private void UpdateArtifactButtonVisibility()
+    {
+        var hasSecondFault = !string.IsNullOrWhiteSpace(_currentSecondFaultDumpPath);
+        var hasHelperLog = !string.IsNullOrWhiteSpace(_currentHelperLogPath);
+        var hasCrashLoggerLog = !string.IsNullOrWhiteSpace(_currentCrashLoggerLogPath);
+        SecondFaultInfoBar.IsOpen = hasSecondFault;
+        TriageOpenSecondFaultButton.Visibility = RawDataOpenSecondFaultButton.Visibility =
+            hasSecondFault ? Visibility.Visible : Visibility.Collapsed;
+        TriageOpenHelperLogButton.Visibility = RawDataOpenHelperLogButton.Visibility =
+            hasHelperLog ? Visibility.Visible : Visibility.Collapsed;
+        TriageOpenCrashLoggerButton.Visibility = RawDataOpenCrashLoggerButton.Visibility =
+            hasCrashLoggerLog ? Visibility.Visible : Visibility.Collapsed;
+        TriageArtifactButtonsPanel.Visibility = hasSecondFault || hasHelperLog || hasCrashLoggerLog
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ClearRenderedSummary()
@@ -577,18 +581,21 @@ public sealed partial class MainWindow
         CopySummaryButton.IsEnabled = false;
         CopyShareButton.IsEnabled = false;
         _currentCrashLoggerLogPath = null;
-        TriageOpenCrashLoggerButton.Visibility = Visibility.Collapsed;
         _currentSecondFaultDumpPath = null;
-        TriageOpenSecondFaultButton.Visibility = Visibility.Collapsed;
         _currentHelperLogPath = null;
-        TriageOpenHelperLogButton.Visibility = Visibility.Collapsed;
-        TriageArtifactButtonsPanel.Visibility = Visibility.Collapsed;
+        UpdateArtifactButtonVisibility();
+        AdvancedAnalysisCountsText.Text = _vm.PlainDetailsHint;
+        AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
+        PlainCluesTitleText.Text = _vm.PlainCluesHeading;
+        PlainCluesSection.Visibility = PlainLeadsBox.Visibility = PlainChecksBox.Visibility = Visibility.Collapsed;
+        UpdatePlainDetailsLayout();
         SetTriageEditorEnabled(false);
         QuickEventsValueText.Text = "-";
         ResetDeferredRawDataState();
         ReportTextBox.Text = string.Empty;
         WctTextBox.Text = string.Empty;
-        SetRawDataContentVisibility(hasReport: false, hasWct: false);
+        RawDataTabs.SelectedItem = RawDataReportTab;
+        UpdateRawDataTabLabels();
     }
 
     private void ResetDeferredRawDataState()
@@ -596,7 +603,7 @@ public sealed partial class MainWindow
         _rawDataGeneration++;
         _detailedCopyGeneration++;
         _isCopyingDetailedDiagnostics = false;
-        CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
+        SetDetailedCopyLabel(DetailedCopyLabel);
         UpdateDetailedCopyEnabled();
         try
         {
@@ -616,7 +623,7 @@ public sealed partial class MainWindow
     private void SetRawDataStatus(RawDataLoadState state, string? errorMessage = null)
     {
         _rawDataStatus = (state, errorMessage);
-        ApplyRawDataEmptyText();
+        UpdateRawDataFileStatus();
     }
 
     private void RawDataRetryButton_Click(object sender, RoutedEventArgs e)
@@ -651,7 +658,8 @@ public sealed partial class MainWindow
 
     private void CopySummaryAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (TriagePanel.Visibility == Visibility.Visible && CopySummaryButton.IsEnabled)
+        if ((TriagePanel.Visibility == Visibility.Visible || RawDataPanel.Visibility == Visibility.Visible) &&
+            CopySummaryButton.IsEnabled)
         {
             args.Handled = true;
             CopySummaryToClipboard();
@@ -660,7 +668,7 @@ public sealed partial class MainWindow
 
     private void UpdateDetailedCopyEnabled()
     {
-        CopyDetailedDiagnosticsButton.IsEnabled =
+        CopyDetailedDiagnosticsButton.IsEnabled = RawDataCopyDetailedButton.IsEnabled =
             !BusyRing.IsActive && !_isCopyingDetailedDiagnostics && _vm.CurrentSummary is not null;
     }
 
@@ -669,8 +677,8 @@ public sealed partial class MainWindow
         var generation = ++_detailedCopyGeneration;
         _isCopyingDetailedDiagnostics = true;
         UpdateDetailedCopyEnabled();
-        CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
-        var copied = false;
+        SetDetailedCopyLabel(DetailedCopyLabel);
+        var showFeedback = false;
         try
         {
             await EnsureRawDataLoadedAsync();
@@ -695,18 +703,20 @@ public sealed partial class MainWindow
             var message = rawReadFailed
                 ? T("Copied summary fallback (raw files unreadable)", "요약 기반 복사됨 (원시 파일 읽기 실패)")
                 : T("Copied! Paste into AI chat (Ctrl+V)", "복사됨! AI 채팅에 Ctrl+V로 붙여넣으세요");
-            CopyDetailedDiagnosticsLabelText.Text = message;
+            SetDetailedCopyLabel(message);
             StatusText.Text = rawReadFailed
                 ? T("Could not read report/WCT files; copied the summary-based diagnostics instead.",
                     "리포트/WCT 파일을 읽지 못해 요약 기반 진단 데이터를 대신 복사했습니다.")
                 : message;
-            copied = true;
+            showFeedback = true;
         }
         catch (Exception ex)
         {
             if (!_isClosed && generation == _detailedCopyGeneration)
             {
+                SetDetailedCopyLabel(T("Copy failed", "복사 실패"));
                 StatusText.Text = T("Failed to copy to clipboard: ", "클립보드 복사 실패: ") + ex.Message;
+                showFeedback = true;
             }
         }
         finally
@@ -718,12 +728,12 @@ public sealed partial class MainWindow
             }
         }
 
-        if (copied)
+        if (showFeedback)
         {
             await Task.Delay(2500);
             if (!_isClosed && generation == _detailedCopyGeneration)
             {
-                CopyDetailedDiagnosticsLabelText.Text = DetailedCopyLabel;
+                SetDetailedCopyLabel(DetailedCopyLabel);
             }
         }
     }
@@ -763,7 +773,6 @@ public sealed partial class MainWindow
         _rawDataTargetIdentity = dumpIdentity;
         ReportTextBox.Text = string.Empty;
         WctTextBox.Text = string.Empty;
-        SetRawDataContentVisibility(hasReport: false, hasWct: false);
 
         // Blackbox counts are needed for Triage. Report and WCT are read on demand.
         var blackboxArtifacts = await Task.Run(
@@ -781,8 +790,10 @@ public sealed partial class MainWindow
 
         _vm.PopulateAdvancedArtifacts(blackboxArtifacts);
         QuickEventsValueText.Text = _vm.QuickEventsValue;
+        UpdateRawDataTabLabels(blackboxArtifacts.EventCount);
 
-        if (ReferenceEquals(NavView.SelectedItem, NavRawData))
+        if (ReferenceEquals(NavView.SelectedItem, NavRawData) &&
+            ReferenceEquals(RawDataTabs.SelectedItem, RawDataReportTab))
         {
             await EnsureRawDataLoadedAsync();
         }
@@ -835,9 +846,8 @@ public sealed partial class MainWindow
 
             ReportTextBox.Text = artifacts.ReportText;
             WctTextBox.Text = artifacts.WctText;
-            SetRawDataStatus(RawDataLoadState.Empty);
-            SetRawDataContentVisibility(artifacts.HasReport, artifacts.HasWct);
             _rawDataArtifacts = artifacts;
+            SetRawDataStatus(RawDataLoadState.Empty);
         }
         catch (OperationCanceledException)
         {

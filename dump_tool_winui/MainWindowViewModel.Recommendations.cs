@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace SkyrimDiagDumpToolWinUI;
 
 internal sealed partial class MainWindowViewModel
@@ -15,6 +17,90 @@ internal sealed partial class MainWindowViewModel
         }
         PopulateRecommendationGroups(summary.RecommendationClasses);
         QuickActionsValue = BuildNextActionSummary(summary);
+    }
+
+    private void PopulatePlainChecks(AnalysisSummary summary)
+    {
+        PlainCheckItems.Clear();
+        if (IncidentHeading.Kind is "clean_exit" or "forced_close" or "slow_shutdown" or "snapshot")
+        {
+            return;
+        }
+
+        var primaryAction = NormalizePlainCheck(summary.QuickAnswer?.Action).TrimEnd('.', '!', '?');
+        var primaryHeadline = NormalizePlainCheck(summary.QuickAnswer?.Headline).TrimEnd('.', '!', '?');
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "No recommendation text was generated",
+            "권장 조치 문구가 생성되지 않았습니다",
+        };
+        if (primaryAction.Length > 0)
+        {
+            seen.Add(primaryAction);
+        }
+
+        bool IsDuplicateOrCovered(string normalized)
+        {
+            var key = normalized.TrimEnd('.', '!', '?');
+            if (key.Length == 0 || !seen.Add(key))
+            {
+                return true;
+            }
+            if (primaryAction.Length >= 8 &&
+                (key.Contains(primaryAction, StringComparison.OrdinalIgnoreCase) ||
+                 primaryAction.Contains(key, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            if (primaryHeadline.Length >= 12 &&
+                (key.Contains(primaryHeadline, StringComparison.OrdinalIgnoreCase) ||
+                 primaryHeadline.Contains(key, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        var troubleshooting = ShowTroubleshooting ? TroubleshootingSteps : Array.Empty<string>();
+        foreach (var recommendation in ImmediateRecommendations.Concat(VerificationRecommendations).Concat(troubleshooting))
+        {
+            var text = NormalizePlainCheck(recommendation);
+            if (text.Length == 0 || text.Length > 180 ||
+                IsUnsafePlainCheck(text) || IsTechnicalPlainCheck(text) ||
+                IsDuplicateOrCovered(text))
+            {
+                continue;
+            }
+
+            PlainCheckItems.Add(new PlainCheckItem((PlainCheckItems.Count + 1).ToString(), text));
+            if (PlainCheckItems.Count == 3)
+            {
+                return;
+            }
+        }
+    }
+
+    private static bool IsUnsafePlainCheck(string text)
+    {
+        if (Regex.IsMatch(text, @"(?i)\b(?:do\s+not|don't|never|avoid|without)\s+(?:blindly\s+)?(?:disabl|remov|uninstall|turn\s+off)") ||
+            Regex.IsMatch(text, @"(?:끄지\s*마|빼지\s*마|제거하지\s*마|비활성화하지\s*마|함부로\s*끄)"))
+        {
+            return false;
+        }
+        return Regex.IsMatch(text, @"(?i)\b(?:disable|deactivate|uninstall|remove)\b(?:[^.\r\n]|\.(?!\s)){0,48}(?:\.(?:dll|esp|esm|esl)\b|\b(?:mod|mods|plugin|plugins|dll|esp|esm|esl|candidate|suspect)\b)") ||
+               Regex.IsMatch(text, @"(?i)\b(?:disable|remove)\s+(?:them|it)\b") ||
+               Regex.IsMatch(text, @"(?:비활성화(?:해|하고|한|하)|하나씩\s*(?:꺼|제외|빼)|끄거나\s*업데이트|모드를?\s*(?:꺼|끄고|제거|빼)|플러그인을?\s*(?:꺼|끄고|제거|빼))");
+    }
+
+    private static bool IsTechnicalPlainCheck(string text) =>
+        Regex.IsMatch(text, @"(?i)\b(?:0x[0-9a-f]+|ExceptionCode=|isCycle=|DumpMode=|stackwalk|first-chance|minidump|sidecar|PDB)\b") ||
+        Regex.IsMatch(text, @"(?i)\b(?:Crash\s+Logger\s+frame|WCT\s+tab|Events?\s+tab|troubleshooting\s+checklist|crash\s+bucket)\b") ||
+        Regex.IsMatch(text, @"(?:WCT\s*탭|이벤트\s*탭|단계별\s*체크리스트|사이드카|크래시\s*버킷|선행\s*예외|스택\s*워크|Crash\s*Logger\s*프레임)");
+
+    private static string NormalizePlainCheck(string? text)
+    {
+        var withoutPrefix = Regex.Replace(text ?? string.Empty, @"^\s*(?:(?:\d+\.(?:\s+|$)|\[[^\]\r\n]+\])\s*)+", string.Empty);
+        return Regex.Replace(withoutPrefix.Trim(), @"\s+", " ");
     }
 
     private void PopulateRecommendationGroups(IReadOnlyList<RecommendationClassItem> classes)

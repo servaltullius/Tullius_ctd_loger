@@ -50,6 +50,9 @@ public sealed partial class MainWindow : Window
         RootScrollViewer.SizeChanged += RootGrid_SizeChanged;
         Closed += MainWindow_Closed;
 
+        PlainCluesList.ItemsSource = _vm.PlainClueItems;
+        PlainLeadsList.ItemsSource = _vm.PlainLeadItems;
+        PlainChecksList.ItemsSource = _vm.PlainCheckItems;
         SuspectsList.ItemsSource = _vm.Suspects;
         ImmediateRecommendationsList.ItemsSource = _vm.ImmediateRecommendations;
         VerificationRecommendationsList.ItemsSource = _vm.VerificationRecommendations;
@@ -67,7 +70,8 @@ public sealed partial class MainWindow : Window
         CopyShareButton.IsEnabled = false;
         SetTriageEditorEnabled(false);
         SetAnalysisContentVisibility(false);
-        SetRawDataContentVisibility(hasReport: false, hasWct: false);
+        UpdateRawDataFileStatus();
+        RawDataTabs.SelectedItem = RawDataReportTab;
         RecentDumpsEmptyState.Visibility = Visibility.Collapsed;
         RecentDumpList.Visibility = Visibility.Collapsed;
         DumpSearchLocationsPanel.Visibility = Visibility.Collapsed;
@@ -216,6 +220,8 @@ public sealed partial class MainWindow : Window
         TriageReanalyzeButton.IsEnabled = !isBusy;
         TriageOpenSecondFaultButton.IsEnabled = !isBusy;
         TriageOpenSecondFaultPrimaryButton.IsEnabled = !isBusy;
+        RawDataOpenSecondFaultButton.IsEnabled = !isBusy;
+        RawDataOpenOutputButton.IsEnabled = !isBusy;
         UpdateDetailedCopyEnabled();
         SetTriageEditorEnabled(!isBusy && _vm.CurrentSummary is not null);
         UpdateDumpSearchLocationSelectionState();
