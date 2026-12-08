@@ -683,24 +683,28 @@ void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool 
             L" was built for the other edition (SE 1.5.97 or AE 1.6+): install its matching file.")
         : (L"지금 게임 버전용 Address Library for SKSE Plugins를 설치하거나 업데이트하세요(오류 창은 그 파일을 찾지 못했다는 "
             L"내용입니다). 이미 설치되어 있다면 " + who + L"이(가) 다른 판(SE 1.5.97 / AE 1.6 이상)용이니 맞는 파일로 바꾸세요.");
-    } else if (named) {
-      freeze.action = modal.named_module_version_issue
-        ? (en ? (L"Update " + lead.name + L" to a version made for your game version, or disable it (see what the "
-                  L"error window says).")
-              : (lead.name + L"을(를) 지금 게임 버전에 맞는 버전으로 업데이트하거나 끄세요(오류 창에 적힌 내용 참고)."))
-        : (en ? (L"Follow what the error window says (it may be behind the game window), or update or disable " +
-                  lead.name + L".")
-              : (L"게임이 띄운 오류 창(게임 창 뒤에 있을 수 있음)에 적힌 내용을 따르거나, " + lead.name +
-                  L"을(를) 업데이트하거나 끄세요."));
+    } else if (named || versionIssue) {
+      freeze.action = en
+        ? L"Read the window the game showed (it may be behind the game window)."
+        : L"게임이 띄운 오류 창(게임 창 뒤에 있을 수 있음)에 적힌 내용을 먼저 확인하세요.";
+      if (named) {
+        freeze.action += modal.named_module_version_issue
+          ? (en ? (L" Update " + lead.name + L" to a version made for your game version.")
+                : (L" " + lead.name + L" 모드를 지금 게임 버전에 맞는 버전으로 업데이트하세요."))
+          : (en ? (L" Check the version and requirements for " + lead.name + L".")
+                : (L" " + lead.name + L" 모드의 버전과 선행 모드를 점검하세요."));
+      } else {
+        freeze.action += en
+          ? L" The window says the mod named there does not support your game version. Update that mod to a compatible version."
+          : L" 창에 적힌 모드가 지금 게임 버전을 지원하지 않으므로, 그 모드를 게임 버전에 맞는 버전으로 업데이트하세요.";
+      }
+      freeze.action += en
+        ? L" If you are using a modlist, avoid disabling the mod blindly and share this report when asking for help."
+        : L" 모드팩을 쓰는 중이라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.";
     } else {
-      freeze.action = versionIssue
-        ? (en ? L"Read the window the game showed (it may be behind the game window): it says the mod named there does "
-                L"not support your game version, so update that mod or disable it."
-              : L"게임이 띄운 오류 창(게임 창 뒤에 있을 수 있음)을 읽어 보세요. 창에 적힌 모드가 지금 게임 버전을 지원하지 않는다는 "
-                L"내용이니, 그 모드를 업데이트하거나 끄세요.")
-        : (en ? L"Read the window the game showed (it may be behind the game window); it usually names the mod with the "
-                L"problem."
-              : L"게임이 띄운 오류 창(게임 창 뒤에 있을 수 있음)을 읽어 보세요. 보통 어떤 모드가 왜 문제인지 적혀 있습니다.");
+      freeze.action = en
+        ? L"Read the window the game showed (it may be behind the game window); it usually names the mod with the problem."
+        : L"게임이 띄운 오류 창(게임 창 뒤에 있을 수 있음)을 읽어 보세요. 보통 어떤 모드가 왜 문제인지 적혀 있습니다.";
     }
   }
   AddFreezeObjectClue(r, en, freeze);
