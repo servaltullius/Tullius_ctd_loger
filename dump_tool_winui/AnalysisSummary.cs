@@ -55,6 +55,7 @@ internal sealed partial class AnalysisSummary
     public required bool IsHangLike { get; init; }
     public required bool IsSnapshotLike { get; init; }
     public DumpIdentityContract DumpIdentity { get; init; } = DumpIdentityContract.Invalid;
+    public bool PathRedactionApplied { get; init; }
     public bool IsFilteredCleanExit { get; init; }
     // ADR-0022: a crash right after the player asked the game to close: an
     // error during a forced close, not a CTD. The analysis is still shown.
@@ -211,6 +212,7 @@ internal sealed partial class AnalysisSummary
             IsHangLike = isHangLike,
             IsSnapshotLike = ReadBool(analysis, "is_snapshot_like"),
             DumpIdentity = DumpIdentityContract.FromJson(root),
+            PathRedactionApplied = ParsePathRedactionApplied(root),
             SaveLoadHistoryFingerprint = root.TryGetProperty("save_load", out var saveLoadNode)
                 ? ReadString(saveLoadNode, "history_fingerprint")
                 : string.Empty,

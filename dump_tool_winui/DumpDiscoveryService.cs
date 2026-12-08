@@ -18,7 +18,6 @@ internal static class DumpDiscoveryService
     public static (IReadOnlyList<DumpDiscoveryItem> RecentDumps, IReadOnlyList<DumpSearchLocationItem> SearchLocations)
         DiscoverRecentDumpsAndLocations(
             DumpDiscoveryState state,
-            string? currentDumpPath,
             bool isKorean,
             int maxResults = 30)
     {
