@@ -9,6 +9,9 @@
     Title="Tullius CTD Logger">
 
   <Grid x:Name="RootGrid" Background="Transparent">
+    <Grid.KeyboardAccelerators>
+      <KeyboardAccelerator Modifiers="Control,Shift" Key="C" Invoked="CopySummaryAccelerator_Invoked" />
+    </Grid.KeyboardAccelerators>
 
     <!-- Navigation shell -->
     <NavigationView
@@ -325,12 +328,9 @@
           </StackPanel>
 
           <!-- ════════════════════════════════════════════
-               TRIAGE PANEL  (Single-Page: Summary + Evidence + Events)
+               ANALYSIS RESULTS
                ════════════════════════════════════════════ -->
           <StackPanel x:Name="TriagePanel" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Stretch">
-            <StackPanel.KeyboardAccelerators>
-              <KeyboardAccelerator Modifiers="Control,Shift" Key="C" Invoked="CopySummaryAccelerator_Invoked" />
-            </StackPanel.KeyboardAccelerators>
             <Border x:Name="TriageEmptyStateCard"
                     Background="{ThemeResource CardBackgroundBrush}"
                     BorderBrush="{ThemeResource CardBorderBrush}"
@@ -566,68 +566,359 @@
                 </Grid>
               </ToggleButton>
 
-              <StackPanel x:Name="AdvancedAnalysisPanel" Visibility="Collapsed" Spacing="12">
-                <Border Background="{ThemeResource CardBackgroundBrush}" BorderBrush="{ThemeResource CardBorderBrush}"
-                        BorderThickness="1" CornerRadius="8" Padding="12">
-                  <StackPanel Spacing="8">
-                    <StackPanel x:Name="TriageArtifactButtonsPanel" Orientation="Horizontal" Spacing="8"
-                                Visibility="Collapsed">
-                      <Button x:Name="TriageOpenSecondFaultButton"
-                              Click="OpenSecondFaultDumpButton_Click"
-                              Visibility="Collapsed"
-                              Padding="12,6"
-                              FontSize="13"
-                              Content="Open second-fault dump"
-                              AutomationProperties.Name="Open second-fault dump" />
-                      <Button x:Name="TriageOpenHelperLogButton"
-                              Click="OpenHelperLogButton_Click"
-                              Visibility="Collapsed"
-                              Padding="12,6"
-                              FontSize="13"
-                              Content="Open Helper log"
-                              AutomationProperties.Name="Open session Helper log" />
-                      <Button x:Name="TriageOpenCrashLoggerButton"
-                              Click="OpenCrashLoggerLogButton_Click"
-                              Visibility="Collapsed"
-                              Padding="12,6"
-                              FontSize="13"
-                              Content="Open Crash Logger log"
-                              AutomationProperties.Name="Open paired Crash Logger log" />
+              <StackPanel x:Name="AdvancedAnalysisPanel" Visibility="Collapsed">
+                <Border x:Name="PlainDetailsCard" Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                  <StackPanel Spacing="14">
+                    <StackPanel x:Name="PlainCluesSection" Spacing="8">
+                      <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto" />
+                          <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE946;" FontSize="16" Foreground="{ThemeResource AccentBrush}" />
+                        <TextBlock x:Name="PlainCluesTitleText" Grid.Column="1" FontSize="18"
+                                   FontWeight="SemiBold" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                      </Grid>
+                      <ItemsControl x:Name="PlainCluesList">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Grid ColumnSpacing="8" Margin="2,0,0,4">
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                              </Grid.ColumnDefinitions>
+                              <Ellipse Width="5" Height="5" Margin="0,8,0,0" VerticalAlignment="Top"
+                                       Fill="{ThemeResource AccentBrush}" AutomationProperties.AccessibilityView="Raw" />
+                              <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap"
+                                         IsTextSelectionEnabled="True" />
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
                     </StackPanel>
-                    <StackPanel x:Name="TriageCopyButtons" Orientation="Horizontal" Spacing="8">
-                      <Button x:Name="CopySummaryButton"
-                              Click="CopySummaryButton_Click"
-                              Padding="14,8"
-                              FontSize="13"
-                              Content="Copy summary"
-                              AutomationProperties.Name="Copy summary to clipboard"
-                              ToolTipService.ToolTip="Copy summary (Ctrl+Shift+C)" />
-                      <Button x:Name="CopyShareButton"
-                              Click="CopyShareButton_Click"
-                              Padding="14,8"
-                              FontSize="13"
-                              Content="Share"
-                              AutomationProperties.Name="Copy share text to clipboard" />
-                    </StackPanel>
-                    <TextBlock x:Name="TriageTechnicalMetaText" FontSize="12" IsTextSelectionEnabled="True"
-                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                    <Grid x:Name="PlainDetailsColumnsGrid">
+                      <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                      </Grid.RowDefinitions>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <Border x:Name="PlainLeadsBox" Background="{ThemeResource InsetBackgroundBrush}"
+                              CornerRadius="8" Padding="12" Visibility="Collapsed">
+                        <StackPanel Spacing="8">
+                          <TextBlock x:Name="PlainLeadsTitleText" FontWeight="SemiBold"
+                                     TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                     AutomationProperties.HeadingLevel="Level3" />
+                          <ItemsControl x:Name="PlainLeadsList">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="local:PlainLeadItem">
+                                <StackPanel Spacing="3" Margin="0,0,0,8">
+                                  <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                      <ColumnDefinition Width="*" />
+                                      <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                               IsTextSelectionEnabled="True" />
+                                    <Border Grid.Column="1" Background="{ThemeResource BadgeBackgroundBrush}"
+                                            CornerRadius="4" Padding="6,2" VerticalAlignment="Top">
+                                      <TextBlock Text="{x:Bind ConfidenceLabel}" FontSize="12"
+                                                 IsTextSelectionEnabled="True" />
+                                    </Border>
+                                  </Grid>
+                                  <TextBlock Text="{x:Bind Summary}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </StackPanel>
+                      </Border>
+                      <Border x:Name="PlainChecksBox" Grid.Column="1" Background="{ThemeResource InsetBackgroundBrush}"
+                              CornerRadius="8" Padding="12" Visibility="Collapsed">
+                        <StackPanel Spacing="8">
+                          <TextBlock x:Name="PlainChecksTitleText" FontWeight="SemiBold"
+                                     TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                     AutomationProperties.HeadingLevel="Level3" />
+                          <ItemsControl x:Name="PlainChecksList">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="local:PlainCheckItem">
+                                <Grid ColumnSpacing="8" Margin="0,0,0,8">
+                                  <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                  </Grid.ColumnDefinitions>
+                                  <Border Width="22" Height="22" CornerRadius="11" VerticalAlignment="Top"
+                                          Background="{ThemeResource BadgeBackgroundBrush}">
+                                    <TextBlock Text="{x:Bind Number}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               FontSize="12" IsTextSelectionEnabled="True" />
+                                  </Border>
+                                  <TextBlock Grid.Column="1" Text="{x:Bind Text}" TextWrapping="Wrap"
+                                             IsTextSelectionEnabled="True" />
+                                </Grid>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </StackPanel>
+                      </Border>
+                    </Grid>
+
+                    <Grid x:Name="PlainDetailsFooterGrid" RowSpacing="0" ColumnSpacing="0">
+                      <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                      </Grid.RowDefinitions>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <StackPanel x:Name="TriageArtifactButtonsPanel" Orientation="Horizontal" Spacing="8"
+                                  Visibility="Collapsed">
+                        <Button x:Name="TriageOpenSecondFaultButton"
+                                Click="OpenSecondFaultDumpButton_Click"
+                                Visibility="Collapsed"
+                                Padding="12,6"
+                                FontSize="13"
+                                Content="Open second-fault dump"
+                                AutomationProperties.Name="Open second-fault dump" />
+                        <Button x:Name="TriageOpenHelperLogButton"
+                                Click="OpenHelperLogButton_Click"
+                                Visibility="Collapsed"
+                                Padding="12,6"
+                                FontSize="13"
+                                Content="Open Helper log"
+                                AutomationProperties.Name="Open session Helper log" />
+                        <Button x:Name="TriageOpenCrashLoggerButton"
+                                Click="OpenCrashLoggerLogButton_Click"
+                                Visibility="Collapsed"
+                                Padding="12,6"
+                                FontSize="13"
+                                Content="Open Crash Logger log"
+                                AutomationProperties.Name="Open paired Crash Logger log" />
+                      </StackPanel>
+                      <HyperlinkButton x:Name="OpenRawDataDetailsButton" Grid.Column="1"
+                                       Click="PreviewCopiedDataButton_Click" HorizontalAlignment="Right"
+                                       VerticalAlignment="Center" AutomationProperties.Name="View callstack and full report in Raw Data">
+                        <TextBlock x:Name="OpenRawDataDetailsLabelText" TextWrapping="Wrap" />
+                      </HyperlinkButton>
+                    </Grid>
                   </StackPanel>
                 </Border>
+              </StackPanel>
+            </StackPanel>
+          </StackPanel>
 
-                <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
-                              VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-                  <SelectorBar x:Name="AdvancedAnalysisTabs" SelectionChanged="AdvancedAnalysisTabs_SelectionChanged"
-                               AutomationProperties.Name="Detailed analysis sections">
-                    <SelectorBarItem x:Name="AdvancedCandidatesTab" AutomationProperties.Name="Candidates and evidence" />
-                    <SelectorBarItem x:Name="AdvancedStepsTab" AutomationProperties.Name="Additional steps" />
-                    <SelectorBarItem x:Name="AdvancedCallstackTab" AutomationProperties.Name="Callstack" />
-                    <SelectorBarItem x:Name="AdvancedResourcesTab" AutomationProperties.Name="Recent resources" />
-                    <SelectorBarItem x:Name="AdvancedEventsTab" AutomationProperties.Name="Blackbox events" />
-                    <SelectorBarItem x:Name="AdvancedReviewTab" AutomationProperties.Name="Save review feedback" />
-                  </SelectorBar>
-                </ScrollViewer>
+          <!-- ════════════════════════════════════════════
+               RAW DATA PANEL
+               ════════════════════════════════════════════ -->
+          <StackPanel x:Name="RawDataPanel" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Stretch">
+            <Border x:Name="RawDataEmptyStateCard" Background="{ThemeResource CardBackgroundBrush}"
+                    BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="24">
+              <StackPanel Spacing="8" HorizontalAlignment="Center">
+                <FontIcon Glyph="&#xE8A5;" FontSize="24" Foreground="{ThemeResource AccentBrush}" />
+                <TextBlock x:Name="RawDataEmptyTitleText" FontSize="18" FontWeight="SemiBold"
+                           TextAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                <TextBlock x:Name="RawDataEmptyHintText" MaxWidth="520" FontSize="13" TextAlignment="Center"
+                           TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Button x:Name="RawDataEmptyDashboardButton" Click="TriageEmptyDashboardButton_Click"
+                        HorizontalAlignment="Center" AutomationProperties.Name="Go to dashboard" />
+              </StackPanel>
+            </Border>
 
-                <StackPanel x:Name="AdvancedCandidatesPanel" Spacing="12">
+            <StackPanel x:Name="RawDataResultContent" Visibility="Collapsed" Spacing="12">
+              <Border x:Name="RawDataHeaderCard" Background="{ThemeResource CardBackgroundBrush}"
+                      BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                <StackPanel Spacing="12">
+                  <StackPanel Spacing="4">
+                    <TextBlock x:Name="RawDataSectionTitleText" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap"
+                               IsTextSelectionEnabled="True" AutomationProperties.HeadingLevel="Level1" />
+                    <TextBlock x:Name="RawDataDumpNameText" FontFamily="Cascadia Code" TextWrapping="Wrap"
+                               IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                  </StackPanel>
+
+                  <StackPanel x:Name="RawDataActionButtons" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="RawDataCopyDetailedButton" Click="CopyDetailedDiagnosticsButton_Click"
+                            IsEnabled="False" Style="{StaticResource PrimaryActionButtonStyle}"
+                            AutomationProperties.Name="Copy detailed diagnostics">
+                      <TextBlock x:Name="RawDataCopyDetailedLabelText" TextWrapping="Wrap" />
+                    </Button>
+                    <Button x:Name="CopySummaryButton"
+                            Click="CopySummaryButton_Click"
+                            Padding="14,8"
+                            FontSize="13"
+                            Content="Copy summary"
+                            AutomationProperties.Name="Copy summary to clipboard"
+                            ToolTipService.ToolTip="Copy summary (Ctrl+Shift+C)" />
+                    <Button x:Name="CopyShareButton"
+                            Click="CopyShareButton_Click"
+                            Padding="14,8"
+                            FontSize="13"
+                            Content="Short share"
+                            AutomationProperties.Name="Copy share text to clipboard" />
+                  </StackPanel>
+
+                  <Grid x:Name="RawDataMetaStrip">
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="*" x:Name="RawDataModChipColumn" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="RawDataModuleChipBox" Background="{ThemeResource InsetBackgroundBrush}"
+                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top">
+                      <TextBlock x:Name="RawDataModuleChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Border>
+                    <Border x:Name="RawDataBucketChipBox" Grid.Column="1" Background="{ThemeResource InsetBackgroundBrush}"
+                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top">
+                      <TextBlock x:Name="RawDataBucketChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Border>
+                    <Border x:Name="RawDataModChipBox" Grid.Column="2" Background="{ThemeResource InsetBackgroundBrush}"
+                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top">
+                      <TextBlock x:Name="RawDataModChipText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Border>
+                    <Border x:Name="RawDataPathRedactionBadge" Grid.Column="3" Background="{ThemeResource BadgeBackgroundBrush}"
+                            CornerRadius="6" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
+                      <TextBlock x:Name="RawDataPathRedactionBadgeText" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Border>
+                  </Grid>
+
+                  <StackPanel x:Name="RawDataArtifactButtonsPanel" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="RawDataOpenSecondFaultButton"
+                            Click="OpenSecondFaultDumpButton_Click"
+                            Visibility="Collapsed"
+                            Padding="12,6"
+                            FontSize="13"
+                            Content="Open second-fault dump"
+                            AutomationProperties.Name="Open second-fault dump" />
+                    <Button x:Name="RawDataOpenHelperLogButton"
+                            Click="OpenHelperLogButton_Click"
+                            Visibility="Collapsed"
+                            Padding="12,6"
+                            FontSize="13"
+                            Content="Open Helper log"
+                            AutomationProperties.Name="Open session Helper log" />
+                    <Button x:Name="RawDataOpenCrashLoggerButton"
+                            Click="OpenCrashLoggerLogButton_Click"
+                            Visibility="Collapsed"
+                            Padding="12,6"
+                            FontSize="13"
+                            Content="Open Crash Logger log"
+                            AutomationProperties.Name="Open paired Crash Logger log" />
+                    <Button x:Name="RawDataOpenOutputButton" Click="OpenOutputButton_Click" Padding="12,6"
+                            FontSize="13" AutomationProperties.Name="Open results folder" />
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                <SelectorBar x:Name="RawDataTabs" SelectionChanged="RawDataTabs_SelectionChanged"
+                             AutomationProperties.Name="Raw data sections">
+                  <SelectorBarItem x:Name="RawDataReportTab" AutomationProperties.Name="Report and WCT" />
+                  <SelectorBarItem x:Name="RawDataDiagnosticsTab" AutomationProperties.Name="Diagnostics and evidence" />
+                  <SelectorBarItem x:Name="RawDataCallstackTab" AutomationProperties.Name="Callstack" />
+                  <SelectorBarItem x:Name="RawDataResourcesEventsTab" AutomationProperties.Name="Resources and events" />
+                  <SelectorBarItem x:Name="RawDataReviewTab" AutomationProperties.Name="Review feedback" />
+                </SelectorBar>
+              </ScrollViewer>
+
+              <StackPanel x:Name="RawDataReportPanel" Spacing="12">
+                <Border x:Name="RawDataFileStatusCard" Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                  <StackPanel Spacing="6">
+                    <TextBlock x:Name="RawDataFileStatusTitleText" FontSize="17" FontWeight="SemiBold"
+                               TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    <TextBlock x:Name="RawDataFileStatusHintText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                               AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button x:Name="RawDataRetryButton" Visibility="Collapsed" Click="RawDataRetryButton_Click"
+                            AutomationProperties.Name="Read the raw data again" />
+                  </StackPanel>
+                </Border>
+                <Grid x:Name="RawDataReportGrid">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                  </Grid.RowDefinitions>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.45*" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <Border x:Name="ReportCard"
+                          Visibility="Collapsed"
+                          Background="{ThemeResource CardBackgroundBrush}"
+                          BorderBrush="{ThemeResource CardBorderBrush}"
+                          BorderThickness="1" CornerRadius="8" Padding="20">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ReportLabelText" IsTextSelectionEnabled="True" Grid.Column="0" Text="Report"
+                                   FontSize="22" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Button x:Name="CopyReportButton" Grid.Column="1"
+                                Click="CopyReportButton_Click"
+                                VerticalAlignment="Center"
+                                Padding="12,6" FontSize="13"
+                                Content="Copy report"
+                                AutomationProperties.Name="Copy analysis report to clipboard" />
+                      </Grid>
+                      <TextBox x:Name="ReportTextBox"
+                               IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                               ScrollViewer.VerticalScrollBarVisibility="Auto"
+                               FontSize="13"
+                               MinHeight="200" MaxHeight="500"
+                               AutomationProperties.Name="Analysis report text" />
+                    </StackPanel>
+                  </Border>
+                  <Border x:Name="WctCard" Grid.Column="1"
+                          Visibility="Collapsed"
+                          Background="{ThemeResource CardBackgroundBrush}"
+                          BorderBrush="{ThemeResource CardBorderBrush}"
+                          BorderThickness="1" CornerRadius="8" Padding="20">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="WctLabelText" IsTextSelectionEnabled="True" Grid.Column="0" Text="WCT JSON"
+                                   FontSize="22" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Button x:Name="CopyWctButton" Grid.Column="1"
+                                Click="CopyWctButton_Click"
+                                VerticalAlignment="Center"
+                                Padding="12,6" FontSize="13"
+                                Content="Copy WCT"
+                                AutomationProperties.Name="Copy WCT JSON to clipboard" />
+                      </Grid>
+                      <TextBox x:Name="WctTextBox"
+                               IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                               ScrollViewer.VerticalScrollBarVisibility="Auto"
+                               FontFamily="Cascadia Code" FontSize="12"
+                               MinHeight="200" MaxHeight="400"
+                               AutomationProperties.Name="WCT JSON content" />
+                    </StackPanel>
+                  </Border>
+                </Grid>
+              </StackPanel>
+
+              <StackPanel x:Name="RawDataDiagnosticsPanel" Visibility="Collapsed" Spacing="12">
                   <!-- CrashLogger-first reading path -->
                   <Border x:Name="SummarySentenceCard"
                           Background="{ThemeResource CardBackgroundBrush}"
@@ -659,7 +950,7 @@
                       <StackPanel>
 
                         <StackPanel Spacing="4" Padding="14">
-                          <TextBlock x:Name="QuickPrimaryLabelText"
+                          <TextBlock x:Name="QuickPrimaryLabelText" IsTextSelectionEnabled="True"
                                      FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
                             CrashLogger context
                           </TextBlock>
@@ -681,7 +972,7 @@
                       <StackPanel>
 
                         <StackPanel Spacing="4" Padding="14">
-                          <TextBlock x:Name="QuickConfidenceLabelText"
+                          <TextBlock x:Name="QuickConfidenceLabelText" IsTextSelectionEnabled="True"
                                      FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
                             Evidence agreement
                           </TextBlock>
@@ -702,7 +993,7 @@
                       <StackPanel>
 
                         <StackPanel Spacing="4" Padding="14">
-                          <TextBlock x:Name="QuickActionsLabelText"
+                          <TextBlock x:Name="QuickActionsLabelText" IsTextSelectionEnabled="True"
                                      FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
                             Next action
                           </TextBlock>
@@ -720,7 +1011,7 @@
                           Background="{ThemeResource CardBackgroundBrush}" BorderBrush="{ThemeResource CardBorderBrush}"
                           BorderThickness="1" Visibility="Collapsed">
                     <StackPanel Spacing="8">
-                      <TextBlock x:Name="AdvancedConflictCandidatesTitleText" FontSize="17" FontWeight="SemiBold" />
+                      <TextBlock x:Name="AdvancedConflictCandidatesTitleText" IsTextSelectionEnabled="True" FontSize="17" FontWeight="SemiBold" />
                       <ItemsControl x:Name="AdvancedConflictCandidatesList">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="local:ConflictComparisonRow">
@@ -748,7 +1039,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8D7;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="SuspectsSectionTitleText"
+                        <TextBlock x:Name="SuspectsSectionTitleText" IsTextSelectionEnabled="True"
                                    FontSize="22" FontWeight="SemiBold"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}">
                           Actionable Candidates
@@ -798,7 +1089,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE773;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="EvidenceLabelText" Text="Evidence"
+                        <TextBlock x:Name="EvidenceLabelText" IsTextSelectionEnabled="True" Text="Evidence"
                                    FontWeight="SemiBold" FontSize="17"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       </StackPanel>
@@ -847,7 +1138,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
                         <FontIcon Glyph="&#xE946;" FontSize="16"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="CrashContextTitleText"
+                        <TextBlock x:Name="CrashContextTitleText" IsTextSelectionEnabled="True"
                                    Text="Crash context" FontSize="15" FontWeight="SemiBold"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       </StackPanel>
@@ -868,12 +1159,12 @@
                                  TextWrapping="WrapWholeWords"
                                  Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock x:Name="QuickEventsLabelText"
+                        <TextBlock x:Name="QuickEventsLabelText" IsTextSelectionEnabled="True"
                                    FontSize="12"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}">
                           Blackbox events
                         </TextBlock>
-                        <TextBlock x:Name="QuickEventsValueText"
+                        <TextBlock x:Name="QuickEventsValueText" IsTextSelectionEnabled="True"
                                    FontSize="13" FontWeight="SemiBold"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}">
                           -
@@ -881,8 +1172,6 @@
                       </StackPanel>
                     </StackPanel>
                   </Border>
-                </StackPanel>
-                <StackPanel x:Name="AdvancedStepsPanel" Spacing="12" Visibility="Collapsed">
                   <Border Background="{ThemeResource CardBackgroundBrush}"
                           BorderBrush="{ThemeResource CardBorderBrush}"
                           BorderThickness="1" CornerRadius="8" Padding="16">
@@ -890,7 +1179,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8FB;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="NextStepsSectionTitleText"
+                        <TextBlock x:Name="NextStepsSectionTitleText" IsTextSelectionEnabled="True"
                                    Text="Recommended Next Steps"
                                    FontWeight="SemiBold" FontSize="17"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
@@ -904,7 +1193,7 @@
                                 BorderThickness="1"
                                 Background="{ThemeResource ItemBackgroundBrush}">
                           <StackPanel Spacing="4">
-                            <TextBlock x:Name="RecaptureContextTitleText"
+                            <TextBlock x:Name="RecaptureContextTitleText" IsTextSelectionEnabled="True"
                                        Text="Recapture context"
                                        FontSize="13"
                                        FontWeight="SemiBold"
@@ -918,7 +1207,7 @@
                         </Border>
 
                         <StackPanel x:Name="ImmediateRecommendationsSection" Spacing="6">
-                          <TextBlock x:Name="ImmediateRecommendationsTitleText"
+                          <TextBlock x:Name="ImmediateRecommendationsTitleText" IsTextSelectionEnabled="True"
                                      Text="Do This Now"
                                      FontSize="13" FontWeight="SemiBold"
                                      Foreground="{ThemeResource AccentBrush}" />
@@ -940,7 +1229,7 @@
                         </StackPanel>
 
                         <StackPanel x:Name="VerificationRecommendationsSection" Spacing="6">
-                          <TextBlock x:Name="VerificationRecommendationsTitleText"
+                          <TextBlock x:Name="VerificationRecommendationsTitleText" IsTextSelectionEnabled="True"
                                      Text="Verify Next"
                                      FontSize="13" FontWeight="SemiBold"
                                      Foreground="{ThemeResource AccentBrush}" />
@@ -962,7 +1251,7 @@
                         </StackPanel>
 
                         <StackPanel x:Name="RecaptureRecommendationsSection" Spacing="6">
-                          <TextBlock x:Name="RecaptureRecommendationsTitleText"
+                          <TextBlock x:Name="RecaptureRecommendationsTitleText" IsTextSelectionEnabled="True"
                                      Text="Recapture or Compare"
                                      FontSize="13" FontWeight="SemiBold"
                                      Foreground="{ThemeResource AccentBrush}" />
@@ -994,7 +1283,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE90F;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="TroubleshootingTitleText"
+                        <TextBlock x:Name="TroubleshootingTitleText" IsTextSelectionEnabled="True"
                                    Text="Troubleshooting"
                                    FontWeight="SemiBold" FontSize="17"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
@@ -1009,35 +1298,36 @@
                       </ItemsControl>
                     </StackPanel>
                   </Border>
-                </StackPanel>
-                <StackPanel x:Name="AdvancedCallstackPanel" Visibility="Collapsed">
-                  <Border Background="{ThemeResource CardBackgroundBrush}"
-                          BorderBrush="{ThemeResource CardBorderBrush}"
-                          BorderThickness="1" CornerRadius="8" Padding="16">
-                    <StackPanel Spacing="8">
-                      <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE7B8;" FontSize="18"
-                                  Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="CallstackLabelText" Text="Callstack"
-                                   FontWeight="SemiBold" FontSize="17"
-                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                      </StackPanel>
-                      <ListView x:Name="CallstackList" MaxHeight="500" SelectionMode="None"
-                                Background="Transparent" BorderThickness="0"
-                                AutomationProperties.Name="Callstack frames">
-                        <ListView.ItemTemplate>
-                          <DataTemplate>
-                            <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords"
-                                       IsTextSelectionEnabled="True"
-                                       FontFamily="Cascadia Code" FontSize="12" Margin="0,0,0,4"
-                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                          </DataTemplate>
-                        </ListView.ItemTemplate>
-                      </ListView>
+              </StackPanel>
+              <StackPanel x:Name="RawDataCallstackPanel" Visibility="Collapsed">
+                <Border Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="16">
+                  <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <FontIcon Glyph="&#xE7B8;" FontSize="18"
+                                Foreground="{ThemeResource AccentBrush}" />
+                      <TextBlock x:Name="CallstackLabelText" IsTextSelectionEnabled="True" Text="Callstack"
+                                 FontWeight="SemiBold" FontSize="17"
+                                 Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                     </StackPanel>
-                  </Border>
-                </StackPanel>
-                <StackPanel x:Name="AdvancedResourcesPanel" Visibility="Collapsed">
+                    <ListView x:Name="CallstackList" MaxHeight="500" SelectionMode="None"
+                              Background="Transparent" BorderThickness="0"
+                              AutomationProperties.Name="Callstack frames">
+                      <ListView.ItemTemplate>
+                        <DataTemplate>
+                          <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords"
+                                     IsTextSelectionEnabled="True"
+                                     FontFamily="Cascadia Code" FontSize="12" Margin="0,0,0,4"
+                                     Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        </DataTemplate>
+                      </ListView.ItemTemplate>
+                    </ListView>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+
+              <StackPanel x:Name="RawDataResourcesEventsPanel" Spacing="12" Visibility="Collapsed">
                   <Border Background="{ThemeResource CardBackgroundBrush}"
                           BorderBrush="{ThemeResource CardBorderBrush}"
                           BorderThickness="1" CornerRadius="8" Padding="16">
@@ -1045,7 +1335,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8B7;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="ResourcesLabelText" Text="Recent Resources"
+                        <TextBlock x:Name="ResourcesLabelText" IsTextSelectionEnabled="True" Text="Recent Resources"
                                    FontWeight="SemiBold" FontSize="17"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       </StackPanel>
@@ -1079,8 +1369,6 @@
                       </ListView>
                     </StackPanel>
                   </Border>
-                </StackPanel>
-                <StackPanel x:Name="AdvancedEventsPanel" Visibility="Collapsed">
                   <Border Background="{ThemeResource CardBackgroundBrush}"
                           BorderBrush="{ThemeResource CardBorderBrush}"
                           BorderThickness="1" CornerRadius="8" Padding="16">
@@ -1088,7 +1376,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE916;" FontSize="18"
                                   Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="EventsLabelText" Text="Events (Blackbox)"
+                        <TextBlock x:Name="EventsLabelText" IsTextSelectionEnabled="True" Text="Events (Blackbox)"
                                    FontWeight="SemiBold" FontSize="17"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                       </StackPanel>
@@ -1106,216 +1394,115 @@
                       </ListView>
                     </StackPanel>
                   </Border>
-                </StackPanel>
-                <StackPanel x:Name="AdvancedReviewPanel" Visibility="Collapsed">
-                  <Border x:Name="ReviewFeedbackCard"
-                          Background="{ThemeResource InsetBackgroundBrush}"
-                          BorderBrush="{ThemeResource CardBorderBrush}"
-                          BorderThickness="1" CornerRadius="8" Padding="8">
-                    <StackPanel Spacing="8">
-                      <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE70F;" FontSize="16"
-                                  Foreground="{ThemeResource AccentBrush}" />
-                        <TextBlock x:Name="TriageEditorTitleText"
-                                   Text="Review Feedback"
-                                   FontSize="15" FontWeight="SemiBold"
-                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                      </StackPanel>
-                      <StackPanel Spacing="10" Padding="8,12,8,4">
-                        <StackPanel Spacing="4">
-                          <TextBlock x:Name="ReviewStatusLabelText"
-                                     Text="Review status"
-                                     FontSize="12"
-                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                          <ComboBox x:Name="ReviewStatusComboBox"
-                                    SelectedIndex="0"
-                                    AutomationProperties.Name="Review status selector">
-                            <ComboBoxItem x:Name="ReviewStatusUnreviewedItem"
-                                          Tag="unreviewed"
-                                          Content="Unreviewed" AutomationProperties.Name="Unreviewed" />
-                            <ComboBoxItem x:Name="ReviewStatusReviewedItem"
-                                          Tag="reviewed"
-                                          Content="Reviewed" AutomationProperties.Name="Reviewed" />
-                            <ComboBoxItem x:Name="ReviewStatusConfirmedItem"
-                                          Tag="confirmed"
-                                          Content="Confirmed" AutomationProperties.Name="Confirmed" />
-                            <ComboBoxItem x:Name="ReviewStatusTriagedItem"
-                                          Tag="triaged"
-                                          Content="Triaged" AutomationProperties.Name="Triaged" />
-                            <ComboBoxItem x:Name="ReviewStatusDoneItem"
-                                          Tag="done"
-                                          Content="Done" AutomationProperties.Name="Done" />
-                          </ComboBox>
-                        </StackPanel>
-
-                        <StackPanel Spacing="4">
-                          <TextBlock x:Name="VerdictLabelText"
-                                     Text="Verdict"
-                                     FontSize="12"
-                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                          <TextBox x:Name="VerdictBox"
-                                   PlaceholderText="Top conclusion or short verdict"
-                                   AutomationProperties.Name="Triage verdict" />
-                        </StackPanel>
-
-                        <StackPanel Spacing="4">
-                          <TextBlock x:Name="ActualCauseLabelText"
-                                     Text="Actual cause"
-                                     FontSize="12"
-                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                          <TextBox x:Name="ActualCauseBox"
-                                   PlaceholderText="What actually caused the CTD"
-                                   AcceptsReturn="True"
-                                   TextWrapping="Wrap"
-                                   MinHeight="72"
-                                   AutomationProperties.Name="Actual CTD cause" />
-                        </StackPanel>
-
-                        <StackPanel Spacing="4">
-                          <TextBlock x:Name="GroundTruthModLabelText"
-                                     Text="Ground truth mod"
-                                     FontSize="12"
-                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                          <TextBox x:Name="GroundTruthModBox"
-                                   PlaceholderText="Confirmed mod/plugin if known"
-                                   AutomationProperties.Name="Ground truth mod name" />
-                        </StackPanel>
-
-                        <StackPanel Spacing="4">
-                          <TextBlock x:Name="ReviewNotesLabelText"
-                                     Text="Review notes"
-                                     FontSize="12"
-                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                          <TextBox x:Name="ReviewNotesBox"
-                                   PlaceholderText="Why the top candidate was right or wrong"
-                                   AcceptsReturn="True"
-                                   TextWrapping="Wrap"
-                                   MinHeight="96"
-                                   AutomationProperties.Name="Review notes" />
-                        </StackPanel>
-
-                        <TextBlock x:Name="TriageMetaText"
-                                   IsTextSelectionEnabled="True"
-                                   FontSize="12"
-                                   TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-                        <Button x:Name="SaveTriageButton"
-                                Click="SaveTriageButton_Click"
-                                Content="Save review"
-                                Style="{StaticResource PrimaryActionButtonStyle}"
-                                AutomationProperties.Name="Save triage review"
-                                ToolTipService.ToolTip="Save review fields to the summary JSON (Ctrl+S)">
-                          <Button.KeyboardAccelerators>
-                            <KeyboardAccelerator Modifiers="Control" Key="S" />
-                          </Button.KeyboardAccelerators>
-                        </Button>
-                      </StackPanel>
+              </StackPanel>
+              <StackPanel x:Name="RawDataReviewPanel" Visibility="Collapsed">
+                <Border x:Name="ReviewFeedbackCard"
+                        Background="{ThemeResource InsetBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="8">
+                  <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <FontIcon Glyph="&#xE70F;" FontSize="16"
+                                Foreground="{ThemeResource AccentBrush}" />
+                      <TextBlock x:Name="TriageEditorTitleText" IsTextSelectionEnabled="True"
+                                 Text="Review Feedback"
+                                 FontSize="15" FontWeight="SemiBold"
+                                 Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                     </StackPanel>
-                  </Border>
-                </StackPanel>
+                    <StackPanel Spacing="10" Padding="8,12,8,4">
+                      <StackPanel Spacing="4">
+                        <TextBlock x:Name="ReviewStatusLabelText" IsTextSelectionEnabled="True"
+                                   Text="Review status"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <ComboBox x:Name="ReviewStatusComboBox"
+                                  SelectedIndex="0"
+                                  AutomationProperties.Name="Review status selector">
+                          <ComboBoxItem x:Name="ReviewStatusUnreviewedItem"
+                                        Tag="unreviewed"
+                                        Content="Unreviewed" AutomationProperties.Name="Unreviewed" />
+                          <ComboBoxItem x:Name="ReviewStatusReviewedItem"
+                                        Tag="reviewed"
+                                        Content="Reviewed" AutomationProperties.Name="Reviewed" />
+                          <ComboBoxItem x:Name="ReviewStatusConfirmedItem"
+                                        Tag="confirmed"
+                                        Content="Confirmed" AutomationProperties.Name="Confirmed" />
+                          <ComboBoxItem x:Name="ReviewStatusTriagedItem"
+                                        Tag="triaged"
+                                        Content="Triaged" AutomationProperties.Name="Triaged" />
+                          <ComboBoxItem x:Name="ReviewStatusDoneItem"
+                                        Tag="done"
+                                        Content="Done" AutomationProperties.Name="Done" />
+                        </ComboBox>
+                      </StackPanel>
+
+                      <StackPanel Spacing="4">
+                        <TextBlock x:Name="VerdictLabelText" IsTextSelectionEnabled="True"
+                                   Text="Verdict"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBox x:Name="VerdictBox"
+                                 PlaceholderText="Top conclusion or short verdict"
+                                 AutomationProperties.Name="Triage verdict" />
+                      </StackPanel>
+
+                      <StackPanel Spacing="4">
+                        <TextBlock x:Name="ActualCauseLabelText" IsTextSelectionEnabled="True"
+                                   Text="Actual cause"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBox x:Name="ActualCauseBox"
+                                 PlaceholderText="What actually caused the CTD"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 MinHeight="72"
+                                 AutomationProperties.Name="Actual CTD cause" />
+                      </StackPanel>
+
+                      <StackPanel Spacing="4">
+                        <TextBlock x:Name="GroundTruthModLabelText" IsTextSelectionEnabled="True"
+                                   Text="Ground truth mod"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBox x:Name="GroundTruthModBox"
+                                 PlaceholderText="Confirmed mod/plugin if known"
+                                 AutomationProperties.Name="Ground truth mod name" />
+                      </StackPanel>
+
+                      <StackPanel Spacing="4">
+                        <TextBlock x:Name="ReviewNotesLabelText" IsTextSelectionEnabled="True"
+                                   Text="Review notes"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBox x:Name="ReviewNotesBox"
+                                 PlaceholderText="Why the top candidate was right or wrong"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 MinHeight="96"
+                                 AutomationProperties.Name="Review notes" />
+                      </StackPanel>
+
+                      <TextBlock x:Name="TriageMetaText"
+                                 IsTextSelectionEnabled="True"
+                                 FontSize="12"
+                                 TextWrapping="Wrap"
+                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                      <Button x:Name="SaveTriageButton"
+                              Click="SaveTriageButton_Click"
+                              Content="Save review"
+                              Style="{StaticResource PrimaryActionButtonStyle}"
+                              AutomationProperties.Name="Save triage review"
+                              ToolTipService.ToolTip="Save review fields to the summary JSON (Ctrl+S)">
+                        <Button.KeyboardAccelerators>
+                          <KeyboardAccelerator Modifiers="Control" Key="S" />
+                        </Button.KeyboardAccelerators>
+                      </Button>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
               </StackPanel>
             </StackPanel>
-          </StackPanel>
-
-          <!-- ════════════════════════════════════════════
-               RAW DATA PANEL
-               ════════════════════════════════════════════ -->
-          <StackPanel x:Name="RawDataPanel" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Stretch">
-
-            <TextBlock x:Name="RawDataSectionTitleText"
-                       FontSize="30" FontWeight="SemiBold"
-                       Foreground="{ThemeResource TextFillColorPrimaryBrush}">
-              Reports &amp; Raw Data
-            </TextBlock>
-
-            <Border x:Name="RawDataEmptyStateCard"
-                    Background="{ThemeResource CardBackgroundBrush}"
-                    BorderBrush="{ThemeResource CardBorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="24">
-              <StackPanel Spacing="8" HorizontalAlignment="Center">
-                <TextBlock x:Name="RawDataEmptyTitleText"
-                           FontSize="18" FontWeight="SemiBold"
-                           TextAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                <TextBlock x:Name="RawDataEmptyHintText"
-                           MaxWidth="520" FontSize="13"
-                           TextAlignment="Center" TextWrapping="WrapWholeWords"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <Button x:Name="RawDataRetryButton"
-                        Visibility="Collapsed"
-                        HorizontalAlignment="Center"
-                        Margin="0,4,0,0"
-                        Padding="12,6" FontSize="13"
-                        Click="RawDataRetryButton_Click"
-                        Content="Retry"
-                        AutomationProperties.Name="Read the raw data again" />
-              </StackPanel>
-            </Border>
-
-            <!-- WCT JSON -->
-            <Border x:Name="WctCard"
-                    Visibility="Collapsed"
-                    Background="{ThemeResource CardBackgroundBrush}"
-                    BorderBrush="{ThemeResource CardBorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="20">
-              <StackPanel Spacing="10">
-                <Grid ColumnSpacing="12">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <TextBlock x:Name="WctLabelText" Grid.Column="0" Text="WCT JSON"
-                             FontSize="22" FontWeight="SemiBold"
-                             Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                  <Button x:Name="CopyWctButton" Grid.Column="1"
-                          Click="CopyWctButton_Click"
-                          VerticalAlignment="Center"
-                          Padding="12,6" FontSize="13"
-                          Content="Copy WCT"
-                          AutomationProperties.Name="Copy WCT JSON to clipboard" />
-                </Grid>
-                <TextBox x:Name="WctTextBox"
-                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         FontFamily="Cascadia Code" FontSize="12"
-                         MinHeight="200" MaxHeight="400"
-                         AutomationProperties.Name="WCT JSON content" />
-              </StackPanel>
-            </Border>
-
-            <!-- Full report -->
-            <Border x:Name="ReportCard"
-                    Visibility="Collapsed"
-                    Background="{ThemeResource CardBackgroundBrush}"
-                    BorderBrush="{ThemeResource CardBorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="20">
-              <StackPanel Spacing="10">
-                <Grid ColumnSpacing="12">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <TextBlock x:Name="ReportLabelText" Grid.Column="0" Text="Report"
-                             FontSize="22" FontWeight="SemiBold"
-                             Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                  <Button x:Name="CopyReportButton" Grid.Column="1"
-                          Click="CopyReportButton_Click"
-                          VerticalAlignment="Center"
-                          Padding="12,6" FontSize="13"
-                          Content="Copy report"
-                          AutomationProperties.Name="Copy analysis report to clipboard" />
-                </Grid>
-                <TextBox x:Name="ReportTextBox"
-                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         FontSize="13"
-                         MinHeight="200" MaxHeight="500"
-                         AutomationProperties.Name="Analysis report text" />
-              </StackPanel>
-            </Border>
           </StackPanel>
 
         </Grid>
