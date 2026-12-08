@@ -182,7 +182,7 @@ public sealed partial class MainWindow
             NavView.SelectedItem = NavTriage;
             message += Environment.NewLine + (saved.NeedsReanalysis
                 ? T("Showing the earlier saved analysis instead; a new one may differ. Press Analyze on the dashboard to try again.",
-                    "대신 이전에 저장된 분석 결과를 보여 줍니다. 새로 분석하면 달라질 수 있습니다. 다시 시도하려면 대시보드에서 \"지금 분석\"을 누르세요.")
+                    "대신 이전에 저장된 분석 결과를 보여 줍니다. 새로 분석하면 달라질 수 있습니다. 다시 시도하려면 최근 기록에서 \"지금 분석\"을 누르세요.")
                 : T("Showing the saved analysis.", "저장된 분석 결과를 보여 줍니다."));
 
             await RenderAdvancedArtifactsAsync(dumpPath, outDir, identity, token);

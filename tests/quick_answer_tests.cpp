@@ -899,6 +899,17 @@ AnalysisResult ModalHang(bool callerResolved)
   return r;
 }
 
+void RequireModalAction(const QuickAnswer& answer, bool en, const wchar_t* step, const char* message)
+{
+  const std::wstring readWindow = en
+    ? L"Read the window the game showed (it may be behind the game window). "
+    : L"게임이 띄운 오류 창(게임 창 뒤에 있을 수 있음)에 적힌 내용을 먼저 확인하세요. ";
+  const wchar_t* modlistAdvice = en
+    ? L" If you are using a modlist, avoid disabling the mod blindly and share this report when asking for help."
+    : L" 모드팩을 쓰는 중이라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.";
+  Require(answer.action == readWindow + step + modlistAdvice, message);
+}
+
 void TestModalDialog()
 {
   for (const auto lang : kLanguages) {
@@ -909,6 +920,10 @@ void TestModalDialog()
     Require(unresolved.action.rfind(en ? L"Read the window the game showed" : L"게임이 띄운 오류 창", 0) == 0,
       "read the dialog first");
     Require(Contains(unresolved.action, en ? L"game version" : L"게임 버전"), "what the dialog says");
+    RequireModalAction(unresolved, en,
+      en ? L"The window says the mod named there does not support your game version. Update that mod to a compatible version."
+         : L"창에 적힌 모드가 지금 게임 버전을 지원하지 않으므로, 그 모드를 게임 버전에 맞는 버전으로 업데이트하세요.",
+      "unnamed version issue: read the dialog, update the mod, and share the report if using a modlist");
     RequirePlainWords(unresolved, "modal dialog");
 
     const auto resolved = BuildQuickAnswer(ModalHang(true), lang, FreezeContext(en));
@@ -941,10 +956,10 @@ void TestModalDialogNamedModule()
     Require(Contains(qa.headline, en ? L"Suspected mod: SmoothCam (SmoothCam.dll)"
                                      : L"의심되는 모드: SmoothCam (SmoothCam.dll)"),
       "the headline names it");
-    Require(qa.action == (en ? L"Update SmoothCam to a version made for your game version, or disable it (see what "
-                               L"the error window says)."
-                             : L"SmoothCam을(를) 지금 게임 버전에 맞는 버전으로 업데이트하거나 끄세요(오류 창에 적힌 내용 참고)."),
-      "update or disable it");
+    RequireModalAction(qa, en,
+      en ? L"Update SmoothCam to a version made for your game version."
+         : L"SmoothCam 모드를 지금 게임 버전에 맞는 버전으로 업데이트하세요.",
+      "named version issue: read the dialog, update the named mod, and share the report if using a modlist");
     Require(qa.why_not_certain.empty(), "high needs no doubt line");
     RequirePlainWords(qa, "modal dialog named module");
 
@@ -971,8 +986,10 @@ void TestModalDialogNamedModule()
     const auto medium = BuildQuickAnswer(r, lang, FreezeContext(en));
     Require(medium.likelihood == "medium" && medium.suspect_mod == L"SmoothCam", "medium from the text");
     Require(!medium.why_not_certain.empty(), "says why it is not certain");
-    Require(Contains(medium.action, en ? L"update or disable SmoothCam" : L"SmoothCam을(를) 업데이트하거나 끄세요"),
-      "follow the window or update or disable it");
+    RequireModalAction(medium, en,
+      en ? L"Check the version and requirements for SmoothCam."
+         : L"SmoothCam 모드의 버전과 선행 모드를 점검하세요.",
+      "named mod: read the dialog, check the named mod, and share the report if using a modlist");
     RequirePlainWords(medium, "modal dialog named in text");
   }
 }

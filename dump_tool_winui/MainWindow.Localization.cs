@@ -46,8 +46,8 @@ public sealed partial class MainWindow
         TriageEmptyTitleText.Text = T("No analysis yet", "아직 분석 결과가 없습니다");
         TriageEmptyHintText.Text = T(
             "Choose a dump on the dashboard and run analysis to see candidates and next steps.",
-            "대시보드에서 덤프를 선택해 분석하면 원인 후보와 다음 조치를 확인할 수 있습니다.");
-        TriageEmptyDashboardButton.Content = T("Go to dashboard", "대시보드로 이동");
+            "최근 기록에서 덤프를 선택해 분석하면 원인 후보와 다음 조치를 확인할 수 있습니다.");
+        TriageEmptyDashboardButton.Content = T("Go to dashboard", "최근 기록으로 이동");
         NextStepsSectionTitleText.Text = T("Recommended Next Steps", "권장 다음 단계");
         SuspectsSectionTitleText.Text = T("Actionable Candidates", "행동 우선 후보");
         QuickPrimaryLabelText.Text = T("CrashLogger context", "CrashLogger 기준");
@@ -109,7 +109,7 @@ public sealed partial class MainWindow
         RawDataEmptyTitleText.Text = T("No analysis yet", "아직 분석 결과가 없습니다");
         RawDataEmptyHintText.Text = T(
             "Choose a dump on the dashboard and run analysis to see its report and diagnostic data.",
-            "대시보드에서 덤프를 선택해 분석하면 리포트와 진단 데이터를 볼 수 있습니다.");
+            "최근 기록에서 덤프를 선택해 분석하면 리포트와 진단 데이터를 볼 수 있습니다.");
         RawDataEmptyDashboardButton.Content = TriageEmptyDashboardButton.Content;
         RawDataRetryButton.Content = T("Retry", "다시 읽기");
         WctLabelText.Text = T("WCT JSON", "WCT JSON");
