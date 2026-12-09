@@ -1,0 +1,371 @@
+name: Nexus Mods Upload
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      expected_sha256:
+        required: false
+        type: string
+      # Declared so inputs.dry_run is defined on both triggers; release.yml uploads.
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      NEXUSMODS_API_KEY:
+        required: false
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag (for example v0.2.83)
+        required: true
+        type: string
+      dry_run:
+        description: Verify the release and show the upload inputs
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+  # Preserve the input type so a string such as "false" fails Python validation.
+  DRY_RUN: ${{ toJSON(inputs.dry_run) }}
+  # data.id from GET https://api.nexusmods.com/v3/games/skyrimspecialedition/mods/172272
+  # Skyrim SE mod 172272 (Tullius CTD Logger), verified 2026-12-10.
+  NEXUS_MOD_ID: '7318624444656'
+  NEXUS_CATEGORY: main
+  NEXUS_ARCHIVE_EXISTING_VERSION: 'true'
+  NEXUS_UPDATE_MOD_VERSION: 'true'
+  NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD: 'true'
+  # The page requires SKSE, Address Library and the VC++ runtime.
+  NEXUS_SHOW_REQUIREMENTS_POP_UP: 'true'
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: >-
+        ${{ format('{0}', inputs.dry_run) == 'false'
+        && 'nexus-upload-7318624444656'
+        || format('nexus-dry-run-{0}', github.run_id) }}
+      cancel-in-progress: false
+    steps:
+      - name: Find the Nexus MAIN file group and check for an existing version
+        id: versions
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          from contextlib import closing
+          from datetime import datetime
+          from http.client import HTTPException, HTTPSConnection
+          import json
+          import os
+          from pathlib import Path
+          import re
+
+          if os.environ['GITHUB_REPOSITORY'] != 'servaltullius/Tullius_ctd_loger':
+              raise SystemExit('Nexus uploads are restricted to servaltullius/Tullius_ctd_loger.')
+          dry_run = os.environ.get('DRY_RUN')
+          if dry_run not in {'true', 'false'}:
+              raise SystemExit('DRY_RUN must be the boolean true or false.')
+
+          tag = os.environ['RELEASE_TAG']
+          if not re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag):
+              raise SystemExit('Expected a stable release tag in vX.Y.Z format.')
+          version = tag[1:]
+          output = Path(os.environ['GITHUB_OUTPUT'])
+
+          # release.yml calls this on a tag push; manual dispatch has no expected hash input.
+          expected_sha256 = os.environ['EXPECTED_SHA256']
+          if expected_sha256:
+              if not re.fullmatch(r'[0-9a-fA-F]{64}', expected_sha256):
+                  raise SystemExit('expected_sha256 must be a 64-character hexadecimal SHA-256.')
+          elif os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch':
+              raise SystemExit('expected_sha256 is required for an automatic Nexus upload.')
+
+          api_key = os.environ['NEXUSMODS_API_KEY']
+          if not api_key:
+              # The reusable caller in release.yml runs only on a tag push.
+              if os.environ['GITHUB_EVENT_NAME'] != 'push':
+                  raise SystemExit('NEXUSMODS_API_KEY is required for a manual run.')
+              print('::warning::NEXUSMODS_API_KEY is missing. Skipping Nexus Mods upload.')
+              with output.open('a', encoding='utf-8') as stream:
+                  stream.write('status=missing_key\n')
+              raise SystemExit(0)
+          if api_key != api_key.strip():
+              raise SystemExit('NEXUSMODS_API_KEY must not have leading or trailing whitespace.')
+
+          headers = {'apikey': api_key, 'Accept': 'application/json', 'User-Agent': 'Tullius-CTD-Logger-Release'}
+          categories = {'main', 'update', 'optional', 'old_version', 'miscellaneous', 'removed', 'archived', 'unknown'}
+          mod_path = f'/v3/mods/{os.environ["NEXUS_MOD_ID"]}'
+
+          def get_json(connection, path):
+              try:
+                  connection.request('GET', path, headers=headers)
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      raise SystemExit(f'Nexus lookup at {path} returned HTTP {response.status}.')
+                  return json.loads(response.read())
+              except (OSError, HTTPException):
+                  raise SystemExit(f'Nexus lookup at {path} failed.') from None
+              except ValueError:
+                  raise SystemExit(f'Unexpected Nexus response at {path}.') from None
+
+          def get_items(connection, path, field):
+              # The mod_files and versions arrays are returned without pagination.
+              try:
+                  items = get_json(connection, path)['data'][field]
+              except (KeyError, TypeError):
+                  raise SystemExit(f'Unexpected Nexus response at {path}.') from None
+              if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+                  raise SystemExit(f'Unexpected Nexus response at {path}.')
+              return items
+
+          def version_number(value):
+              if not re.fullmatch(r'[vV]?[0-9]+(?:\.[0-9]+)*', value):
+                  return None
+              parts = [int(part) for part in value.lstrip('vV').split('.')]
+              while len(parts) > 1 and parts[-1] == 0:
+                  parts.pop()
+              return tuple(parts)
+
+          def has_changelog(connection, version):
+              matching_versions = {version, f'v{version}'}
+              page = 1
+              while True:
+                  path = f'{mod_path}/changelogs?page={page}&page_size=100'
+                  response = get_json(connection, path)
+                  try:
+                      changelogs = response['data']
+                      meta = response['meta']
+                      response_page, page_size, total_count = (meta[key] for key in ('page', 'page_size', 'total_count'))
+                      if (type(response_page) is not int or response_page != page
+                              or type(page_size) is not int or not 1 <= page_size <= 100
+                              or type(total_count) is not int or total_count < 0
+                              or not isinstance(changelogs, list)
+                              or len(changelogs) != min(page_size, max(0, total_count - (page - 1) * page_size))):
+                          raise ValueError
+                      for item in changelogs:
+                          if (not isinstance(item['version'], str) or not isinstance(item['entries'], list)
+                                  or any(not isinstance(entry, str) for entry in item['entries'])):
+                              raise ValueError
+                  except (KeyError, TypeError, ValueError):
+                      raise SystemExit(f'Unexpected Nexus changelog response at {path}.') from None
+                  if any(item['version'] in matching_versions and any(entry.strip() for entry in item['entries'])
+                         for item in changelogs):
+                      return True
+                  if page * page_size >= total_count:
+                      return False
+                  page += 1
+
+          main_groups = []
+          with closing(HTTPSConnection('api.nexusmods.com', timeout=30)) as connection:
+              groups = get_items(connection, f'{mod_path}/files', 'mod_files')
+              for group in groups:
+                  group_id = group.get('id')
+                  if (not isinstance(group_id, str) or not re.fullmatch(r'[A-Za-z0-9_~-][A-Za-z0-9_.~-]*', group_id)
+                          or not isinstance(group.get('name'), str) or not isinstance(group.get('is_active'), bool)):
+                      raise SystemExit('Unexpected Nexus mod file group fields.')
+                  # is_active is true for groups with at least one active category.
+                  # Category itself is available on each version, not on the group.
+                  if not group['is_active']:
+                      continue
+                  count = group.get('versions_count')
+                  if type(count) is not int:
+                      raise SystemExit(f'Nexus file group {group_id} must report an integer versions_count.')
+                  versions = get_items(connection, f'/v3/mod-files/{group_id}/versions', 'versions')
+                  if count != len(versions):
+                      raise SystemExit(f'Nexus file group {group_id} versions_count does not match the returned versions.')
+                  dated_versions = []
+                  for item in versions:
+                      try:
+                          uploaded_at = datetime.fromisoformat(item['uploaded_at'])
+                          if (not isinstance(item['version'], str) or item['category'] not in categories
+                                  or uploaded_at.utcoffset() is None):
+                              raise ValueError
+                      except (KeyError, TypeError, ValueError):
+                          raise SystemExit('Unexpected Nexus file version fields.') from None
+                      if item['category'] != 'removed':
+                          dated_versions.append((uploaded_at, item['version']))
+                  if any(item['category'] == 'main' for item in versions):
+                      main_groups.append((group, dated_versions))
+
+              if len(main_groups) != 1:
+                  raise SystemExit(f'Expected exactly one Nexus MAIN file group, found {len(main_groups)}.')
+              group, dated_versions = main_groups[0]
+              requested_number = version_number(version)
+              group_versions = []
+              for _, existing in dated_versions:
+                  number = version_number(existing)
+                  if number is None:
+                      raise SystemExit(f'Cannot compare Nexus MAIN file version {existing!r}; expected a dotted numeric version.')
+                  group_versions.append((number, existing))
+              highest_number, highest_version = max(group_versions)
+              if highest_number > requested_number:
+                  raise SystemExit(f'Nexus MAIN group already contains newer version {highest_version}; cannot upload {version}.')
+
+              exists = any(number == requested_number for number, _ in group_versions)
+              changelog_status = 'present' if has_changelog(connection, version) else 'missing'
+              if exists:
+                  if changelog_status == 'missing' and dry_run == 'false':
+                      raise SystemExit(f'Nexus version {version} already exists with no changelog. Add it manually on Nexus Mods.')
+                  print(f'::notice::Nexus version {version} already exists. Skipping upload.')
+
+          latest_version = max(dated_versions, key=lambda item: item[0])[1]
+
+          with output.open('a', encoding='utf-8') as stream:
+              stream.write(f'file_id={group["id"]}\n')
+              stream.write(f'group_name={json.dumps(group["name"], ensure_ascii=False)}\n')
+              stream.write(f'latest_version={json.dumps(latest_version, ensure_ascii=False)}\n')
+              stream.write(f'status={"exists" if exists else "available"}\n')
+              stream.write(f'changelog_status={changelog_status}\n')
+          PY
+
+      - name: Check out the release tag
+        if: steps.versions.outputs.status == 'available' || (steps.versions.outputs.status == 'exists' && format('{0}', inputs.dry_run) == 'true')
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Verify the public ZIP and prepare the upload inputs
+        id: asset
+        if: steps.versions.outputs.status == 'available' || (steps.versions.outputs.status == 'exists' && format('{0}', inputs.dry_run) == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FILE_ID: ${{ steps.versions.outputs.file_id }}
+          GROUP_NAME: ${{ steps.versions.outputs.group_name }}
+          LATEST_VERSION: ${{ steps.versions.outputs.latest_version }}
+          VERSION_STATUS: ${{ steps.versions.outputs.status }}
+          CHANGELOG_STATUS: ${{ steps.versions.outputs.changelog_status }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          from uuid import uuid4
+
+          dry_run = os.environ.get('DRY_RUN')
+          if dry_run not in {'true', 'false'}:
+              raise SystemExit('DRY_RUN must be the boolean true or false.')
+          changelog_status = os.environ['CHANGELOG_STATUS']
+          if changelog_status not in {'present', 'missing'}:
+              raise SystemExit('Expected a changelog lookup result from Nexus Mods.')
+
+          tag = os.environ['RELEASE_TAG']
+          repo = os.environ['GITHUB_REPOSITORY']
+          zip_name = f'Tullius_ctd_loger_{tag}.zip'
+          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/{tag}']))
+          if release.get('tag_name') != tag or release.get('draft') is not False or release.get('prerelease') is not False:
+              raise SystemExit(f'GitHub release {tag} must be published and stable.')
+          assets = [asset for asset in release['assets'] if asset['name'] == zip_name]
+          if len(assets) != 1:
+              raise SystemExit(f'Expected one public release asset named {zip_name}.')
+          digest = assets[0].get('digest')
+          if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-fA-F]{64}', digest):
+              raise SystemExit(f'Missing or invalid GitHub SHA-256 digest for {zip_name}.')
+          expected_sha256 = os.environ['EXPECTED_SHA256'].lower()
+
+          filename = Path(os.environ['RUNNER_TEMP']) / zip_name
+          subprocess.run(['gh', 'release', 'download', tag, '--repo', repo, '--pattern', zip_name,
+                          '--output', str(filename)], check=True)
+          asset_hash = hashlib.sha256()
+          with filename.open('rb') as stream:
+              for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                  asset_hash.update(chunk)
+          sha256 = asset_hash.hexdigest()
+          if expected_sha256 and (sha256 != expected_sha256 or digest.lower() != f'sha256:{expected_sha256}'):
+              raise SystemExit(f'GitHub release SHA-256 does not match the verified release SHA-256 for {zip_name}.')
+          if f'sha256:{sha256}' != digest.lower():
+              raise SystemExit(f'GitHub SHA-256 digest mismatch for {zip_name}.')
+          print(f'Verified {zip_name} (sha256:{sha256})')
+
+          version = tag[1:]
+          release_url = f'https://github.com/{repo}/releases/tag/{tag}'
+          if len(release_url) > 255:
+              raise SystemExit('Release URL exceeds the Nexus description limit of 255 characters.')
+          display_name = f'Tullius CTD Logger {version}'
+
+          draft = Path('docs/release/drafts') / f'{tag}.md'
+          title = ''
+          if draft.is_file():
+              try:
+                  with draft.open(encoding='utf-8-sig') as stream:
+                      title = stream.readline()
+              except UnicodeDecodeError:
+                  pass
+          prefix = f'# {tag} — '
+          summary = title[len(prefix):].strip() if title.startswith(prefix) else ''
+          if not summary:
+              print(f'::warning::No summary with the heading {prefix}<summary> in {draft}. Using {display_name}.')
+              summary = display_name
+
+          changelog = f'{summary}\n{release_url}' if changelog_status == 'missing' else ''
+          if dry_run == 'true':
+              preview = json.dumps({
+                  'file_id': os.environ['FILE_ID'],
+                  'file_group_name': json.loads(os.environ['GROUP_NAME']),
+                  'latest_group_version': json.loads(os.environ['LATEST_VERSION']),
+                  'version_already_exists': os.environ['VERSION_STATUS'] == 'exists',
+                  'changelog_status': changelog_status,
+                  'mod_id': os.environ['NEXUS_MOD_ID'],
+                  'filename': str(filename),
+                  'version': version,
+                  'display_name': display_name,
+                  'description': release_url,
+                  'category': os.environ['NEXUS_CATEGORY'],
+                  'archive_existing_version': os.environ['NEXUS_ARCHIVE_EXISTING_VERSION'] == 'true',
+                  'update_mod_version': os.environ['NEXUS_UPDATE_MOD_VERSION'] == 'true',
+                  'allow_mod_manager_download': os.environ['NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD'] == 'true',
+                  'show_requirements_pop_up': os.environ['NEXUS_SHOW_REQUIREMENTS_POP_UP'] == 'true',
+                  'changelog': changelog,
+              }, ensure_ascii=False, indent=2)
+              print(preview)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as stream:
+                  stream.write(f'## Nexus Mods dry run\n\n```json\n{preview}\n```\n')
+                  stream.write(
+                      '\n`primary_mod_manager_download` is omitted. Nexus can carry over the default '
+                      'download setting from the previous MAIN version.\n'
+                  )
+                  if not expected_sha256:
+                      stream.write('\nZIP SHA-256 was checked against the GitHub API digest only.\n')
+
+          with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as stream:
+              stream.write(f'filename={filename}\nversion={version}\n')
+              stream.write(f'display_name={display_name}\ndescription={release_url}\n')
+              if changelog:
+                  delimiter = uuid4().hex
+                  stream.write(f'changelog<<{delimiter}\n{changelog}\n{delimiter}\n')
+              else:
+                  stream.write('changelog=\n')
+          PY
+
+      - name: Upload the verified ZIP to Nexus Mods
+        if: steps.versions.outputs.status == 'available' && format('{0}', inputs.dry_run) == 'false'
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ steps.versions.outputs.file_id }}
+          mod_id: ${{ env.NEXUS_MOD_ID }}
+          filename: ${{ steps.asset.outputs.filename }}
+          version: ${{ steps.asset.outputs.version }}
+          display_name: ${{ steps.asset.outputs.display_name }}
+          description: ${{ steps.asset.outputs.description }}
+          category: ${{ env.NEXUS_CATEGORY }}
+          archive_existing_version: ${{ env.NEXUS_ARCHIVE_EXISTING_VERSION }}
+          update_mod_version: ${{ env.NEXUS_UPDATE_MOD_VERSION }}
+          allow_mod_manager_download: ${{ env.NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD }}
+          show_requirements_pop_up: ${{ env.NEXUS_SHOW_REQUIREMENTS_POP_UP }}
+          changelog: ${{ steps.asset.outputs.changelog }}
