@@ -177,6 +177,18 @@ bool IsCrashLoggerSectionHeading(std::string_view line)
 
 }  // namespace
 
+std::uint32_t ParseCrashLoggerFreezeMainThreadIdAscii(std::string_view logUtf8)
+{
+  constexpr std::string_view kMainThread = "the main thread (id ";
+  const auto pos = logUtf8.find(kMainThread);
+  if (pos == std::string_view::npos) {
+    return 0;
+  }
+  const auto rest = logUtf8.substr(pos + kMainThread.size());
+  const auto end = rest.find(')');
+  return end == std::string_view::npos ? 0 : ParseDecimalId(rest.substr(0, end));
+}
+
 CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8)
 {
   const auto firstException = logUtf8.find(kUnhandledExceptionPrefix);

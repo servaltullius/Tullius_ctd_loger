@@ -121,6 +121,7 @@ struct ThreadRecord
   std::uint32_t tid = 0;
   MINIDUMP_MEMORY_DESCRIPTOR stack{};
   MINIDUMP_LOCATION_DESCRIPTOR context{};
+  std::uint64_t teb = 0;
 };
 
 std::optional<std::span<const MINIDUMP_THREAD>> ReadThreadList(void* dumpBase, std::uint64_t dumpSize);

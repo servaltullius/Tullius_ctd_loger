@@ -2,6 +2,7 @@
 
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <string>
 
 #include "CrashCapture.h"
@@ -134,6 +135,25 @@ void NoteGameQuitRequest(
       + L"); a freeze from here on is its shutdown, and a normal exit after one is a slow shutdown.");
 }
 
+void LogSkippedCrashLoggerExceptions(
+  const AttachedProcess& proc, const std::filesystem::path& outBase, BlackboxCursor& cursor)
+{
+  if (!cursor.Begin(proc.shm)) {
+    return;
+  }
+  skydiag::BlackboxEvent event{};
+  std::uint32_t index = 0;
+  while (cursor.Next(proc.shm, &event, &index)) {
+    if (event.type == static_cast<std::uint16_t>(skydiag::EventType::kCrashLoggerSoftwareExceptionSkipped)) {
+      const auto skipped = event.payload.c == 0 ? 1u : event.payload.c;
+      AppendLogLine(outBase, std::format(
+        L"No dump written: software exception 0x{:08X} at 0x{:016X} on tid {} "
+        L"came from RaiseException with a Crash Logger caller (skipped since last event: {}).",
+        event.payload.a, event.payload.b, event.tid, skipped));
+    }
+  }
+}
+
 void RunHelperLoop(
   const HelperConfig& cfg,
   AttachedProcess& proc,
@@ -157,6 +177,7 @@ void RunHelperLoop(
   }
 
   for (;;) {
+    LogSkippedCrashLoggerExceptions(proc, outBase, state->skippedCrashLoggerExceptions);
     PumpManualCaptureInputs(cfg, proc, outBase, loadStats, *adaptiveLoadingThresholdSec);
 
     FinalizePendingCrashAnalysisIfReady(cfg, proc, outBase, &state->pendingCrashAnalysis, &state->crashRecapture);

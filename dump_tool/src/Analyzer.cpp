@@ -1200,8 +1200,21 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     if (shouldSearchCrashLogger) {
       RunOptionalStep(L"Crash Logger log", out, [&] {
         PreloadedCrashLoggerData preloadedCrashLogger;
+        const auto crashLoggerSoftwareStack = excCtx
+          ? InspectCrashLoggerSoftwareExceptionStack(dumpBase, dumpSize, allModules, *excCtx, out)
+          : CrashLoggerSoftwareExceptionStack{};
+        std::uint64_t exceptionThreadStart = 0;
+        if (crashLoggerSoftwareStack.near_exception) {
+          for (const auto& [tid, start] : minidump::LoadThreadStartAddresses(dumpBase, dumpSize)) {
+            if (tid == out.exc_tid) {
+              exceptionThreadStart = start;
+              break;
+            }
+          }
+        }
         IntegrateCrashLoggerLog(
-          dumpPath, allModules, modulePaths, mo2Index, out, &preloadedCrashLogger, &sharedMo2FolderCache);
+          dumpPath, allModules, modulePaths, mo2Index, out, &preloadedCrashLogger, &sharedMo2FolderCache,
+          crashLoggerSoftwareStack.near_exception, exceptionThreadStart, crashLoggerSoftwareStack.near_stack_base);
         DowngradeCrashLoggerLogForOtherLocation(&out);
         out.crash_logger_exception_module_is_mod =
           CrashLoggerExceptionModuleIsMod(out.crash_logger_exception_location,
@@ -1210,6 +1223,20 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       });
     }
   }
+  if (!out.is_second_fault_capture) {
+    RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
+  }
+  if (out.crash_logger_freeze_dump_exception) {
+    ResolveIncidentSecondFault(dumpPath, allModules, out);
+    RunOptionalStep(L"crash history update", out, [&] {
+      RemoveReclassifiedCrashHistoryEntry(ResolveCrashHistoryPath(dumpPath, outDir, opt), out);
+    });
+    BuildEvidenceAndSummary(out, opt.language);
+    if (err) {
+      err->clear();
+    }
+    return true;
+  }
 
   // Names of SkyrimSE.exe functions, for game frames of the stack walk
   // (best-effort).
@@ -1217,9 +1244,6 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   bool gameFunctionsLoaded = false;
   LoadGameFunctionNames(opt, dumpBase, dumpSize, out, gameFunctions, gameFunctionsLoaded);
 
-  if (!out.is_second_fault_capture) {
-    RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
-  }
   const bool recaptureName = nameCrash &&
     (dumpNameLower.ends_with(L"_richer.dmp") || dumpNameLower.ends_with(L"_full.dmp"));
   if (out.exc_code != 0u && out.exc_tid != 0u &&
@@ -1311,7 +1335,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     dumpPath, dumpBase, dumpSize, allModules, opt, keepOutOfHistory, historyPath, analysisTimestamp,
     sharedDumpMemory, sharedSigDb, freezeSignals, out);
   if (out.process_exit.detected) {
-    RunOptionalStep(L"crash history update", out, [&] { RemoveProcessExitHistoryEntry(historyPath, out); });
+    RunOptionalStep(L"crash history update", out, [&] { RemoveReclassifiedCrashHistoryEntry(historyPath, out); });
   } else if (addToCrashHistory) {
     RunOptionalStep(L"crash history update", out, [&] { AppendCrashHistoryEntry(historyPath, dumpPath, analysisTimestamp, out); });
   }

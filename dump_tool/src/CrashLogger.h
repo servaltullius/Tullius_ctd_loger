@@ -40,6 +40,12 @@ struct CrashLoggerPairingMetadata
   std::uint64_t selected_last_write_time = 0;
   std::uint64_t dump_time = 0;
   bool ambiguous = false;
+  bool nearby_automatic_freeze_dump = false;
+};
+
+struct CrashLoggerFreezeDumpThread {
+  std::uint32_t exception_tid = 0;
+  bool owned_by_crash_logger = false;
 };
 
 // Best-effort: locate the Crash Logger SSE/AE log file closest in time to the given dump.
@@ -56,7 +62,8 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   // The dump is a crash capture whatever its file name says (a second fault
   // dump, ADR-0036): a thread dump's log never pairs with it.
   bool crashCapture = false,
-  const Mo2FolderCache* mo2FolderCache = nullptr);
+  const Mo2FolderCache* mo2FolderCache = nullptr,
+  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread = std::nullopt);
 
 // Upper bound for ReadWholeFileUtf8 so a corrupted or runaway log file cannot exhaust memory.
 inline constexpr std::uint64_t kMaxReadWholeFileBytes = std::uint64_t{ 64 } * 1024u * 1024u;
