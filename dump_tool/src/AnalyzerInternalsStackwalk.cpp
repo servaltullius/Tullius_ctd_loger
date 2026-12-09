@@ -811,6 +811,13 @@ bool TryComputeStackwalkSuspects(
       out.suspects = std::move(candidate.suspects);
     }
     out.stackwalk_primary_tid = candidate.tid;
+    out.stackwalk_reached_thread_start = WalkReachedThreadStart(candidate.end);
+    out.stackwalk_primary_modules.clear();
+    out.stackwalk_primary_modules.reserve(candidate.pcs.size());
+    for (const auto pc : candidate.pcs) {
+      const auto index = FindModuleIndexForAddress(modules, pc);
+      out.stackwalk_primary_modules.push_back(index ? modules[*index].filename : std::wstring{});
+    }
     out.stackwalk_primary_bucket_frames = stackwalk::BuildCanonicalCallstackFrames(
       modules,
       candidate.pcs,

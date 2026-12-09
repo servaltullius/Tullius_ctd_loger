@@ -47,6 +47,11 @@ struct CrashEventInfo {
   bool isStrong = false;
   bool inMenu = false;
   std::uint32_t exceptionFlags = 0;
+  // ADR-0045: the plugin recorded this fault on one of Crash Logger's own
+  // threads (IsCrashOnCrashLoggerThreadInSnapshot), and when the helper got
+  // its crash event (FILETIME, UTC), for the crash log check at the exit.
+  bool onCrashLoggerThread = false;
+  std::uint64_t receivedFileTimeUtc = 0;
 };
 
 enum class CleanExitDumpState {
@@ -335,6 +340,17 @@ struct CrashCaptureState {
   // (DrainCrashEventBeforeExit).
   bool releasedInThreadDumpWindow = false;
   std::uint64_t releasedCrashEventFileTimeUtc = 0;
+  // ADR-0045: whether the released fault was on one of Crash Logger's own
+  // threads. Crash Logger may end the game up to its handler timeout after
+  // such a fault, so its dump is held longer (kCrashLoggerThreadFaultHoldMs),
+  // and an exit within that time is recorded with Crash Logger's crash log as
+  // evidence.
+  bool releasedOnCrashLoggerThread = false;
+  // ADR-0045: faults on Crash Logger's own threads dumped first this session
+  // (kCrashLoggerThreadDumpFirstLimit), and the latched one whose late
+  // recovery waits out the hold was logged.
+  std::uint32_t crashLoggerThreadDumpsFirst = 0;
+  std::uint32_t crashLoggerThreadHoldLoggedSeq = 0;
   // The dump of a crash released on a few seconds of advancing heartbeat
   // (FilterVerdict::kDeleteRecovered). It is kept until that release is
   // settled, since the exit path may still report the fault
@@ -354,6 +370,9 @@ struct CrashCaptureState {
   std::shared_ptr<const ReleasedDumpContext> releasedDumpContext;
   // Faults released as handled this session (IsRepeatedRecoveredFault).
   RecoveredFaultHistory recoveredFaults{};
+  // ADR-0045: those released on one of Crash Logger's own threads, so the
+  // same address handled on another thread does not stop a dump first.
+  RecoveredFaultHistory crashLoggerThreadRecoveredFaults{};
   // The crash generation whose dump could not be written, whether the game
   // had already exited then, and when (GetTickCount64; 0: not noted). Its
   // dump-failure WER hint stays at an exit that follows it. A game that ran
@@ -390,7 +409,7 @@ inline void ClearReleasedDump(CrashCaptureState& state) noexcept
 
 #ifdef _WIN32
 enum class ReleasedCrashOrigin { kOther, kAbandonedRearm };
-enum class ReleasedCrashWindow { kOutsideThreadDump, kThreadDumpWindow };
+enum class ReleasedCrashWindow { kOutsideThreadDump, kThreadDumpWindow, kCrashLoggerThread };
 
 inline void NoteReleasedCrash(
   CrashCaptureState& state,
@@ -404,6 +423,7 @@ inline void NoteReleasedCrash(
   state.releasedCrashTick64 = GetTickCount64();
   state.releasedOnBriefHeartbeat = onBriefHeartbeat;
   state.releasedInThreadDumpWindow = window == ReleasedCrashWindow::kThreadDumpWindow;
+  state.releasedOnCrashLoggerThread = window == ReleasedCrashWindow::kCrashLoggerThread;
 }
 #endif
 
@@ -583,6 +603,18 @@ inline std::wstring DescribeForcedCloseForLog(const skydiag::ForcedCloseMatch& m
 // The close request (ADR-0022) the newest crash in a blackbox snapshot
 // followed (ForcedCloseScanner: the quit flag at any time before it, the
 // others at most kForcedCloseCrashWindowMs before it); no match without one.
+// ADR-0045: whether the plugin marked this crash as a fault on one of Crash
+// Logger's own threads. The faulting thread pushes the marker right after it
+// publishes the record and before the crash's Crash event, both with its code
+// and address. Newest-first: the marker before any Crash event of the same
+// thread, code and address (the Crash event not pushed yet), or just before
+// the first such Crash event, marks this one; a second such Crash event
+// first means no marker for this one.
+bool IsCrashOnCrashLoggerThreadInSnapshot(
+  const skydiag::SharedLayout* snapshot,
+  std::size_t snapshotBytes,
+  const CrashEventInfo& info) noexcept;
+
 skydiag::ForcedCloseMatch FindForcedCloseInSnapshot(
   const skydiag::SharedLayout* snapshot,
   std::size_t snapshotBytes) noexcept;
@@ -651,6 +683,35 @@ inline bool ShouldQuarantineCleanExitEvidence(
 // thread dump window also needs Crash Logger's crash log, since a soft-locked
 // game whose thread dump was taken before it was ended looks the same
 // (DrainCrashEventBeforeExit).
+// ADR-0045: Crash Logger's crash handler gives up after 120 s and then ends
+// the game (exit code 1; 2026-12-09 08:53, 13:22 and 13:30 with Crash Logger
+// 1.29.0). A fault on one of its own threads is held for longer than that,
+// with room for its log write and the exit.
+inline constexpr std::uint64_t kCrashLoggerThreadFaultHoldMs = 180'000;
+
+// ADR-0045: at most this many such faults are dumped first in a session; a
+// later one, or one at an address already released as handled, gets the
+// usual checks before its dump (ADR-0043, ADR-0031).
+inline constexpr std::uint32_t kCrashLoggerThreadDumpFirstLimit = 3;
+
+// Whether the hold since `sinceTick64` is still running.
+constexpr bool IsWithinCrashLoggerThreadFaultHold(std::uint64_t sinceTick64, std::uint64_t nowTick64) noexcept
+{
+  return nowTick64 >= sinceTick64 && nowTick64 - sinceTick64 < kCrashLoggerThreadFaultHoldMs;
+}
+
+// Whether an exit after a released fault on one of Crash Logger's own threads
+// comes within that hold. The exit path records it only when Crash Logger
+// wrote a crash log since the fault.
+constexpr bool IsExitWithinCrashLoggerThreadFaultHold(
+  std::uint32_t exitCode,
+  std::uint64_t releasedTick64,
+  std::uint64_t exitTick64) noexcept
+{
+  return exitCode != 0u && exitTick64 >= releasedTick64 &&
+         exitTick64 - releasedTick64 < kCrashLoggerThreadFaultHoldMs;
+}
+
 constexpr bool ShouldReportReleasedCrashAtExit(
   std::uint32_t exitCode,
   std::uint32_t exceptionCode,

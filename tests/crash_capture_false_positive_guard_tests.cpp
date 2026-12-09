@@ -483,6 +483,52 @@ int main()
     "if (!reportedUnhandled && crash.releasedInThreadDumpWindow && exitCode != info.exceptionCode) {",
     "TryWritePostExitCrashEvidenceRecord(",
     "An early thread dump window release must need Crash Logger's crash log before it is recorded at exit.");
+  // ADR-0045: a late exit after a fault on Crash Logger's own thread is
+  // recorded only with its crash log.
+  AssertOrdered(
+    drainBody,
+    "IsExitWithinCrashLoggerThreadFaultHold(exitCode, crash.releasedCrashTick64, nowTick64)",
+    "!ShouldReportReleasedCrashAtExit(",
+    "A release on Crash Logger's own thread must be judged by its hold before the 60 s exit rule.");
+  AssertOrdered(
+    drainBody,
+    "IsExitWithinCrashLoggerThreadFaultHold(exitCode, crash.releasedCrashTick64, nowTick64)",
+    "if (crashLoggerThreadExit) {",
+    "A release on Crash Logger's own thread must be judged by its hold before the crash log check.");
+  AssertOrdered(
+    ExtractFunctionBody(helperMain, "bool HandleLateRecoveryTick("),
+    "AdvanceLateRecovery(",
+    "IsWithinCrashLoggerThreadFaultHold(crash.lateRecovery.latchedTick64, nowTick64)",
+    "The hold of a latched fault on Crash Logger's own thread must follow the heartbeat check, as ADR-0032's.");
+  AssertOrdered(
+    ExtractFunctionBody(helperMain, "bool HandleLateRecoveryTick("),
+    "IsWithinCrashLoggerThreadFaultHold(crash.lateRecovery.latchedTick64, nowTick64)",
+    "CleanupFilteredCrashArtifacts(",
+    "A latched fault on Crash Logger's own thread must not be late-recovered within its hold.");
+  AssertContains(
+    ExtractFunctionBody(crashCapture, "bool HandleCrashEventTick("),
+    "RecoveredFaultCount(crashState->crashLoggerThreadRecoveredFaults, info.exceptionCode, info.exceptionAddr) == 0u",
+    "Only a fault released on Crash Logger's own thread may stop a later one there from being dumped first.");
+  AssertOrdered(
+    helperMain,
+    "const bool rescueWithinCrashLoggerHold",
+    "FindCrashLoggerCrashLogWrittenSince(state->crashLoggerLogDirs,",
+    "Past the minute, a held dump of Crash Logger's own thread stands in for a newer crash only with its crash log.");
+  AssertOrdered(
+    ExtractFunctionBody(helperMain, "void ExpireReleasedCrashDumpIfOutlived("),
+    "if (state->crashCaptured.releasedOnCrashLoggerThread) {",
+    "AdvanceLateRecovery(",
+    "A held dump of a fault on Crash Logger's own thread must be kept for its hold, not a minute.");
+  AssertOrdered(
+    drainBody,
+    "if (crashLoggerThreadExit) {",
+    "TryWritePostExitCrashEvidenceRecord(",
+    "A late exit after a fault on Crash Logger's own thread must need its crash log before it is recorded.");
+  AssertOrdered(
+    ExtractFunctionBody(crashCapture, "bool HandleCrashEventTick("),
+    "if (crashLoggerThreadDumpFirst) {",
+    "CheckRecoveryBeforeDump(cfg, proc, outBase, info, forcedClose, crashState, &secondFault)",
+    "A fault on Crash Logger's own thread must be dumped before any recovery check.");
   AssertOrdered(
     ExtractFunctionBody(crashCapture, "ThreadDumpWindowOutcome CheckCrashLoggerThreadDumpWindow("),
     "FilterFirstChanceException(",
@@ -516,8 +562,9 @@ int main()
     ExtractFunctionBody(crashCapture, "void ReleaseFilteredCrashDump("),
     "NoteReleasedCrash(\n"
     "        *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,\n"
-    "        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kOutsideThreadDump);",
-    "A filtered dump release must be outside the thread dump window.");
+    "        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered,\n"
+    "        info.onCrashLoggerThread ? ReleasedCrashWindow::kCrashLoggerThread : ReleasedCrashWindow::kOutsideThreadDump);",
+    "A filtered dump release must be outside the thread dump window, or (ADR-0045) on Crash Logger's own thread.");
   AssertContains(
     lateRecoveryTickBody,
     "NoteReleasedCrash(\n"

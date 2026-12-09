@@ -18,6 +18,7 @@ using skydiag::helper::internal::ShouldAttemptDumpWrite;
 using skydiag::helper::internal::ShouldPreserveFilteredDump;
 using skydiag::helper::internal::ShouldQuarantineCleanExitEvidence;
 using skydiag::helper::internal::ShouldReportReleasedCrashAtExit;
+using skydiag::helper::internal::IsExitWithinCrashLoggerThreadFaultHold;
 using skydiag::helper::internal::kDumpWriteAttempts;
 using skydiag::helper::internal::kExitCodeClosedAsNotResponding;
 
@@ -155,6 +156,18 @@ static_assert(ShouldReportReleasedCrashAtExit(0xC0000005u, 0xC0000005u, false, f
 static_assert(
   ShouldReportReleasedCrashAtExit(0xE06D7363u, 0xE06D7363u, true, true, 100'000u, 107'000u),
   "its own code, also after a freeze");
+
+// ADR-0045: after a fault on one of Crash Logger's own threads, Crash Logger
+// ends the game when its handler times out, 120 s on (2026-12-09 13:22: the
+// exit came 117 s after the release). (exitCode, releasedTick64, exitTick64)
+static_assert(IsExitWithinCrashLoggerThreadFaultHold(1u, 100'000u, 217'000u), "Crash Logger's timeout exit");
+static_assert(IsExitWithinCrashLoggerThreadFaultHold(1u, 100'000u, 279'999u), "just inside the hold");
+static_assert(!IsExitWithinCrashLoggerThreadFaultHold(1u, 100'000u, 280'000u), "past the hold");
+static_assert(!IsExitWithinCrashLoggerThreadFaultHold(0u, 100'000u, 217'000u), "a normal exit");
+static_assert(!IsExitWithinCrashLoggerThreadFaultHold(1u, 100'000u, 99'000u), "a clock before the release");
+static_assert(skydiag::helper::internal::IsWithinCrashLoggerThreadFaultHold(100'000u, 279'999u), "inside the hold");
+static_assert(!skydiag::helper::internal::IsWithinCrashLoggerThreadFaultHold(100'000u, 280'000u), "past the hold");
+static_assert(!skydiag::helper::internal::IsWithinCrashLoggerThreadFaultHold(100'000u, 99'000u), "a clock before it");
 
 // A latched crash holds hang detection until the heartbeat moves past where
 // it was at the latch (latched, latchedHeartbeatQpc, heartbeatQpc).

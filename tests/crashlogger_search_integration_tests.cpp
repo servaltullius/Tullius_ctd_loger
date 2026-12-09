@@ -477,6 +477,145 @@ void TestAutomaticFreezeDumpDefersToMatchingCrashReport()
     "a crash log without an exception location does not override automatic freeze evidence");
 }
 
+// ADR-0045, field case 2026-12-09 13:30: a hardware fault in Crash Logger's
+// code on a worker of its automatic freeze dump. Its crash log of that fault
+// stays paired; the fault is marked as Crash Logger's own.
+void TestAutomaticFreezeDumpMarksCrashLoggerThreadFault()
+{
+  TempDirectory temp("automatic-freeze-thread-fault");
+  const auto dump = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120020_001.dmp", "");
+  constexpr std::string_view kHeader =
+    "THREAD DUMP (Automatic Freeze Detection)\n"
+    "TIME: 2097-07-13 12:00:00\n"
+    "CrashLoggerSSE v1-29-0-0\n";
+  WriteFile(temp.path(), L"freezedump-2097-07-13-12-00-00.log", std::string(kHeader) +
+    "FREEZE DUMP (automatic): the main thread (id 0) has not run a queued task for 45 s\n"
+    "===== THREAD 1 (ID: 1234) =====\n");
+  const auto crashLog = WriteFile(temp.path(), L"crash-2097-07-13-12-00-22.log",
+    "CRASH TIME: 2097-07-13 12:00:22\n"
+    "CrashLoggerSSE v1-29-0-0\n"
+    "\tprint_exception:\tresource deadlock would occur: resource deadlock would occur\n");
+
+  ModuleInfo game{};
+  game.base = 0x10000;
+  game.end = 0x20000;
+  game.filename = L"SkyrimSE.exe";
+  ModuleInfo logger{};
+  logger.base = 0x30000;
+  logger.end = 0x40000;
+  logger.filename = L"CrashLogger.dll";
+  ModuleInfo ntdll{};
+  ntdll.base = 0x50000;
+  ntdll.end = 0x60000;
+  ntdll.filename = L"ntdll.dll";
+  const std::vector modules{game, logger, ntdll};
+  const auto analyze = [&](std::uint32_t tid, std::uint64_t start, bool threadFault) {
+    AnalysisResult result{};
+    result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+    result.exc_tid = tid;
+    IntegrateCrashLoggerLog(dump.wstring(), modules, {}, std::nullopt, result, nullptr, nullptr, false, start, false,
+      threadFault);
+    return result;
+  };
+  const auto worker = analyze(25280u, ntdll.base + 0x100u, true);
+  Require(worker.crash_logger_freeze_dump_fault && !worker.crash_logger_freeze_dump_exception &&
+    worker.crash_logger_log_path == crashLog.wstring(),
+    "a pool worker's fault during an automatic freeze dump is Crash Logger's own, with its crash log kept");
+  Require(analyze(25280u, logger.base + 0x100u, true).crash_logger_freeze_dump_fault,
+    "a thread Crash Logger started");
+  Require(!analyze(25280u, game.base + 0x100u, true).crash_logger_freeze_dump_fault,
+    "a thread the game started is not Crash Logger's");
+  const auto noStack = analyze(25280u, ntdll.base + 0x100u, false);
+  Require(!noStack.crash_logger_freeze_dump_fault && !noStack.crash_logger_freeze_dump_exception &&
+    noStack.crash_logger_log_path == crashLog.wstring(), "without its stack evidence the fault stays a crash");
+
+  // A crash log of another crash: Crash Logger was reporting that one.
+  WriteFile(temp.path(), L"crash-2097-07-13-12-00-22.log",
+    "CRASH TIME: 2097-07-13 12:00:22\n"
+    "CrashLoggerSSE v1-29-0-0\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FF600001234 BrokenMod.dll+0001234\n");
+  AnalysisResult other{};
+  other.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  other.exc_tid = 25280u;
+  other.fault_module_filename = L"CrashLogger.dll";
+  other.fault_module_offset = 0x98195u;
+  IntegrateCrashLoggerLog(dump.wstring(), modules, {}, std::nullopt, other, nullptr, nullptr, false,
+    ntdll.base + 0x100u, false, true);
+  Require(!other.crash_logger_freeze_dump_fault && !other.crash_logger_freeze_dump_exception &&
+    other.crash_logger_log_path.ends_with(L"crash-2097-07-13-12-00-22.log"),
+    "a crash log of another crash keeps the fault as it was, with that log paired");
+  // Its own fault in the crash log agrees.
+  WriteFile(temp.path(), L"crash-2097-07-13-12-00-22.log",
+    "CRASH TIME: 2097-07-13 12:00:22\n"
+    "CrashLoggerSSE v1-29-0-0\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFC87FD8195 CrashLogger.dll+0098195\n");
+  AnalysisResult own{};
+  own.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  own.exc_tid = 25280u;
+  own.fault_module_filename = L"CrashLogger.dll";
+  own.fault_module_offset = 0x98195u;
+  IntegrateCrashLoggerLog(dump.wstring(), modules, {}, std::nullopt, own, nullptr, nullptr, false,
+    ntdll.base + 0x100u, false, true);
+  Require(own.crash_logger_freeze_dump_fault, "a crash log of this very fault agrees with it");
+
+  const auto later = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120531_001.dmp", "");
+  AnalysisResult stale{};
+  stale.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  stale.exc_tid = 25280u;
+  IntegrateCrashLoggerLog(later.wstring(), modules, {}, std::nullopt, stale, nullptr, nullptr, false,
+    ntdll.base + 0x100u, false, true);
+  Require(!stale.crash_logger_freeze_dump_fault, "an old freeze dump does not mark a later fault");
+
+  WriteFile(temp.path(), L"freezedump-2097-07-13-12-00-00.log", std::string(kHeader) +
+    "FREEZE DUMP (automatic): the main thread (id 25280) has not run a queued task for 45 s\n");
+  Require(!analyze(25280u, ntdll.base + 0x100u, true).crash_logger_freeze_dump_fault,
+    "the log's main thread is not Crash Logger's");
+}
+
+// ADR-0045: the whole walk of the faulting thread confirms a fault on Crash
+// Logger's own thread, or clears it (13:30 field dump modules).
+void TestCrashLoggerFreezeDumpFaultNeedsTheWalkedStack()
+{
+  const auto confirm = [](std::wstring fault, std::vector<std::wstring> modules, bool reachedStart = true,
+                          std::uint32_t walkedTid = 25280u) {
+    AnalysisResult result{};
+    result.exc_tid = 25280u;
+    result.stackwalk_primary_tid = walkedTid;
+    result.fault_module_filename = std::move(fault);
+    result.stackwalk_primary_modules = std::move(modules);
+    result.stackwalk_reached_thread_start = reachedStart;
+    result.crash_logger_freeze_dump_fault = true;
+    skydiag::dump_tool::ConfirmCrashLoggerFreezeDumpFault(result);
+    return result.crash_logger_freeze_dump_fault;
+  };
+  const std::vector<std::wstring> poolWorker{
+    L"CrashLogger.dll", L"CrashLogger.dll", L"CrashLogger.dll", L"CrashLogger.dll",
+    L"ntdll.dll", L"ntdll.dll", L"kernel32.dll", L"ntdll.dll",
+  };
+  Require(confirm(L"CrashLogger.dll", poolWorker), "Crash Logger's pool callback is the outermost caller");
+  auto memcpyFault = poolWorker;
+  memcpyFault.insert(memcpyFault.begin(), L"VCRUNTIME140.dll");
+  Require(confirm(L"VCRUNTIME140.dll", memcpyFault), "a C++ runtime fault Crash Logger called (13:22)");
+  auto deep = poolWorker;
+  deep.insert(deep.begin(), 30u, L"msdia140.dll");
+  Require(confirm(L"msdia140.dll", deep), "a walk deeper than the shown window still confirms");
+
+  const std::vector<std::wstring> gameWorker{
+    L"VCRUNTIME140.dll", L"BrokenMod.dll", L"ucrtbase.dll", L"kernel32.dll", L"ntdll.dll",
+  };
+  Require(!confirm(L"VCRUNTIME140.dll", gameWorker), "a mod's worker is not Crash Logger's, whatever its stack holds");
+  Require(!confirm(L"BrokenMod.dll", poolWorker), "a fault in a mod stays a crash");
+  Require(!confirm(L"ntdll.dll", poolWorker), "a heap fault can come from any mod's corruption");
+  Require(!confirm(L"CrashLogger.dll", poolWorker, false), "a walk that did not end at the thread start");
+  auto cut = poolWorker;
+  cut.resize(4);
+  Require(!confirm(L"CrashLogger.dll", cut), "a walk whose last frame is not the thread start");
+  auto unknown = poolWorker;
+  unknown.insert(unknown.end() - 4, std::wstring{});
+  Require(!confirm(L"CrashLogger.dll", unknown), "an outermost frame in no module");
+  Require(!confirm(L"CrashLogger.dll", poolWorker, true, 1234u), "a walk of another thread confirms nothing");
+}
+
 void TestAutomaticFreezeDumpRequiresExceptionThreadEvidence()
 {
   TempDirectory temp("automatic-freeze-thread");
@@ -585,6 +724,8 @@ int main()
     TestDumpFoldersOffALocalFixedDiskAreNotSearched();
     TestAutomaticFreezeDumpCorroboratesWithoutPairing();
     TestAutomaticFreezeDumpDefersToMatchingCrashReport();
+    TestAutomaticFreezeDumpMarksCrashLoggerThreadFault();
+    TestCrashLoggerFreezeDumpFaultNeedsTheWalkedStack();
     TestAutomaticFreezeDumpRequiresExceptionThreadEvidence();
     TestExceptionStreamDoesNotOverrideManualLogPairing();
     TestReadWholeFileUtf8EnforcesSizeLimit();

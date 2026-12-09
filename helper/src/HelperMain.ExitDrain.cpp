@@ -263,7 +263,14 @@ bool DrainCrashEventBeforeExit(
     // ADR-0032: the plugin reported it as not handled after the release.
     const bool reportedUnhandled = !abandonedRearm && ShouldReportReleasedCrashOnUnhandledSignal(
       IsUnhandledExceptionSignaled(UnhandledEventFor(proc, info, &crash)), crash.releasedCrashTick64, nowTick64);
-    if (!reportedUnhandled &&
+    // ADR-0045: Crash Logger ends the game up to its handler timeout after a
+    // fault on one of its own threads, later than the exit below allows. Such
+    // an exit is recorded only with Crash Logger's crash log, at any time in
+    // the hold, as in Crash Logger's thread dump window.
+    const bool crashLoggerThreadExit = !abandonedRearm && !reportedUnhandled && crash.releasedOnCrashLoggerThread &&
+      IsExitWithinCrashLoggerThreadFaultHold(exitCode, crash.releasedCrashTick64, nowTick64) &&
+      exitCode != info.exceptionCode;
+    if (!reportedUnhandled && !crashLoggerThreadExit &&
         (abandonedRearm
            ? exitCode == 0u
            : !ShouldReportReleasedCrashAtExit(
@@ -294,7 +301,25 @@ bool DrainCrashEventBeforeExit(
     // (ADR-0032): a thread dump's probes are caught, so they never reach the
     // top-level filter.
     std::wstring crashLogEvidence;
-    if (!reportedUnhandled && crash.releasedInThreadDumpWindow && exitCode != info.exceptionCode) {
+    if (crashLoggerThreadExit) {
+      const std::uint64_t since = crash.releasedCrashEventFileTimeUtc > kCrashLogTimeSlack100ns
+        ? crash.releasedCrashEventFileTimeUtc - kCrashLogTimeSlack100ns
+        : 0u;
+      const auto crashLog = FindCrashLoggerCrashLogWrittenSince(state->crashLoggerLogDirs, since);
+      if (!crashLog) {
+        AppendLogLine(
+          outBase,
+          L"Committed crash_seq=" + std::to_wstring(info.crashSeq)
+            + L" was an exception on one of Crash Logger's own threads, released as handled, and the game then "
+              L"exited (exit_code="
+            + std::to_wstring(exitCode) + L", " + std::to_wstring(secondsSinceRelease)
+            + L" s after the release), but no Crash Logger crash log (crash-*.log) written since was found; not "
+              L"recording it.");
+        return false;
+      }
+      crashLogEvidence = L", and Crash Logger wrote " + crashLog->filename().wstring()
+        + L" after an exception on one of its own threads";
+    } else if (!reportedUnhandled && crash.releasedInThreadDumpWindow && exitCode != info.exceptionCode) {
       const std::uint64_t since = crash.releasedCrashEventFileTimeUtc > kCrashLogTimeSlack100ns
         ? crash.releasedCrashEventFileTimeUtc - kCrashLogTimeSlack100ns
         : 0u;
@@ -395,9 +420,22 @@ bool DrainCrashEventBeforeExit(
   // The newest crash has no dump (its write failed), but an exception this
   // game raised moments before left one, held since it was released on a few
   // seconds of heartbeat: the same dying game, and the only dump of it.
+  // ADR-0045: one released on Crash Logger's own thread is held longer, and
+  // past the minute it stands in only with Crash Logger's crash log written
+  // since, as at the exit.
+  const auto rescueElapsed = exitTick64 >= crashState.releasedCrashTick64
+    ? exitTick64 - crashState.releasedCrashTick64
+    : std::uint64_t{0};
+  const bool rescueWithinMinute = exitTick64 >= crashState.releasedCrashTick64 &&
+    rescueElapsed < kLateRecoveryMinAliveMs;
+  const bool rescueWithinCrashLoggerHold = !rescueWithinMinute && crashState.releasedOnCrashLoggerThread &&
+    exitTick64 >= crashState.releasedCrashTick64 && rescueElapsed < kCrashLoggerThreadFaultHoldMs &&
+    FindCrashLoggerCrashLogWrittenSince(state->crashLoggerLogDirs,
+      crashState.releasedCrashEventFileTimeUtc > kCrashLogTimeSlack100ns
+        ? crashState.releasedCrashEventFileTimeUtc - kCrashLogTimeSlack100ns
+        : 0u).has_value();
   if (crashState.dumpWriteFailedCrashSeq == info.crashSeq && !crashState.releasedDumpPath.empty() &&
-      exitTick64 >= crashState.releasedCrashTick64 &&
-      exitTick64 - crashState.releasedCrashTick64 < kLateRecoveryMinAliveMs) {
+      (rescueWithinMinute || rescueWithinCrashLoggerHold)) {
     AppendLogLine(
       outBase,
       L"The dump of crash_seq=" + std::to_wstring(info.crashSeq) + L" could not be written; reporting the dump kept "
