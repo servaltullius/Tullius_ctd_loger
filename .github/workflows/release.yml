@@ -85,6 +85,7 @@ jobs:
       contents: write  # gh release create / upload
     outputs:
       is_prerelease: ${{ steps.release_zip.outputs.is_prerelease }}
+      public_sha256: ${{ steps.public_readback.outputs.public_sha256 }}
 
     steps:
       - name: Checkout
@@ -239,6 +240,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
 
       - name: Verify public release readback
+        id: public_readback
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -281,6 +283,7 @@ jobs:
             throw "GitHub prerelease state mismatch: tag=$tag expected=$expectedPrerelease actual=$actualPrerelease"
           }
           Write-Host "Public release readback SHA256=$publicHash"
+          "public_sha256=$publicHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   publish:
     name: Publish release
@@ -311,3 +314,14 @@ jobs:
           if ([bool]$published.isDraft -or ([bool]$published.isPrerelease -ne $expectedPrerelease)) {
             throw "Release $tag was not published as expected: isDraft=$($published.isDraft) isPrerelease=$($published.isPrerelease)"
           }
+
+  nexus:
+    name: Publish to Nexus Mods
+    needs: [release, publish]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    uses: ./.github/workflows/nexus-upload.yml
+    with:
+      tag: ${{ github.ref_name }}
+      expected_sha256: ${{ needs.release.outputs.public_sha256 }}
+    secrets:
+      NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
