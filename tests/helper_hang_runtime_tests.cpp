@@ -403,6 +403,7 @@ enum class BeforeExit
   // A load flag appears while the heartbeat stays stopped, and a hang tick
   // runs: under the 600 s loading threshold the stall is no hang any more.
   kLoadFlagThenHangTick,
+  kCrashLoggerSoftwareExceptionSkipped,
 };
 
 // A close request the plugin recorded before the freeze (none: no event).
@@ -475,6 +476,16 @@ HeldHangExit CaptureHangThenExit(
     Require(loop.hangState.hangCapturedThisEpisode, "the heartbeat has not moved: the episode is still open");
     Require(
       loop.hangState.heldDump.dumpPath.empty() == !heldAtCapture, "and its dump is not released as recovered");
+  } else if (beforeExit == BeforeExit::kCrashLoggerSoftwareExceptionSkipped) {
+    const auto index = shared->header.write_index;
+    auto& event = shared->events[index % skydiag::kEventCapacity];
+    event.type = static_cast<std::uint16_t>(skydiag::EventType::kCrashLoggerSoftwareExceptionSkipped);
+    event.payload.a = EXCEPTION_ACCESS_VIOLATION;
+    event.payload.b = 0x1234u;
+    event.payload.c = 301u;
+    event.tid = 32u;
+    event.seq = index * 2u;
+    shared->header.write_index = index + 1u;
   }
 
   Require(TerminateProcess(child.pi.hProcess, exitCode) != FALSE, "TerminateProcess failed");
@@ -521,6 +532,25 @@ void TestHeldHangDump_KeptForAnEndedGame()
   Require(r.dumps == 1u, "the dump stays");
   Require(r.heldCleared, "it is released for analysis");
   Require(r.log.find("Removed the hang dump") == std::string::npos, "nothing is removed");
+}
+
+void TestSkippedCrashLoggerExceptionLeavesHangViewerQueued()
+{
+  auto cfg = MakeHangTestConfig();
+  cfg.autoOpenViewerOnCrash = true;
+  cfg.autoOpenViewerOnHang = true;
+  cfg.autoOpenHangAfterProcessExit = true;
+  cfg.autoOpenHangDelayMs = 0u;
+  // The existing directory is selected by the launcher, which logs the
+  // exact dump it tries to open without starting a UI in the test.
+  cfg.dumpToolExe = std::filesystem::temp_directory_path().wstring();
+  const auto result = CaptureHangThenExit(cfg, 1u, L"skydiag_hang_crashlogger_probe_exit",
+    skydiag::kState_None, BeforeExit::kCrashLoggerSoftwareExceptionSkipped);
+  Require(result.dumps == 1u, "the hang remains the only captured dump");
+  AssertContains(result.log, "0xC0000005 at 0x0000000000001234 on tid 32", "the helper logs the skipped probe");
+  AssertContains(result.log, "skipped since last event: 301", "the helper logs the batched skip count");
+  AssertContains(result.log, "reason=hang_exit, dump=SkyrimDiag_Hang_", "the exit viewer is given the hang dump");
+  Require(result.log.find("reason=crash_deferred_exit") == std::string::npos, "no crash viewer was queued");
 }
 
 // KeepSlowShutdownHangDumps=1 keeps the dump of a slow shutdown.
@@ -1698,6 +1728,7 @@ int main()
     SKYDIAG_RUN_TEST(TestExecuteConfirmedHangCapture_WritesArtifacts);
     SKYDIAG_RUN_TEST(TestHeldHangDump_RemovedForASlowShutdown);
     SKYDIAG_RUN_TEST(TestHeldHangDump_KeptForAnEndedGame);
+    SKYDIAG_RUN_TEST(TestSkippedCrashLoggerExceptionLeavesHangViewerQueued);
     SKYDIAG_RUN_TEST(TestHeldHangDump_KeptWhenAsked);
     SKYDIAG_RUN_TEST(TestHeldHangDump_ReleasedWhenTheGameRecovers);
     SKYDIAG_RUN_TEST(TestHeldHangDump_GameplayFreezeIsNotHeld);

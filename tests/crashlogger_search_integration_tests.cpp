@@ -378,6 +378,166 @@ void TestDumpFoldersOffALocalFixedDiskAreNotSearched()
   Require(otherGame.crash_logger_log_path.empty(), "a game folder off a local fixed disk is not read");
 }
 
+void TestAutomaticFreezeDumpCorroboratesWithoutPairing()
+{
+  TempDirectory temp("automatic-freeze");
+  const auto dump = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120020_001.dmp", "");
+  const auto freezeLog = WriteFile(temp.path(), L"freezedump-2097-07-13-12-00-00.log",
+    "THREAD DUMP (Automatic Freeze Detection)\n"
+    "TIME: 2097-07-13 12:00:00\n"
+    "CrashLoggerSSE v1-29-0-0\n"
+    "===== THREAD 5 (ID: 4321) [CURRENT THREAD] =====\n");
+  SetLastWriteTimeLocal(freezeLog, 2097, 7, 13, 12, 0, 0);
+  const auto crashLog = WriteFile(temp.path(), L"crash-2097-07-13-12-00-44.log", kCrashLogText);
+
+  AnalysisResult realCrash{};
+  realCrash.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  IntegrateCrashLoggerLog(dump.wstring(), {}, {}, std::nullopt, realCrash);
+  Require(realCrash.crash_logger_log_path == crashLog.wstring() && !realCrash.crash_logger_freeze_dump_exception,
+    "a nearby automatic freeze dump must not pair with or replace a real crash");
+
+  AnalysisResult probe{};
+  probe.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  probe.exc_tid = 4321u;
+  IntegrateCrashLoggerLog(dump.wstring(), {}, {}, std::nullopt, probe, nullptr, nullptr, true);
+  Require(probe.crash_logger_log_path.empty() && probe.crash_logger_freeze_dump_exception,
+    "a matching stack and fresh automatic freeze dump should identify the probe without pairing a crash log");
+
+  const auto later = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120031_001.dmp", "");
+  AnalysisResult stale{};
+  stale.exc_tid = 4321u;
+  IntegrateCrashLoggerLog(later.wstring(), {}, {}, std::nullopt, stale, nullptr, nullptr, true);
+  Require(!stale.crash_logger_freeze_dump_exception, "an old freeze dump must not corroborate a probe");
+
+  const auto corroborates = [&](std::wstring_view name) {
+    const auto sample = WriteFile(temp.path(), name, "");
+    AnalysisResult result{};
+    result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+    result.exc_tid = 4321u;
+    IntegrateCrashLoggerLog(sample.wstring(), {}, {}, std::nullopt, result, nullptr, nullptr, true);
+    return result.crash_logger_freeze_dump_exception;
+  };
+  Require(corroborates(L"SkyrimDiag_Crash_20970713_120030_001.dmp"), "start plus 30 seconds is inclusive");
+
+  SetLastWriteTimeLocal(freezeLog, 2097, 7, 13, 12, 2, 40);
+  Require(corroborates(L"SkyrimDiag_Crash_20970713_120250_001.dmp"), "last write can extend the window past 120 seconds");
+  Require(!corroborates(L"SkyrimDiag_Crash_20970713_120251_001.dmp"), "last write plus 11 seconds is outside the window");
+
+  SetLastWriteTimeLocal(freezeLog, 2097, 7, 13, 12, 5, 10);
+  Require(!corroborates(L"SkyrimDiag_Crash_20970713_115959_001.dmp"), "a capture before the freeze dump started never matches");
+  Require(corroborates(L"SkyrimDiag_Crash_20970713_120500_001.dmp"), "the 300 second cap is inclusive");
+  Require(!corroborates(L"SkyrimDiag_Crash_20970713_120501_001.dmp"), "the cap applies even when the log is still being written");
+}
+
+void TestAutomaticFreezeDumpDefersToMatchingCrashReport()
+{
+  TempDirectory temp("automatic-freeze-crash-report");
+  const auto dump = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120020_001.dmp", "");
+  WriteFile(temp.path(), L"freezedump-2097-07-13-12-00-00.log",
+    "THREAD DUMP (Automatic Freeze Detection)\n"
+    "TIME: 2097-07-13 12:00:00\n"
+    "CrashLoggerSSE v1-29-0-0\n"
+    "===== THREAD 5 (ID: 4321) [CURRENT THREAD] =====\n");
+
+  const auto analyze = [&](std::string_view crashLogEnd, AnalysisResult& result) {
+    WriteFile(temp.path(), L"crash-2097-07-13-12-00-21.log", std::string(crashLogEnd) + kCrashLogText);
+    result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+    result.exc_tid = 4321u;
+    result.fault_module_filename = L"KERNELBASE.dll";
+    result.fault_module_offset = 0xC569A;
+    IntegrateCrashLoggerLog(dump.wstring(), {}, {}, std::nullopt, result, nullptr, nullptr, true);
+  };
+  AnalysisResult matching{};
+  analyze("Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFD6FE9569A KERNELBASE.dll+00C569A\n", matching);
+  Require(!matching.crash_logger_freeze_dump_exception &&
+    std::filesystem::path(matching.crash_logger_log_path).filename() == L"crash-2097-07-13-12-00-21.log" &&
+    matching.crash_logger_exception_location == L"KERNELBASE.dll+00C569A",
+    "a crash report at the fault location takes precedence over automatic freeze evidence");
+
+  AnalysisResult otherThread{};
+  analyze("Exception Thread ID: 1234\n"
+          "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFD6FE9569A KERNELBASE.dll+00C569A\n", otherThread);
+  Require(otherThread.crash_logger_freeze_dump_exception && otherThread.crash_logger_log_path.empty(),
+    "a matching location on another thread does not override a freeze dump exception");
+
+  AnalysisResult sameThread{};
+  analyze("Exception Thread ID: 4321\n"
+          "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFD6FE9569A KERNELBASE.dll+00C569A\n", sameThread);
+  Require(!sameThread.crash_logger_freeze_dump_exception && sameThread.crash_logger_exception_tid == 4321u,
+    "a crash report at the fault location on the same thread overrides the freeze dump exception");
+
+  AnalysisResult different{};
+  analyze("Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFD6FE9569B KERNELBASE.dll+00C569B\n", different);
+  Require(different.crash_logger_freeze_dump_exception && different.crash_logger_log_path.empty(),
+    "a report at a different location does not override automatic freeze evidence");
+
+  AnalysisResult noLocation{};
+  analyze("print_exception: resource deadlock would occur\n", noLocation);
+  Require(noLocation.crash_logger_freeze_dump_exception && noLocation.crash_logger_log_path.empty(),
+    "a crash log without an exception location does not override automatic freeze evidence");
+}
+
+void TestAutomaticFreezeDumpRequiresExceptionThreadEvidence()
+{
+  TempDirectory temp("automatic-freeze-thread");
+  const auto dump = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120020_001.dmp", "");
+  constexpr auto kFreezeLog = L"freezedump-2097-07-13-12-00-00.log";
+  constexpr std::string_view kHeader =
+    "THREAD DUMP (Automatic Freeze Detection)\n"
+    "TIME: 2097-07-13 12:00:00\n"
+    "CrashLoggerSSE v1-29-0-0\n";
+
+  ModuleInfo game{};
+  game.base = 0x10000;
+  game.end = 0x20000;
+  game.filename = L"SkyrimSE.exe";
+  ModuleInfo logger{};
+  logger.base = 0x30000;
+  logger.end = 0x40000;
+  logger.filename = L"CrashLoggerSSE.dll";
+  const std::vector modules{game, logger};
+  const auto corroborates = [&](std::uint32_t tid, std::uint64_t start, bool hasOuterFrame = false) {
+    AnalysisResult result{};
+    result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+    result.exc_tid = tid;
+    // Simulate the stack scan finding a stale Crash Logger return on the main thread.
+    IntegrateCrashLoggerLog(dump.wstring(), modules, {}, std::nullopt, result, nullptr, nullptr, true, start, hasOuterFrame);
+    return result.crash_logger_freeze_dump_exception;
+  };
+
+  WriteFile(temp.path(), kFreezeLog, std::string(kHeader) +
+    "===== THREAD 1 (ID: 1234) =====\n"
+    "===== THREAD 5 (ID: 4321) [CURRENT THREAD] =====\n");
+  Require(!corroborates(1234u, game.base), "a main thread crash with a stale return address stays a crash");
+  Require(!corroborates(1234u, 0), "a different writer does not verify an unknown thread start");
+  Require(corroborates(4321u, 0), "the current thread record verifies the freeze dump writer");
+
+  WriteFile(temp.path(), kFreezeLog, std::string(kHeader) + "===== THREAD 1 (ID: 1234) =====\n");
+  Require(!corroborates(1234u, 0), "a truncated log and missing start address cannot verify the thread");
+  Require(corroborates(4321u, logger.base + 0x100u), "a Crash Logger thread start verifies an incomplete log");
+  Require(corroborates(4321u, 0, true), "a Crash Logger frame near the stack base verifies an incomplete log");
+  Require(!corroborates(4321u, game.base, true), "a game thread cannot be claimed by an outer frame");
+
+  WriteFile(temp.path(), kFreezeLog, std::string(kHeader) +
+    "FREEZE DUMP (automatic): the main thread (id 4321) has not run a queued task for 45 s\n"
+    "===== THREAD 5 (ID: 4321) [CURRENT THREAD] =====\n");
+  Require(!corroborates(4321u, 0), "the log's main thread cannot corroborate itself as a freeze probe");
+  Require(!corroborates(4321u, 0, true), "an outer frame cannot override the log's main thread");
+}
+
+void TestExceptionStreamDoesNotOverrideManualLogPairing()
+{
+  TempDirectory temp("manual-exception");
+  const auto dump = WriteFile(temp.path(), L"SkyrimDiag_Manual_20970713_120000_001.dmp", "");
+  const auto threadLog = WriteFile(temp.path(), L"threaddump-2097-07-13-12-00-01.log", kThreadDumpText);
+  WriteFile(temp.path(), L"crash-2097-07-13-12-00-00.log", kCrashLogText);
+  AnalysisResult result{};
+  result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  IntegrateCrashLoggerLog(dump.wstring(), {}, {}, std::nullopt, result);
+  Require(result.crash_logger_log_path == threadLog.wstring() && result.crash_logger_is_thread_dump,
+    "an exception stream alone does not change a manual capture's log kind");
+}
+
 void TestReadWholeFileUtf8EnforcesSizeLimit()
 {
   static_assert(skydiag::dump_tool::kMaxReadWholeFileBytes == std::uint64_t{ 64 } * 1024u * 1024u,
@@ -423,6 +583,10 @@ int main()
     TestIniFolderWithTrailingSeparatorIsSearchedOnce();
     TestIniFolderNameWithHashIsKept();
     TestDumpFoldersOffALocalFixedDiskAreNotSearched();
+    TestAutomaticFreezeDumpCorroboratesWithoutPairing();
+    TestAutomaticFreezeDumpDefersToMatchingCrashReport();
+    TestAutomaticFreezeDumpRequiresExceptionThreadEvidence();
+    TestExceptionStreamDoesNotOverrideManualLogPairing();
     TestReadWholeFileUtf8EnforcesSizeLimit();
     std::cout << "crashlogger search integration tests passed\n";
     return 0;

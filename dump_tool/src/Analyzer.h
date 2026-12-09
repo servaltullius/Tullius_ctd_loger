@@ -648,6 +648,8 @@ struct AnalysisResult
   SaveLoadInfo save_load;
 
   std::uint32_t exc_code = 0;
+  std::uint32_t exc_flags = 0;
+  bool crash_logger_freeze_dump_exception = false;
   std::uint32_t exc_tid = 0;
   std::uint64_t exc_addr = 0;
   bool dump_missing_exception_thread = false;

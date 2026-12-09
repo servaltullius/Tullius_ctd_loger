@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 #include <Psapi.h>
+#include <intrin.h>
+#include <malloc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -14,8 +16,10 @@
 
 #include "SkyrimDiag/Blackbox.h"
 #include "SkyrimDiag/CloseRequestHooks.h"
+#include "SkyrimDiag/CrashLoggerSkipLog.h"
 #include "SkyrimDiag/SharedMemory.h"
 #include "SkyrimDiagCrashCodes.h"
+#include "SkyrimDiagCrashLoggerDumpFault.h"
 #include "SkyrimDiagSecondFault.h"
 #include "SkyrimDiagShared.h"
 #include "SkyrimDiag/PerformanceCounter.h"
@@ -28,6 +32,7 @@ std::atomic<std::uint64_t> g_lastFirstChanceSignature{0};
 std::atomic<std::uint64_t> g_lastFirstChanceQpc{0};
 std::atomic<std::uint64_t> g_firstChanceWindowStartQpc{0};
 std::atomic<std::uint32_t> g_firstChanceWindowCount{0};
+CrashLoggerSkipLog g_crashLoggerSkipLog;
 // A module range that transitions from empty to published exactly once.
 //
 // The crash handler reads these ranges from an arbitrary faulting thread while
@@ -70,6 +75,43 @@ struct PublishOnceModuleRange
 PublishOnceModuleRange g_crashLoggerRange{};
 PublishOnceModuleRange g_crashLoggerSseRange{};
 std::atomic<bool> g_crashLoggerLookupsFinal{false};
+PublishOnceModuleRange g_raiseExceptionRange{};
+constexpr const wchar_t* kExceptionRuntimeModules[] = {
+  L"KernelBase.dll", L"kernel32.dll", L"ntdll.dll", L"ucrtbase.dll",
+  L"vcruntime140.dll", L"vcruntime140_1.dll", L"concrt140.dll",
+  L"msvcp140.dll", L"msvcp140_1.dll", L"msvcp140_2.dll", L"msvcp140_atomic_wait.dll",
+};
+PublishOnceModuleRange g_exceptionRuntimeRanges[std::size(kExceptionRuntimeModules)]{};
+// Exception handlers must be able to consult this without initializing TLS.
+struct ProbeStackInspection
+{
+  std::atomic<DWORD> tid{0};
+  std::atomic<std::uintptr_t> stackBase{0};
+};
+constexpr std::size_t kProbeStackInspectionSlots = 32;
+ProbeStackInspection g_probeStackInspections[kProbeStackInspectionSlots]{};
+
+// The same lock-free (tid, record) publication as the second-fault table,
+// with every old note eligible for replacement. These notes never occupy
+// an ADR-0032 slot or nominate a second fault.
+second_fault::CandidateTable g_skippedCrashLoggerFaults{};
+constexpr std::uint32_t kSkippedCrashLoggerFault = 1u;
+using GetCurrentThreadStackLimitsFn = void (WINAPI*)(PULONG_PTR, PULONG_PTR);
+std::atomic<GetCurrentThreadStackLimitsFn> g_getCurrentThreadStackLimits{nullptr};
+
+__forceinline bool IsInspectingProbeStack() noexcept
+{
+  const DWORD tid = GetCurrentThreadId();
+  const auto* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+  const auto stackBase = reinterpret_cast<std::uintptr_t>(tib->StackBase);
+  for (const auto& slot : g_probeStackInspections) {
+    if (IsProbeStackInspectionOwner(slot.tid.load(std::memory_order_relaxed),
+          slot.stackBase.load(std::memory_order_relaxed), tid, stackBase)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 constexpr std::uint32_t kFirstChancePerSecondLimit = 8;
 
@@ -653,7 +695,7 @@ void SignalPublishedCrash(DWORD code, std::uint64_t address) noexcept
   }
 }
 
-// ADR-0032: notes whether this thread's fatal-code exception was recorded
+// ADR-0032: notes whether this thread's exception was recorded
 // (kUnrecordedFaultThreadSlotCount). Fixed-size and allocation-free. Two
 // threads may pick the same free slot; the note that is lost only puts that
 // thread back to being judged by the record alone.
@@ -707,6 +749,140 @@ bool IsThisThreadsPublishedFault(const EXCEPTION_RECORD* record, std::uint32_t c
   return false;
 }
 
+__declspec(noinline) bool HasCrashLoggerCaller(const CONTEXT& context) noexcept
+{
+  const auto crashLogger = g_crashLoggerRange.Load();
+  const auto crashLoggerSse = g_crashLoggerSseRange.Load();
+  if (crashLogger.begin == 0 && crashLoggerSse.begin == 0) {
+    return false;
+  }
+  const auto* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+  const auto stackLow = reinterpret_cast<std::uintptr_t>(tib->StackLimit);
+  const auto stackBase = reinterpret_cast<std::uintptr_t>(tib->StackBase);
+  if (context.Rsp < stackLow || context.Rsp >= stackBase) {
+    return false;
+  }
+  const auto stackEnd = context.Rsp + (std::min<std::uint64_t>)(stackBase - context.Rsp,
+    crashlogger_dump_fault::kStackBytes);
+  CONTEXT frame = context;
+  for (unsigned depth = 0; depth < crashlogger_dump_fault::kMaxFrames; ++depth) {
+    if (frame.Rip == 0 || frame.Rsp >= stackEnd || stackEnd - frame.Rsp < sizeof(std::uintptr_t)) {
+      return false;
+    }
+    // Return PCs lie after their call instruction. Stop at the first module
+    // outside the Windows/CRT bridge so a game or mod callback keeps its
+    // own exception even when Crash Logger called it.
+    const auto pc = frame.Rip - (depth == 0 ? 0u : 1u);
+    if (IsInCrashLoggerModule(pc, crashLogger, crashLoggerSse)) {
+      DWORD64 imageBase = 0;
+      return RtlLookupFunctionEntry(pc, &imageBase, nullptr) != nullptr &&
+             (imageBase == crashLogger.begin || imageBase == crashLoggerSse.begin);
+    }
+    const bool runtime = std::ranges::any_of(g_exceptionRuntimeRanges, [pc](const auto& range) {
+      return CrashHandlerModuleRangeContains(range.Load(), pc);
+    });
+    if (!runtime) {
+      return false;
+    }
+    DWORD64 imageBase = 0;
+    const auto entry = RtlLookupFunctionEntry(pc, &imageBase, nullptr);
+    const auto oldSp = frame.Rsp;
+    if (entry) {
+      PVOID handlerData = nullptr;
+      DWORD64 establisher = 0;
+      RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, pc, entry,
+        &frame, &handlerData, &establisher, nullptr);
+    } else {
+      frame.Rip = *reinterpret_cast<const volatile std::uintptr_t*>(frame.Rsp);
+      frame.Rsp += sizeof(std::uintptr_t);
+    }
+    if (frame.Rsp <= oldSp) {
+      return false;
+    }
+  }
+  return false;
+}
+
+__declspec(noinline) bool IsCrashLoggerSoftwareException(const EXCEPTION_POINTERS* ep) noexcept
+{
+  const auto& record = *ep->ExceptionRecord;
+  const auto address = reinterpret_cast<std::uintptr_t>(record.ExceptionAddress);
+  const bool inRaiseException = ep->ContextRecord->Rip == address &&
+    CrashHandlerModuleRangeContains(g_raiseExceptionRange.Load(), address);
+  if (!crashlogger_dump_fault::IsProbeCode(record.ExceptionCode, record.ExceptionFlags) || !inRaiseException) {
+    return false;
+  }
+  // MSVC reports the throw image in parameter 3. A rethrow may have no
+  // image, so it still needs the caller check.
+  if (record.ExceptionCode == kCrashHandlerCppExceptionCode && record.NumberParameters >= 4) {
+    const auto imageBase = record.ExceptionInformation[3];
+    if (imageBase != 0 && imageBase != g_crashLoggerRange.Load().begin && imageBase != g_crashLoggerSseRange.Load().begin &&
+        std::ranges::none_of(g_exceptionRuntimeRanges, [imageBase](const auto& range) {
+          return imageBase == range.Load().begin;
+        })) {
+      return false;
+    }
+  }
+
+  // The reservation may still grow below the TEB's committed StackLimit.
+  // The return slot approximates the live RSP. The margin allows for this frame.
+  const auto getStackLimits = g_getCurrentThreadStackLimits.load(std::memory_order_acquire);
+  if (!getStackLimits) {
+    return false;
+  }
+  ULONG_PTR reservedLow = 0;
+  ULONG_PTR stackBase = 0;
+  getStackLimits(&reservedLow, &stackBase);
+  const auto returnSlot = reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
+  if (returnSlot >= stackBase || !HasRoomForCrashLoggerProbe(returnSlot, reservedLow, 0)) {
+    return false;
+  }
+  // A zero request queries the existing guarantee without changing it.
+  ULONG guarantee = 0;
+  const DWORD savedError = GetLastError();
+  if (!SetThreadStackGuarantee(&guarantee)) {
+    SetLastError(savedError);
+    return false;
+  }
+  if (!HasRoomForCrashLoggerProbe(returnSlot, reservedLow, guarantee)) {
+    return false;
+  }
+
+  // A bad stack or unwind record leaves the original exception on its usual
+  // path. If the table is full, leave inspection to another exception.
+  const DWORD tid = GetCurrentThreadId();
+  for (auto& slot : g_probeStackInspections) {
+    DWORD empty = 0;
+    if (!slot.tid.compare_exchange_strong(empty, tid, std::memory_order_relaxed)) {
+      continue;
+    }
+    slot.stackBase.store(stackBase, std::memory_order_relaxed);
+    bool caller = false;
+    DWORD inspectionFault = 0;
+    __try {
+      caller = HasCrashLoggerCaller(*ep->ContextRecord);
+    } __except ((inspectionFault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)) {
+      if (inspectionFault == EXCEPTION_STACK_OVERFLOW) {
+        (void)_resetstkoflw();
+      }
+    }
+    slot.stackBase.store(0, std::memory_order_relaxed);
+    slot.tid.store(0, std::memory_order_relaxed);
+    return caller;
+  }
+  return false;
+}
+
+bool IsHardwareAccessViolationInCrashLogger(const EXCEPTION_POINTERS* ep) noexcept
+{
+  const auto& record = *ep->ExceptionRecord;
+  const auto address = reinterpret_cast<std::uintptr_t>(record.ExceptionAddress);
+  return record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+    (record.ExceptionFlags & crashlogger_dump_fault::kSoftwareOrigin) == 0 &&
+    ep->ContextRecord->Rip == address &&
+    IsInCrashLoggerModule(address, g_crashLoggerRange.Load(), g_crashLoggerSseRange.Load());
+}
+
 __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexcept
 {
   auto* shm = GetShared();
@@ -714,7 +890,37 @@ __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexce
     return EXCEPTION_CONTINUE_SEARCH;
   }
 
-  const DWORD code = ep->ExceptionRecord->ExceptionCode;
+  const auto* const record = ep->ExceptionRecord;
+  const DWORD code = record->ExceptionCode;
+  const bool probeCode = crashlogger_dump_fault::IsProbeCode(code, record->ExceptionFlags);
+  if (probeCode && g_crashHookMode == 1) {
+    // The OS may reuse its record storage after handling an earlier probe.
+    (void)g_skippedCrashLoggerFaults.Take(GetCurrentThreadId(), record);
+  }
+  if (probeCode && IsCrashLoggerSoftwareException(ep)) {
+    if (g_crashHookMode == 1) {
+      (void)g_skippedCrashLoggerFaults.Note(GetCurrentThreadId(), record, kSkippedCrashLoggerFault,
+        [](std::uint32_t) noexcept { return false; });
+      NoteSecondFaultCandidate(shm, record, 0u);
+    }
+    // An earlier real exception that Crash Logger is reporting still owns
+    // the diagnosis. In particular, mode 1 may only have kept its throw.
+    DWORD recordedCode = 0;
+    std::uint64_t recordedAddress = 0;
+    if (TryPublishKeptExceptionForCrashLoggerSideFault(
+          shm, ep->ContextRecord, &recordedCode, &recordedAddress, nullptr)) {
+      SignalPublishedCrash(recordedCode, recordedAddress);
+    } else {
+      if (const auto skipped = g_crashLoggerSkipLog.Note(GetTickCount64()); skipped != 0) {
+        skydiag::EventPayload payload{};
+        payload.a = code;
+        payload.b = reinterpret_cast<std::uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+        payload.c = skipped;
+        PushEventAlways(skydiag::EventType::kCrashLoggerSoftwareExceptionSkipped, payload, sizeof(payload));
+      }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
   if (ShouldRecordException(code)) {
     const auto exceptionAddress =
       reinterpret_cast<std::uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
@@ -726,9 +932,8 @@ __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexce
     auto recordedAddress = static_cast<std::uint64_t>(exceptionAddress);
     const bool canNoteSecondFault = g_crashHookMode == 1 && code != EXCEPTION_STACK_OVERFLOW && GetSecondFaultPostedEvent();
     if (IsInCrashLoggerModule(exceptionAddress, g_crashLoggerRange.Load(), g_crashLoggerSseRange.Load())) {
-      // CrashLogger's own probe faults are never the crash (see
-      // ClassifyCrashLoggerFault): record the exception it is reporting if
-      // one was kept, and otherwise leave the probe to CrashLogger's handler.
+      // A first-chance fault inside Crash Logger may be its handled probe.
+      // Record an earlier game exception it was reporting, if any.
       if (!TryPublishKeptExceptionForCrashLoggerFault(shm, exceptionAddress, &recordedCode, &recordedAddress)) {
         NoteFaultRecorded(false, ep->ExceptionRecord);
         return EXCEPTION_CONTINUE_SEARCH;
@@ -800,6 +1005,9 @@ __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexce
 
 LONG CALLBACK VectoredHandler(EXCEPTION_POINTERS* ep) noexcept
 {
+  if (IsInspectingProbeStack()) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
   if (ep && ep->ExceptionRecord &&
       ep->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW &&
       g_stackOverflowGuardInstalled.load(std::memory_order_acquire)) {
@@ -834,7 +1042,7 @@ __forceinline CrashRecordSnapshot ReadCrashRecordSnapshot(const skydiag::SharedL
 LONG CALLBACK StackOverflowFrontGuard(EXCEPTION_POINTERS* ep) noexcept
 {
   const StackOverflowGuardActiveScope activeScope{};
-  if (!ep || !ep->ExceptionRecord || ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) {
+  if (IsInspectingProbeStack() || !ep || !ep->ExceptionRecord || ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
 
@@ -920,7 +1128,11 @@ bool SignalUnhandledAndHold(const skydiag::SharedLayout* shm, const EXCEPTION_RE
 {
   const std::uint32_t sequenceBefore = shm->header.crash_seq;
   const auto snapshot = ReadCrashRecordSnapshot(shm);
-  const bool matchedFrozen = IsCrashRecordOfException(
+  const bool matchesProbeRecord =
+    record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+    (record->ExceptionFlags & crashlogger_dump_fault::kSoftwareOrigin) == 0 ||
+    IsThisThreadsPublishedFault(record, sequenceBefore);
+  const bool matchedFrozen = matchesProbeRecord && IsCrashRecordOfException(
     snapshot.frozen,
     sequenceBefore,
     snapshot.sequenceAfter,
@@ -1113,19 +1325,28 @@ LONG WINAPI UnhandledExceptionFilterHook(EXCEPTION_POINTERS* ep) noexcept
   auto* shm = GetShared();
   if (shm && ep && ep->ExceptionRecord && ep->ContextRecord && g_crashHookMode == 1) {
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
-    // Fatal codes were offered to the vectored handler at first chance.
-    if (!ShouldRecordException(code) && TryPublishCrashRecord(shm, ep, code)) {
+    const bool skippedSoftwareFault = crashlogger_dump_fault::IsProbeCode(code, ep->ExceptionRecord->ExceptionFlags) &&
+      g_skippedCrashLoggerFaults.Take(tid, ep->ExceptionRecord) != 0u;
+    const bool unrecorded = IsThisThreadsFaultUnrecorded(ep->ExceptionRecord);
+    const bool skippedHardwareFault = unrecorded && IsHardwareAccessViolationInCrashLogger(ep);
+    const bool escapedCrashLoggerFault = skippedSoftwareFault || skippedHardwareFault;
+    const bool publishedHere = (!ShouldRecordException(code) || escapedCrashLoggerFault) &&
+      TryPublishCrashRecord(shm, ep, code);
+    if (publishedHere) {
+      if (!skippedSoftwareFault) {
+        NoteFaultRecorded(true, ep->ExceptionRecord);
+      }
       SignalPublishedCrash(code, reinterpret_cast<std::uint64_t>(ep->ExceptionRecord->ExceptionAddress));
     }
-    // Not on a stack overflow, where the little stack left is the filters'.
-    // Not for a fatal code the vectored handler could not record: the record
-    // is then an earlier exception's, even one of the same thread and address.
-    // (An exception dispatched inside this one, such as a crash handler's
-    // probe fault, has its own EXCEPTION_RECORD and does not count.)
-    if (code != EXCEPTION_STACK_OVERFLOW && !(ShouldRecordException(code) && IsThisThreadsFaultUnrecorded(ep->ExceptionRecord))) {
+    // An escaped probe may signal only the crash it just published. On
+    // failure Frozen can belong to a different occurrence of the same fault.
+    const bool maySignal = escapedCrashLoggerFault ? publishedHere : !(ShouldRecordException(code) && unrecorded);
+    if (code != EXCEPTION_STACK_OVERFLOW && maySignal) {
       unhandledSignaled = SignalUnhandledAndHold(shm, ep->ExceptionRecord);
     }
-    secondFaultSeq = PublishSecondFaultAndHold(shm, ep, tid, entryQpc);
+    if (!escapedCrashLoggerFault) {
+      secondFaultSeq = PublishSecondFaultAndHold(shm, ep, tid, entryQpc);
+    }
   }
   const auto previous =
     reinterpret_cast<LPTOP_LEVEL_EXCEPTION_FILTER>(SelectFilterUnderOurs(lastDisplaced, presentAtInstall, 0u));
@@ -1163,7 +1384,7 @@ LONG WINAPI UnhandledExceptionFilterHook(EXCEPTION_POINTERS* ep) noexcept
 // left. Such a crash keeps the filter and the dump-first capture it had.
 LONG CALLBACK ReclaimTopLevelFilterHandler(EXCEPTION_POINTERS* ep) noexcept
 {
-  if (!ep || !ep->ExceptionRecord) {
+  if (IsInspectingProbeStack() || !ep || !ep->ExceptionRecord) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
   const DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -1237,6 +1458,24 @@ void RefreshCrashLoggerModuleRanges() noexcept
   // never run from VectoredHandler.
   g_crashLoggerRange.PublishOnce(QueryLoadedModuleRange(L"CrashLogger.dll"));
   g_crashLoggerSseRange.PublishOnce(QueryLoadedModuleRange(L"CrashLoggerSSE.dll"));
+  if (g_crashLoggerRange.IsPublished() || g_crashLoggerSseRange.IsPublished()) {
+    for (std::size_t i = 0; i < std::size(kExceptionRuntimeModules); ++i) {
+      if (!g_exceptionRuntimeRanges[i].IsPublished()) {
+        g_exceptionRuntimeRanges[i].PublishOnce(QueryLoadedModuleRange(kExceptionRuntimeModules[i]));
+      }
+    }
+    if (!g_raiseExceptionRange.IsPublished()) {
+      const auto kernelBase = GetModuleHandleW(L"KernelBase.dll");
+      const auto raise = kernelBase
+        ? reinterpret_cast<std::uintptr_t>(GetProcAddress(kernelBase, "RaiseException")) : 0u;
+      DWORD64 base = 0;
+      if (CrashHandlerModuleRangeContains(g_exceptionRuntimeRanges[0].Load(), raise)) {
+        if (const auto* entry = RtlLookupFunctionEntry(raise, &base, nullptr)) {
+          g_raiseExceptionRange.PublishOnce({ base + entry->BeginAddress, base + entry->EndAddress });
+        }
+      }
+    }
+  }
 }
 
 void NoteCrashLoggerModuleRangesFinal() noexcept
@@ -1320,6 +1559,14 @@ bool InstallCrashHandler(std::uint32_t crashHookMode)
   // CrashLogger may not be resident yet; the SKSE lifecycle refreshes these
   // ranges again once the remaining plugins have loaded.
   RefreshCrashLoggerModuleRanges();
+
+  // CommonLib targets Windows 7. Resolve the optional Windows 8 export
+  // before registering the VEH, while the loader may safely be queried.
+  if (const auto kernel32 = GetModuleHandleW(L"kernel32.dll")) {
+    const auto getStackLimits = reinterpret_cast<GetCurrentThreadStackLimitsFn>(
+      GetProcAddress(kernel32, "GetCurrentThreadStackLimits"));
+    g_getCurrentThreadStackLimits.store(getStackLimits, std::memory_order_release);
+  }
 
   // First=1 to run early, but we never consume the exception.
   PVOID h = AddVectoredExceptionHandler(/*First=*/1, VectoredHandler);

@@ -22,6 +22,7 @@
 #include <cstring>
 #include <array>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -30,6 +31,7 @@
 
 #include "SkyrimDiagGameLocks.h"
 #include "SkyrimDiagHangObjectThreads.h"
+#include "SkyrimDiagCrashLoggerDumpFault.h"
 #include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagProtocol.h"
 #include "SkyrimDiagSecondFault.h"
@@ -62,6 +64,7 @@ std::optional<CONTEXT> ParseExceptionInfo(
   }
   const auto* es = static_cast<const MINIDUMP_EXCEPTION_STREAM*>(excPtr);
   out.exc_code = es->ExceptionRecord.ExceptionCode;
+  out.exc_flags = es->ExceptionRecord.ExceptionFlags;
   out.exc_tid = es->ThreadId;
   out.exc_addr = es->ExceptionRecord.ExceptionAddress;
   out.exc_info.clear();
@@ -80,6 +83,122 @@ std::optional<CONTEXT> ParseExceptionInfo(
     return ctx;
   }
   return std::nullopt;
+}
+
+static bool IsCrashLoggerImage(std::wstring_view moduleFilename)
+{
+  const auto filename = WideLower(moduleFilename);
+  return filename == L"crashlogger.dll" || filename == L"crashloggersse.dll";
+}
+
+static bool IsCrashLoggerThreadRuntime(std::wstring_view moduleFilename)
+{
+  const auto filename = WideLower(moduleFilename);
+  return filename == L"ntdll.dll" || filename == L"kernel32.dll" ||
+    filename == L"kernelbase.dll" || filename == L"ucrtbase.dll" || filename == L"concrt140.dll" ||
+    (filename.ends_with(L".dll") && (filename.starts_with(L"vcruntime140") || filename.starts_with(L"msvcp140")));
+}
+
+CrashLoggerSoftwareExceptionStack InspectCrashLoggerSoftwareExceptionStack(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
+  const CONTEXT& context, const AnalysisResult& out)
+{
+  if (!crashlogger_dump_fault::IsProbeCode(out.exc_code, out.exc_flags) || out.exc_tid == 0 ||
+      context.Rip != out.exc_addr || WideLower(out.fault_module_filename) != L"kernelbase.dll") {
+    return {};
+  }
+  const auto faultModule = FindModuleIndexForAddress(modules, out.exc_addr);
+  if (!faultModule) {
+    return {};
+  }
+  namespace stackwalk = internal::stackwalk_internal;
+  stackwalk::MinidumpMemoryView memory;
+  const auto threads = LoadThreads(dumpBase, dumpSize);
+  if (!memory.Init(dumpBase, dumpSize, &threads)) {
+    return {};
+  }
+  const stackwalk::DumpImageData images(memory, modules);
+  const auto& kernelBase = modules[*faultModule];
+  constexpr std::array<std::string_view, 1> wanted{ "RaiseException" };
+  const auto exports = images.ReadExports(kernelBase, wanted);
+  const auto* const entry = images.FindFunctionEntry(out.exc_addr);
+  if (exports.empty() || !entry || entry->BeginAddress != exports.front().rva) {
+    return {};
+  }
+
+  const auto thread = std::ranges::find(threads, out.exc_tid, &minidump::ThreadRecord::tid);
+  const std::uint8_t* stack = nullptr;
+  std::size_t size = 0;
+  std::uint64_t base = 0;
+  if (thread == threads.end() || !minidump::GetThreadStackBytes(dumpBase, dumpSize, *thread, stack, size, base)) {
+    return {};
+  }
+  // Dump-first captures may hold the thread's later stack. The first signal
+  // requires a Crash Logger call/return pair within 16 KiB above the fault RSP.
+  if (size > (std::numeric_limits<std::uint64_t>::max)() - base) {
+    return {};
+  }
+  const auto begin = (std::max)(base, context.Rsp);
+  if (context.Rsp == 0 || begin - context.Rsp >= crashlogger_dump_fault::kStackBytes || begin - base >= size) {
+    return {};
+  }
+
+  const auto findCrashLoggerReturn = [&](std::uint64_t first, std::uint64_t last,
+                                         std::optional<std::uint64_t> excluded) -> std::optional<std::uint64_t> {
+    constexpr auto kWord = sizeof(std::uint64_t);
+    const auto align = (kWord - (base + first) % kWord) % kWord;
+    for (auto offset = first + align; offset + kWord <= last; offset += kWord) {
+      if (offset == excluded) {
+        continue;
+      }
+      std::uint64_t address = 0;
+      std::memcpy(&address, stack + offset, sizeof(address));
+      const auto index = FindModuleIndexForAddress(modules, address);
+      if (!index) {
+        continue;
+      }
+      const auto& module = modules[*index];
+      if (!IsCrashLoggerImage(module.filename) || address - module.base < 5u) {
+        continue;
+      }
+      std::array<std::uint8_t, 5> instruction{};
+      std::size_t read = 0;
+      if (!memory.ReadDump(address - instruction.size(), instruction.data(), instruction.size(), read) ||
+          read != instruction.size() || instruction.front() != 0xE8u ||
+          !images.FindFunctionEntry(address - instruction.size())) {
+        continue;
+      }
+      std::int32_t displacement = 0;
+      std::memcpy(&displacement, instruction.data() + 1, sizeof(displacement));
+      const auto target = address + static_cast<std::uint64_t>(displacement);
+      if (target < module.base || target >= module.end) {
+        continue;
+      }
+      const auto* const targetEntry = images.FindFunctionEntry(target);
+      if (targetEntry && targetEntry->BeginAddress == target - module.base) {
+        return offset;
+      }
+    }
+    return std::nullopt;
+  };
+
+  const auto nearEnd = (std::min<std::uint64_t>)(size, begin - base +
+    (crashlogger_dump_fault::kStackBytes - (begin - context.Rsp)));
+  const auto nearReturn = findCrashLoggerReturn(begin - base, nearEnd, std::nullopt);
+  if (!nearReturn) {
+    return {};
+  }
+
+  // Only use this ownership signal if the dump includes the top of the
+  // real thread stack. A clipped stack could end inside an unrelated call.
+  // Scan the outermost 4 KiB for a worker entry/callback frame.
+  NT_TIB tib{};
+  std::size_t read = 0;
+  const bool hasStackBase = thread->teb != 0 && memory.ReadDump(thread->teb, &tib, sizeof(tib), read) &&
+    read == sizeof(tib) && reinterpret_cast<std::uintptr_t>(tib.StackBase) == base + size;
+  constexpr std::uint64_t kOuterStackBytes = std::uint64_t{4} * 1024u;
+  const auto outerBegin = (std::max)(begin - base, size - (std::min<std::uint64_t>)(size, kOuterStackBytes));
+  return { true, hasStackBase && findCrashLoggerReturn(outerBegin, size, nearReturn).has_value() };
 }
 
 void ParseSecondFaultStream(void* dumpBase, std::uint64_t dumpSize, AnalysisResult& out)
@@ -991,7 +1110,10 @@ void IntegrateCrashLoggerLog(
   const std::optional<Mo2Index>& mo2Index,
   AnalysisResult& out,
   PreloadedCrashLoggerData* outPreloaded,
-  const Mo2FolderCache* mo2FolderCache)
+  const Mo2FolderCache* mo2FolderCache,
+  bool hasCrashLoggerSoftwareStack,
+  std::uint64_t exceptionThreadStart,
+  bool hasOuterCrashLoggerFrame)
 {
   if (outPreloaded) {
     *outPreloaded = {};
@@ -1013,6 +1135,15 @@ void IntegrateCrashLoggerLog(
   }
 
   const auto mo2Base = TryInferMo2BaseDirFromModulePaths(LocalMo2ModulePath(modulePaths, nullptr));
+  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread;
+  bool startsInCrashLogger = false;
+  if (hasCrashLoggerSoftwareStack && out.exc_tid != 0u) {
+    const auto startModule = FindModuleIndexForAddress(allModules, exceptionThreadStart);
+    startsInCrashLogger = startModule && IsCrashLoggerImage(allModules[*startModule].filename);
+    hasOuterCrashLoggerFrame = hasOuterCrashLoggerFrame &&
+      (!startModule || startsInCrashLogger || IsCrashLoggerThreadRuntime(allModules[*startModule].filename));
+    freezeDumpThread = CrashLoggerFreezeDumpThread{ out.exc_tid, startsInCrashLogger || hasOuterCrashLoggerFrame };
+  }
   CrashLoggerPairingMetadata pairing{};
   auto logPath = TryFindCrashLoggerLogForDump(
     dumpFs,
@@ -1022,7 +1153,28 @@ void IntegrateCrashLoggerLog(
     &clErr,
     &pairing,
     out.is_second_fault_capture,
-    mo2FolderCache);
+    mo2FolderCache,
+    freezeDumpThread);
+  std::wstring readErr;
+  auto logUtf8 = logPath ? ReadWholeFileUtf8(*logPath, &readErr) : std::nullopt;
+  const auto exceptionLine = logUtf8 ? crashlogger_core::ParseCrashLoggerExceptionLineAscii(*logUtf8) : std::nullopt;
+  const auto ids = logUtf8 ? crashlogger_core::ParseCrashLoggerIdsAscii(*logUtf8) : crashlogger_core::CrashLoggerIds{};
+  const bool matchingCrashReport = pairing.selected_kind == "crash" && exceptionLine &&
+    (ids.exception_tid == 0u || ids.exception_tid == out.exc_tid) &&
+    crashlogger_core::CrashLoggerLocationIs(
+      Utf8ToWide(exceptionLine->location), out.fault_module_filename, out.fault_module_offset);
+  if (pairing.nearby_automatic_freeze_dump && !matchingCrashReport) {
+    out.crash_logger_freeze_dump_exception = true;
+    const wchar_t* ownership = L"matching [CURRENT THREAD] ID";
+    if (startsInCrashLogger) {
+      ownership = L"Crash Logger thread start address";
+    } else if (hasOuterCrashLoggerFrame) {
+      ownership = L"Crash Logger return address near the stack base";
+    }
+    out.diagnostics.push_back(
+      std::wstring(L"[CrashLogger] software RaiseException, nearby automatic freeze dump, and ") + ownership + L".");
+    return;
+  }
   if (!logPath) {
     if (!clErr.empty()) {
       out.diagnostics.push_back(L"[CrashLogger] log not found: " + clErr);
@@ -1048,8 +1200,6 @@ void IntegrateCrashLoggerLog(
       std::to_wstring(pairing.nearby_competitor_count));
   }
 
-  std::wstring readErr;
-  auto logUtf8 = ReadWholeFileUtf8(*logPath, &readErr);
   if (!logUtf8) {
     out.diagnostics.push_back(L"[CrashLogger] failed to read log: " + readErr);
     return;
@@ -1111,13 +1261,12 @@ void IntegrateCrashLoggerLog(
     out.crash_logger_object_types.push_back(Utf8ToWide(type));
   }
 
-  if (auto exceptionLine = crashlogger_core::ParseCrashLoggerExceptionLineAscii(*logUtf8)) {
+  if (exceptionLine) {
     out.crash_logger_exception_type = Utf8ToWide(exceptionLine->type);
     out.crash_logger_exception_location = Utf8ToWide(exceptionLine->location);
     out.crash_logger_exception_instruction = Utf8ToWide(exceptionLine->instruction);
     out.crash_logger_exception_address = exceptionLine->address;
   }
-  const auto ids = crashlogger_core::ParseCrashLoggerIdsAscii(*logUtf8);
   out.crash_logger_process_id = ids.process_id;
   out.crash_logger_exception_tid = ids.exception_tid;
   for (const auto& object : crashlogger_core::ParseCrashLoggerUnattributedObjectsAscii(*logUtf8)) {

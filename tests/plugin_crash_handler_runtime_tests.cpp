@@ -18,12 +18,15 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <latch>
 #include <memory>
 #include <thread>
 
 #include "SkyrimDiag/CrashHandler.h"
+#include "SkyrimDiag/CrashLoggerSkipLog.h"
 #include "SkyrimDiag/SharedMemory.h"
 #include "SkyrimDiagHelper/ProcessAttach.h"
 #include "SkyrimDiagProtocol.h"
@@ -43,6 +46,11 @@ constexpr std::uint32_t kCppException = 0xE06D7363u;
 
 using ProbeFn = int (*)();
 ProbeFn g_probe = nullptr;
+ProbeFn g_hardwareFault = nullptr;
+using RaiseFn = void (*)(DWORD);
+RaiseFn g_raise = nullptr;
+using RaiseUncaughtFn = DWORD (*)(DWORD);
+RaiseUncaughtFn g_raiseUncaught = nullptr;
 using CallGameCodeFn = int (*)(int (*)());
 CallGameCodeFn g_callGameCode = nullptr;
 
@@ -167,6 +175,326 @@ bool IsCrashEventSignaled()
 const skydiag::BlackboxEvent& LastEvent(const skydiag::SharedLayout* shm)
 {
   return shm->events[(shm->header.write_index - 1u) % shm->header.capacity];
+}
+
+int RaiseAccessViolationInGameCode()
+{
+  __try {
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return 0;
+}
+
+int RaiseFromCrashLoggerFilter()
+{
+  g_raise(EXCEPTION_ACCESS_VIOLATION);
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void RaiseGameThrowReportedByCrashLogger()
+{
+  __try {
+    RaiseException(kCppException, 0, 0, nullptr);
+  } __except (RaiseFromCrashLoggerFilter()) {
+  }
+}
+
+void TestCrashLoggerSoftwareException(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  auto seq = CrashSeq(shm);
+  const auto skippedEventType = static_cast<std::uint16_t>(skydiag::EventType::kCrashLoggerSoftwareExceptionSkipped);
+  const auto beforeFirstProbe = shm->header.write_index;
+  g_raise(EXCEPTION_ACCESS_VIOLATION);
+  const auto nextWindow = GetTickCount64() + skydiag::plugin::CrashLoggerSkipLog::kIntervalMs;
+  const auto firstEvent = LastEvent(shm);
+  Require(shm->header.write_index == beforeFirstProbe + 1u &&
+    firstEvent.type == skippedEventType && firstEvent.payload.a == EXCEPTION_ACCESS_VIOLATION &&
+    firstEvent.payload.c == 1u && firstEvent.tid == GetCurrentThreadId(), "the first skipped probe was not logged");
+  const auto beforeBurst = shm->header.write_index;
+  constexpr std::uint64_t kProbePairs = 250;
+  for (std::uint64_t i = 0; i < kProbePairs; ++i) {
+    g_raise(kCppException);
+    g_raise(EXCEPTION_ACCESS_VIOLATION);
+  }
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled(), "Crash Logger's software probe published a crash");
+  Require(shm->header.write_index == beforeBurst, "the burst consumed extra blackbox entries");
+
+  // The Crash Logger frame below the game callback does not own the raise.
+  g_callGameCode(RaiseAccessViolationInGameCode);
+  Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled(), "a game callback's software AV was lost");
+  seq = CrashSeq(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto beforeWorker = shm->header.write_index;
+  std::thread([] { g_raise(EXCEPTION_ACCESS_VIOLATION); }).join();
+  Require(shm->header.write_index == beforeWorker, "a worker bypassed the shared logging window");
+
+  const auto now = GetTickCount64();
+  if (now < nextWindow) {
+    Sleep(static_cast<DWORD>(nextWindow - now) + 32u);
+  }
+  std::thread([] { g_raise(kCppException); }).join();
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled(), "Crash Logger's worker replaced another thread's crash");
+  const auto& secondEvent = LastEvent(shm);
+  Require(shm->header.write_index == beforeWorker + 1u && secondEvent.type == skippedEventType &&
+    secondEvent.payload.a == kCppException && secondEvent.payload.c == kProbePairs * 2 + 2u &&
+    secondEvent.tid != GetCurrentThreadId(), "the next window did not report all skips while frozen");
+
+  RearmIncident(shm);
+  RaiseGameThrowReportedByCrashLogger();
+  Require(CrashSeq(shm) == seq + 2u && shm->header.crash.exception_code == kCppException &&
+    IsCrashEventSignaled(), "the game throw being reported by Crash Logger was lost");
+}
+
+void SendCrashLoggerHardwareFaultToTopLevelFilter(LPTOP_LEVEL_EXCEPTION_FILTER filter)
+{
+  __try {
+    g_hardwareFault();
+  } __except ((filter(GetExceptionInformation()), EXCEPTION_EXECUTE_HANDLER)) {
+  }
+}
+
+void TestCrashLoggerUnhandledHardwareFault(skydiag::SharedLayout* shm, const ModuleRange& crashLogger)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  const auto filter = SetUnhandledExceptionFilter(nullptr);
+  Require(filter != nullptr, "the plugin top-level filter was not installed");
+  SetUnhandledExceptionFilter(filter);
+  SendCrashLoggerHardwareFaultToTopLevelFilter(filter);
+  Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled() &&
+    shm->header.crash.exception_code == EXCEPTION_ACCESS_VIOLATION &&
+    crashLogger.Contains(shm->header.crash.exception_addr), "an unhandled hardware AV in Crash Logger was lost");
+}
+
+std::uint32_t SendCrashLoggerSoftwareFaultToTopLevelFilter(
+  skydiag::SharedLayout* shm, DWORD code, LPTOP_LEVEL_EXCEPTION_FILTER filter)
+{
+  std::uint32_t firstChanceSeq = 0;
+  __try {
+    g_raiseUncaught(code);
+  } __except ((firstChanceSeq = CrashSeq(shm), filter(GetExceptionInformation()), EXCEPTION_EXECUTE_HANDLER)) {
+  }
+  return firstChanceSeq;
+}
+
+void TestCrashLoggerUnhandledSoftwareFault(skydiag::SharedLayout* shm)
+{
+  const auto filter = SetUnhandledExceptionFilter(nullptr);
+  Require(filter != nullptr, "the plugin top-level filter was not installed");
+  SetUnhandledExceptionFilter(filter);
+  const auto unhandled = skydiag::plugin::GetUnhandledEvent();
+  Require(unhandled != nullptr, "the unhandled event is missing");
+  for (const auto code : { static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION), static_cast<DWORD>(kCppException) }) {
+    RearmIncident(shm);
+    ResetEvent(skydiag::plugin::GetCrashEvent());
+    ResetEvent(unhandled);
+    const auto seq = CrashSeq(shm);
+    Require(SendCrashLoggerSoftwareFaultToTopLevelFilter(shm, code, filter) == seq,
+      "a Crash Logger software fault must wait for the top-level filter");
+    Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled() &&
+      shm->header.crash.exception_code == code && shm->header.crash.faulting_tid == GetCurrentThreadId() &&
+      WaitForSingleObject(unhandled, 0) == WAIT_OBJECT_0,
+      "the top-level filter must publish and signal the escaped software fault");
+  }
+}
+
+struct SmallStackFilter
+{
+  LPTOP_LEVEL_EXCEPTION_FILTER filter = nullptr;
+  std::uintptr_t reservedLow = 0;
+  ULONG guarantee = 0;
+  bool used = false;
+};
+
+__declspec(noinline) LONG CallFilterWithSmallStack(SmallStackFilter& call, EXCEPTION_POINTERS* ep)
+{
+  const auto sp = reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
+  if (!skydiag::plugin::HasRoomForCrashLoggerProbe(sp, call.reservedLow, call.guarantee)) {
+    call.used = true;
+    return call.filter(ep);
+  }
+  volatile std::uint8_t space[256];
+  space[0] = 1;
+  space[sizeof(space) - 1] = 1;
+  const auto result = CallFilterWithSmallStack(call, ep);
+  return result + space[0] - space[sizeof(space) - 1];
+}
+
+std::uint32_t SendSoftwareFaultToSmallStackFilter(skydiag::SharedLayout* shm, SmallStackFilter& call)
+{
+  std::uint32_t firstChanceSeq = 0;
+  __try {
+    g_raiseUncaught(EXCEPTION_ACCESS_VIOLATION);
+  } __except ((firstChanceSeq = CrashSeq(shm), CallFilterWithSmallStack(call, GetExceptionInformation()),
+              EXCEPTION_EXECUTE_HANDLER)) {
+  }
+  return firstChanceSeq;
+}
+
+void TestCrashLoggerUnhandledSoftwareFaultAtLowStack(skydiag::SharedLayout* shm)
+{
+  SmallStackFilter call{};
+  call.filter = SetUnhandledExceptionFilter(nullptr);
+  Require(call.filter != nullptr, "the plugin top-level filter was not installed");
+  SetUnhandledExceptionFilter(call.filter);
+  const auto unhandled = skydiag::plugin::GetUnhandledEvent();
+  Require(unhandled != nullptr, "the unhandled event is missing");
+
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  ResetEvent(unhandled);
+  const auto seq = CrashSeq(shm);
+  auto firstChanceSeq = seq + 1u;
+  std::thread([&] {
+    using StackLimits = void (WINAPI*)(PULONG_PTR, PULONG_PTR);
+    const auto stackLimits = reinterpret_cast<StackLimits>(
+      GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetCurrentThreadStackLimits"));
+    ULONG_PTR high = 0;
+    // Keep the default guard reserve. A larger guarantee raises the point
+    // where Windows stops growing the stack, before this test reaches the margin.
+    if (stackLimits && SetThreadStackGuarantee(&call.guarantee)) {
+      stackLimits(&call.reservedLow, &high);
+      firstChanceSeq = SendSoftwareFaultToSmallStackFilter(shm, call);
+    }
+  }).join();
+  Require(call.used && firstChanceSeq == seq, "the VEH must defer and the filter must run below the inspection margin");
+  Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled() &&
+    shm->header.crash.exception_code == EXCEPTION_ACCESS_VIOLATION &&
+    WaitForSingleObject(unhandled, 0) == WAIT_OBJECT_0,
+    "the small-stack top-level filter must use the VEH decision and signal the crash");
+}
+
+__declspec(noinline) int WriteOrdinaryTestFault(volatile int* address)
+{
+  *address = 1;
+  return 0;
+}
+
+void RunConcurrentCrashLoggerProbes(LPTOP_LEVEL_EXCEPTION_FILTER filter, EXCEPTION_POINTERS* ep)
+{
+  std::latch ready{1};
+  std::array<std::thread, 10> probes;
+  for (auto& worker : probes) {
+    worker = std::thread([&] {
+      ready.wait();
+      g_raise(EXCEPTION_ACCESS_VIOLATION);
+    });
+  }
+  ready.count_down();
+  for (auto& worker : probes) {
+    worker.join();
+  }
+  filter(ep);
+}
+
+void DeliverOrdinaryTestFault(LPTOP_LEVEL_EXCEPTION_FILTER filter)
+{
+  __try {
+    WriteOrdinaryTestFault(reinterpret_cast<volatile int*>(static_cast<std::uintptr_t>(0x20)));
+  } __except ((filter ? RunConcurrentCrashLoggerProbes(filter, GetExceptionInformation()) : void(),
+              EXCEPTION_EXECUTE_HANDLER)) {
+  }
+}
+
+void TestCrashLoggerProbesPreserveUnrecordedFault(skydiag::SharedLayout* shm)
+{
+  const auto filter = SetUnhandledExceptionFilter(nullptr);
+  Require(filter != nullptr, "the plugin top-level filter was not installed");
+  SetUnhandledExceptionFilter(filter);
+  const auto unhandled = skydiag::plugin::GetUnhandledEvent();
+  Require(unhandled != nullptr, "the unhandled event is missing");
+  RearmIncident(shm);
+  DeliverOrdinaryTestFault(nullptr);
+  const auto seq = CrashSeq(shm);
+  ResetEvent(unhandled);
+  DeliverOrdinaryTestFault(filter);
+  Require(CrashSeq(shm) == seq && WaitForSingleObject(unhandled, 0) == WAIT_TIMEOUT,
+    "Crash Logger workers must leave the other thread's second occurrence marked unrecorded");
+}
+
+void TestCrashLoggerEscapedFaultsDoNotBecomeSecondFaults(skydiag::SharedLayout* shm)
+{
+  skydiag::plugin::NoteCrashLoggerModuleRangesFinal();
+  const auto posted = skydiag::plugin::GetSecondFaultPostedEvent();
+  const auto* const slot = skydiag::plugin::GetSecondFaultSlot();
+  Require(posted && slot, "the second fault channel is missing");
+  const HANDLE settled = CreateEventW(nullptr, FALSE, TRUE, skydiag::plugin::GetSecondFaultSettledEventName());
+  Require(settled != nullptr, "the helper's second fault settlement event is missing");
+  const auto filter = SetUnhandledExceptionFilter(nullptr);
+  Require(filter != nullptr, "the plugin top-level filter was not installed");
+  SetUnhandledExceptionFilter(filter);
+
+  RearmIncident(shm);
+  FaultInGameCode();
+  const auto seq = CrashSeq(shm);
+  const auto address = shm->header.crash.exception_addr;
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  std::thread([&] {
+    SendCrashLoggerHardwareFaultToTopLevelFilter(filter);
+    SendCrashLoggerSoftwareFaultToTopLevelFilter(shm, EXCEPTION_ACCESS_VIOLATION, filter);
+  }).join();
+  CloseHandle(settled);
+  Require(CrashSeq(shm) == seq && shm->header.crash.exception_addr == address && !IsCrashEventSignaled(),
+    "escaped probes must not replace the frozen primary crash");
+  Require(skydiag::second_fault::ReadState(*slot) == skydiag::second_fault::kEmpty &&
+    WaitForSingleObject(posted, 0) == WAIT_TIMEOUT, "escaped probes must not post a second fault");
+}
+
+void TestCrashLoggerProbesInModeTwo(skydiag::SharedLayout* shm)
+{
+  const auto seq = CrashSeq(shm);
+  Require(g_probe() == -1, "the hardware probe must have been handled in Crash Logger");
+  g_raise(EXCEPTION_ACCESS_VIOLATION);
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled() &&
+    (shm->header.state_flags & skydiag::kState_Frozen) == 0u, "probes must not claim the crash slot in mode 2");
+  FaultInGameCode();
+  Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled(), "a real crash can still claim the slot in mode 2");
+}
+
+void TestCrashLoggerCppThrowImage(skydiag::SharedLayout* shm, HMODULE crashLogger)
+{
+  using RaiseCppWithImage = void (*)(ULONG_PTR);
+  const auto raise = reinterpret_cast<RaiseCppWithImage>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerRaiseCppWithImage"));
+  const auto runtime = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(L"KernelBase.dll"));
+  Require(raise && runtime != 0, "test throw function and runtime module must be available");
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  raise(0);
+  raise(reinterpret_cast<ULONG_PTR>(crashLogger));
+  raise(runtime);
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled(),
+    "throws with no image, Crash Logger's image, or a runtime image still use the caller inspection");
+
+  raise(reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr)));
+  Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled() &&
+    shm->header.crash.exception_code == kCppException,
+    "a throw from a different image takes the usual mode 2 path even with a Crash Logger caller");
+}
+
+void TestCrashLoggerModeTwoInChild(const char* dllPath)
+{
+  char exe[MAX_PATH]{};
+  Require(GetModuleFileNameA(nullptr, exe, MAX_PATH) != 0, "mode 2 child executable path");
+  std::string command = std::string("\"") + exe + "\" \"" + dllPath + "\" --crash-logger-mode-2";
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  Require(CreateProcessA(exe, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi),
+    "start mode 2 child");
+  const auto wait = WaitForSingleObject(pi.hProcess, 10000);
+  if (wait != WAIT_OBJECT_0) {
+    TerminateProcess(pi.hProcess, 1);
+  }
+  DWORD code = STILL_ACTIVE;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  Require(wait == WAIT_OBJECT_0 && code == 0, "mode 2 probe test failed");
 }
 
 // The direct path for an ordinary fatal fault: the record, the Frozen claim,
@@ -2719,7 +3047,8 @@ int main(int argc, char** argv)
       }
       return 0;
     }
-    Require(argc == 2, "usage: plugin_crash_handler_runtime_tests <path to fake CrashLogger.dll>");
+    const bool modeTwo = argc == 3 && std::strcmp(argv[2], "--crash-logger-mode-2") == 0;
+    Require(argc == 2 || modeTwo, "usage: plugin_crash_handler_runtime_tests <path to fake CrashLogger.dll>");
     const HMODULE crashLogger = LoadLibraryA(argv[1]);
     Require(crashLogger != nullptr, "failed to load the fake CrashLogger.dll");
     g_probe = reinterpret_cast<ProbeFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerProbe"));
@@ -2727,15 +3056,26 @@ int main(int argc, char** argv)
     g_callGameCode =
       reinterpret_cast<CallGameCodeFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerCallGameCode"));
     Require(g_callGameCode != nullptr, "fake CrashLogger.dll has no game-code call export");
+    g_raise = reinterpret_cast<RaiseFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerRaise"));
+    g_raiseUncaught = reinterpret_cast<RaiseUncaughtFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerRaiseUncaught"));
+    g_hardwareFault = reinterpret_cast<ProbeFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerHardwareFault"));
+    Require(g_raise != nullptr && g_raiseUncaught != nullptr && g_hardwareFault != nullptr,
+      "missing fake Crash Logger fault exports");
 
     // For the failure messages only (DescribeHost), so it may fail. Before the
     // plugin's handlers are installed (see the function).
     MeasureExceptionContextBytes();
-    Require(skydiag::plugin::InitSharedMemory(), "InitSharedMemory failed");
-    Require(skydiag::plugin::InstallCrashHandler(/*crashHookMode=*/1), "InstallCrashHandler failed");
+    const unsigned mode = modeTwo ? 2u : 1u;
+    Require(skydiag::plugin::InitSharedMemory(mode), "InitSharedMemory failed");
+    Require(skydiag::plugin::InstallCrashHandler(mode), "InstallCrashHandler failed");
     skydiag::plugin::RefreshCrashLoggerModuleRanges();
 
     auto* shm = skydiag::plugin::GetShared();
+    if (modeTwo) {
+      TestCrashLoggerProbesInModeTwo(shm);
+      TestCrashLoggerCppThrowImage(shm, crashLogger);
+      return 0;
+    }
     const auto testExe = RangeOf(GetModuleHandleW(nullptr));
     TestBreakpointReportedByCrashLoggerIsRecordedInsteadOfTheProbe(shm, testExe);
     TestCrashLoggerProbeWithNothingToReportIsIgnored(shm);
@@ -2743,6 +3083,13 @@ int main(int argc, char** argv)
     TestFatalFaultIsPublishedOnceAndSignalsTheHelper(shm, testExe);
     TestCrashLoggerSideFaultRecordsTheExceptionItReports(shm);
     TestFaultWithoutCrashLoggerFramesIsRecordedItself(shm);
+    TestCrashLoggerSoftwareException(shm);
+    TestCrashLoggerUnhandledHardwareFault(shm, RangeOf(crashLogger));
+    TestCrashLoggerUnhandledSoftwareFault(shm);
+    TestCrashLoggerUnhandledSoftwareFaultAtLowStack(shm);
+    TestCrashLoggerProbesPreserveUnrecordedFault(shm);
+    TestCrashLoggerEscapedFaultsDoNotBecomeSecondFaults(shm);
+    TestCrashLoggerModeTwoInChild(argv[1]);
     TestUnhandledExceptionsWithoutCrashLoggerAreRecorded();
     TestAbortAfterACaughtThrowIsNotBlamedOnIt();
     TestUnhandledFaultIsSignaledAndHeldUntilTheDumpIsSettled();

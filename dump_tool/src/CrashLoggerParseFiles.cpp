@@ -17,7 +17,8 @@ CrashLoggerArtifactKind ClassifyCrashLoggerArtifactNameAscii(std::string_view fi
   }
   const std::string lower = AsciiLower(filename);
   if (lower.starts_with("threaddump-") || lower.starts_with("threaddump_") ||
-      lower.starts_with("thread-dump-") || lower.starts_with("thread_dump_")) {
+      lower.starts_with("thread-dump-") || lower.starts_with("thread_dump_") ||
+      lower.starts_with("freezedump-")) {
     return CrashLoggerArtifactKind::kThreadDump;
   }
   if (lower.starts_with("crash-") || lower.starts_with("crash_")) {

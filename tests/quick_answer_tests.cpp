@@ -3749,10 +3749,64 @@ void TestScanSuspectBackedByAFrameIsNoNearbyClue()
   }
 }
 
+void TestCrashLoggerAutomaticFreezeExceptionAnswer()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult result{};
+    result.dump_path = L"SkyrimDiag_Crash_20970713_120020_001.dmp";
+    result.exc_code = 0xC0000005u;
+    result.is_second_fault_capture = true;
+    result.crash_logger_freeze_dump_exception = true;
+    BuildEvidenceAndSummary(result, lang);
+    Require(!result.is_crash_like && result.is_snapshot_like, "a Crash Logger probe is a non-crash snapshot");
+    Require(result.quick_answer.case_id == "crash_logger_freeze_dump_exception" &&
+      Contains(result.summary_sentence, result.quick_answer.headline) &&
+      Contains(result.quick_answer.headline, en ? L"automatic freeze dump" : L"자동 프리징 덤프") &&
+      Contains(result.quick_answer.headline, en ? L"most likely" : L"가능성이 큽니다") &&
+      Contains(result.quick_answer.action, en ? L"may have been frozen" : L"멈춰 있었을 수 있습니다") &&
+      result.recommendations.empty(), "the probe answer must explain the capture without blaming a mod");
+  }
+}
+
+void TestCrashLoggerFreezeExceptionWithSecondFault()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult result{};
+    result.dump_path = L"SkyrimDiag_Crash_20970713_120020_001.dmp";
+    result.exc_code = 0xC0000005u;
+    result.crash_logger_freeze_dump_exception = true;
+    auto& second = result.incident_second_fault.emplace();
+    second.address = 0x140001001u;
+    second.tid = 1234u;
+    second.dump_filename = "SecondFault.dmp";
+    second.dump_present = true;
+    BuildEvidenceAndSummary(result, lang);
+    Require(result.is_snapshot_like && result.second_fault_lead && result.quick_answer.case_id == "second_fault_crash" &&
+      Contains(result.quick_answer.action, L"SecondFault.dmp"), "the game-ending crash's dump leads the quick answer");
+    Require(!result.evidence.empty() && Contains(result.evidence.front().details, L"SecondFault.dmp") &&
+      !result.recommendations.empty() && Contains(result.recommendations.front(), L"SecondFault.dmp") &&
+      Contains(result.summary_sentence, en ? L"automatic freeze dump" : L"자동 프리징 덤프"),
+      "the freeze probe and the separate crash both remain in the report");
+
+    second.dump_filename.clear();
+    second.dump_present = false;
+    second.reason = "hold_expired";
+    BuildEvidenceAndSummary(result, lang);
+    Require(!result.second_fault_lead && result.quick_answer.case_id == "crash_logger_freeze_dump_exception" &&
+      !result.evidence.empty() && !result.recommendations.empty() &&
+      Contains(result.recommendations.back(), en ? L"No dump was saved" : L"덤프는 남기지 못했습니다"),
+      "a second fault without a dump remains visible without taking over the quick answer");
+  }
+}
+
 int main()
 {
   try {
     TestCrashWithHighCandidate();
+    TestCrashLoggerAutomaticFreezeExceptionAnswer();
+    TestCrashLoggerFreezeExceptionWithSecondFault();
     TestNullCallSuspectTakesTheCandidateGrade();
     TestScanSuspectBackedByAFrameIsNoNearbyClue();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
