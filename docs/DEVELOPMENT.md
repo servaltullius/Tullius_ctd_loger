@@ -289,6 +289,15 @@ Suggested checklist:
 7) Push the version tag to start the workflow. It attaches `dist/Tullius_ctd_loger_v<version>.zip` and the symbols to a draft with the resolved notes.
 8) Check the Publish job and the published stable or prerelease state.
 
+Nexus Mods 정식 릴리스 배포
+
+- 선행 0 없는 정식 태그 `vX.Y.Z`를 푸시하면 GitHub 릴리스 검증과 공개 게시가 끝난 뒤 `nexus-upload.yml`이 실행됩니다. 내려받은 ZIP과 GitHub API digest가 모두 `release` 작업에서 검증한 SHA-256과 일치해야 Nexus Mods에 올립니다. RC와 `release.yml` 리허설에서는 실행을 건너뜁니다.
+- Nexus 배포는 `servaltullius/Tullius_ctd_loger`에서 실행합니다. 관리자는 `gh secret set NEXUSMODS_API_KEY --repo servaltullius/Tullius_ctd_loger`로 앞뒤 공백 없이 키를 등록합니다. Secret이 비어 있으면 자동 배포는 경고 후 건너뛰고 수동 실행은 실패합니다.
+- 첫 실행에는 `gh workflow run nexus-upload.yml --ref main -f tag=v0.2.83 -f dry_run=true`를 사용합니다. Job summary에서 파일 그룹 ID, 이름, 최신 버전, changelog 상태와 업로드 입력값을 확인합니다. 수동 실행은 기본적으로 dry run이며 ZIP의 SHA-256을 GitHub API digest와 대조합니다. 확인한 GitHub 릴리스를 수동으로 올릴 때는 `dry_run=false`를 지정합니다.
+- `file_id`는 현재 `main` 버전이 있는 파일 그룹 하나를 조회해 정합니다. MAIN 파일을 다른 그룹으로 옮기거나 새 MAIN 그룹을 만들면 기존 그룹과 새 그룹의 카테고리를 정리하고 `dry_run`으로 대상 그룹이 맞는지 확인합니다.
+- 업로드 작업은 모드 단위로 직렬화됩니다. MAIN 그룹의 버전은 `v`·`V` 접두사와 끝의 `.0`을 무시하고 숫자로 비교합니다. 삭제된 버전은 비교와 최신 버전 표기에서 제외합니다. 더 높은 버전이 있거나 숫자로 비교할 수 없으면 실패합니다.
+- 같은 버전의 파일과 changelog가 이미 있으면 실제 실행은 조회에서 끝납니다. 파일만 게시된 상태라면 Nexus Mods에서 해당 버전의 changelog를 직접 추가합니다. changelog만 이미 있는 버전은 파일만 올립니다. 새 changelog 요약은 UTF-8 BOM을 제외한 초안 첫 줄 `# v<버전> — <요약>`에서 가져옵니다. 초안이나 요약이 없으면 경고를 남기고 `Tullius CTD Logger <버전>`을 사용합니다.
+
 Suggested release-notes flow:
 ```bash
 mkdir -p docs/release/drafts

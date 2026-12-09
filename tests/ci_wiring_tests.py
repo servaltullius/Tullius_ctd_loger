@@ -12,6 +12,9 @@ full Linux gate set. Version tags are excluded from ci.yml, so relying on a
 previous branch run would let a directly tagged commit bypass those checks.
 """
 
+from __future__ import annotations
+
+import hashlib
 import importlib.util
 import json
 import os
@@ -21,7 +24,11 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from textwrap import dedent
+from unittest.mock import Mock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -614,8 +621,8 @@ def check_release_job_hardening(failures: list[str]) -> None:
 
     release = jobs.get("release", "")
     publish = jobs.get("publish", "")
-    if set(jobs) != {"linux", "tidy", "release", "publish"}:
-        failures.append("release.yml must define linux, tidy, release and publish")
+    if set(jobs) != {"linux", "tidy", "release", "publish", "nexus"}:
+        failures.append("release.yml must define linux, tidy, release, publish and nexus")
     for name in ("linux", "tidy", "release"):
         if re.search(r"^    (needs|if):", jobs.get(name, ""), re.M):
             failures.append(f"release.yml: {name} must run independently for both push and dispatch")
@@ -667,6 +674,382 @@ def check_release_job_hardening(failures: list[str]) -> None:
         ):
             if f"build-win/bin/{pdb}" not in upload.group(1):
                 failures.append(f"release.yml symbol artifact is missing {pdb}")
+
+
+def _check_nexus_upload_scripts(lookup: str, asset: str, failures: list[str]) -> None:
+    scripts = {}
+    for name, step in (("versions", lookup), ("asset", asset)):
+        match = re.search(r"^          python3 - <<'PY'\n(.*?)^          PY$", step, re.M | re.S)
+        if match is None:
+            failures.append(f"nexus-upload.yml: missing Python for the {name} step")
+            return
+        scripts[name] = compile(dedent(match[1]), f"nexus-upload.yml/{name}", "exec")
+
+    with tempfile.TemporaryDirectory(prefix="skydiag_nexus_") as temp:
+        root = Path(temp).resolve()
+        output = root / "step-output"
+        summary = root / "step-summary"
+        tag = "v0.9.0"
+        zip_name = f"Tullius_ctd_loger_{tag}.zip"
+        zip_bytes = b"fixture release asset"
+        sha256 = hashlib.sha256(zip_bytes).hexdigest()
+        other_sha256 = hashlib.sha256(b"different asset").hexdigest()
+        mod_id = "7318624444656"
+        env = {
+            "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "servaltullius/Tullius_ctd_loger",
+            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(root),
+            "RELEASE_TAG": tag, "EXPECTED_SHA256": sha256.upper(), "NEXUS_MOD_ID": mod_id,
+            "NEXUSMODS_API_KEY": "mock-key", "DRY_RUN": "false", "NEXUS_CATEGORY": "main",
+            "FILE_ID": "main-file", "GROUP_NAME": '"Main"', "LATEST_VERSION": '"0.9.0"',
+            "VERSION_STATUS": "exists", "CHANGELOG_STATUS": "missing",
+            "NEXUS_ARCHIVE_EXISTING_VERSION": "true", "NEXUS_UPDATE_MOD_VERSION": "true",
+            "NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD": "true", "NEXUS_SHOW_REQUIREMENTS_POP_UP": "true",
+        }
+
+        def run_step(name, label, overrides, error):
+            output.unlink(missing_ok=True)
+            summary.unlink(missing_ok=True)
+            console = StringIO()
+            exit_code = None
+            with patch.dict(os.environ, {**env, **overrides}), redirect_stdout(console):
+                try:
+                    exec(scripts[name], {})
+                except SystemExit as exc:
+                    exit_code = exc.code
+            if exit_code not in (None, 0):
+                if error is None or error not in str(exit_code) or output.exists():
+                    failures.append(f"nexus-upload.yml: {label} stopped unexpectedly: {exit_code}")
+            elif error is not None:
+                failures.append(f"nexus-upload.yml: {label} should fail with {error!r}")
+            log = console.getvalue()
+            if "mock-key" in log or "mock-key" in str(exit_code):
+                failures.append(f"nexus-upload.yml: {label} logged the Nexus credential")
+            lines = output.read_text(encoding="utf-8").splitlines() if output.exists() else []
+            return lines, log
+
+        def file_version(version, category="main", uploaded_at="2026-12-10T00:00:00+00:00"):
+            return {"version": version, "category": category, "uploaded_at": uploaded_at}
+
+        def changelog_page(entries, *, page=1, total=None):
+            return {
+                "data": entries,
+                "meta": {"page": page, "page_size": 100, "total_count": len(entries) if total is None else total},
+            }
+
+        match_count = object()
+
+        def check_lookup(label, versions=(), *, pages=None, count=match_count, overrides=None, error=None, outputs=(),
+                         no_lookup=False):
+            mod_path = f"/v3/mods/{mod_id}"
+            group = {"id": "main-file", "name": "Main", "is_active": True}
+            if count is not None:
+                group["versions_count"] = len(versions) if count is match_count else count
+            responses = {
+                f"{mod_path}/files": {"data": {"mod_files": [group]}},
+                "/v3/mod-files/main-file/versions": {"data": {"versions": list(versions)}},
+            }
+            if pages is None:
+                pages = (changelog_page([]),)
+            for page, body in enumerate(pages, 1):
+                responses[f"{mod_path}/changelogs?page={page}&page_size=100"] = body
+
+            connection = Mock()
+
+            def request(method, path, *, headers):
+                if method != "GET" or headers.get("apikey") != "mock-key":
+                    raise AssertionError("Expected an authenticated Nexus GET")
+                connection.getresponse.return_value = Mock(status=200, read=lambda: json.dumps(responses[path]).encode())
+
+            connection.request.side_effect = request
+            with patch("http.client.HTTPSConnection", return_value=connection) as connect:
+                lines, _ = run_step("versions", label, overrides or {}, error)
+            if no_lookup and connect.called:
+                failures.append(f"nexus-upload.yml: {label} must stop before contacting Nexus")
+            if any(line not in lines for line in outputs):
+                failures.append(f"nexus-upload.yml: {label} must report {outputs!r}")
+
+        same = file_version("0.9.0")
+        older = file_version("0.8.0")
+        newer = file_version("0.10.0", "archived")
+        entry = {"version": "0.9.0", "entries": ["Published changes"]}
+        check_lookup("new version", [older], count=1, outputs=("status=available", "changelog_status=missing"))
+        check_lookup("newer archived version", [older, newer], error="newer version 0.10.0")
+        check_lookup("newer with a version prefix", [older, file_version("v0.10.0.0", "archived")],
+                     error="newer version v0.10.0.0")
+        check_lookup("same version alongside a newer version", [same, newer], pages=(changelog_page([entry]),),
+                     error="newer version 0.10.0")
+        check_lookup("incomparable version", [older, file_version("0.10.0-beta", "archived")], error="Cannot compare")
+        check_lookup("incomplete version list", [older], count=2, error="versions_count")
+        check_lookup("missing versions_count", [older], count=None, error="integer versions_count")
+        for count in ("1", 1.0, True):
+            check_lookup(f"invalid versions_count {count!r}", [older], count=count, error="integer versions_count")
+        removed_at = "2026-12-11T00:00:00+00:00"
+        check_lookup("removed versions excluded from comparison and latest display",
+                     [older, file_version("0.9.0", "removed", removed_at),
+                      file_version("0.10.0", "removed", removed_at)], count=3,
+                     outputs=("status=available", 'latest_version="0.8.0"'))
+        check_lookup("empty automatic hash", [older], overrides={"EXPECTED_SHA256": "", "NEXUSMODS_API_KEY": ""},
+                     error="expected_sha256 is required", no_lookup=True)
+        check_lookup("malformed expected hash", [older], overrides={"EXPECTED_SHA256": "z" * 64}, error="hexadecimal")
+        check_lookup("automatic run without a Nexus key", overrides={"NEXUSMODS_API_KEY": ""},
+                     outputs=("status=missing_key",), no_lookup=True)
+        check_lookup("manual run without a Nexus key", overrides={"GITHUB_EVENT_NAME": "workflow_dispatch",
+                                                                  "NEXUSMODS_API_KEY": ""},
+                     error="required for a manual run", no_lookup=True)
+        check_lookup("automatic run from a fork", overrides={"GITHUB_REPOSITORY": "example/fork"},
+                     error="restricted to servaltullius/Tullius_ctd_loger", no_lookup=True)
+        check_lookup("manual run from a fork", overrides={"GITHUB_REPOSITORY": "example/fork",
+                                                           "GITHUB_EVENT_NAME": "workflow_dispatch"},
+                     error="restricted to servaltullius/Tullius_ctd_loger", no_lookup=True)
+        for key in (" mock-key", "mock-key\t"):
+            check_lookup("Nexus key with surrounding whitespace", overrides={"NEXUSMODS_API_KEY": key},
+                         error="leading or trailing whitespace", no_lookup=True)
+        for part in ("v00.9.0", "v0.09.0", "v0.9.00"):
+            check_lookup("stable tag with leading zero", overrides={"RELEASE_TAG": part}, error="stable release tag",
+                         no_lookup=True)
+        invalid_dry_runs = ("", "null", "False", '"false"')
+        for value in invalid_dry_runs:
+            check_lookup("non-boolean dry run input", overrides={"DRY_RUN": value},
+                         error="DRY_RUN must be the boolean true or false", no_lookup=True)
+        other_entries = [{"version": f"0.8.{patch_version}", "entries": ["Older changes"]} for patch_version in range(100)]
+        check_lookup("existing version with a changelog on page two", [same],
+                     pages=(changelog_page(other_entries, total=101), changelog_page([entry], page=2, total=101)),
+                     outputs=("status=exists", "changelog_status=present"))
+        check_lookup("equivalent prefixed version with trailing zero", [file_version("V0.9.0.0")],
+                     pages=(changelog_page([entry]),), outputs=("status=exists", "changelog_status=present"))
+        for changelog_version, status in (("v0.9.0", "present"), ("v0.9.0.0", "missing"), ("V0.9.0", "missing")):
+            check_lookup(f"new file with changelog {changelog_version!r}", [older],
+                         pages=(changelog_page([dict(entry, version=changelog_version)]),),
+                         outputs=("status=available", f"changelog_status={status}"))
+        empty = {"version": "0.9.0", "entries": []}
+        check_lookup("existing version missing a changelog", [same], pages=(changelog_page([empty]),),
+                     error="Add it manually on Nexus Mods")
+        check_lookup("dry run with a missing changelog", [same], pages=(changelog_page([]),),
+                     overrides={"GITHUB_EVENT_NAME": "workflow_dispatch", "EXPECTED_SHA256": "", "DRY_RUN": "true"},
+                     outputs=("status=exists", "changelog_status=missing"))
+        check_lookup("malformed changelog response", [same], pages=({"data": []},), error="Unexpected Nexus changelog")
+
+        def check_asset(label, digest, content=zip_bytes, *, overrides=None, error=None):
+            filename = root / zip_name
+            filename.unlink(missing_ok=True)
+            release = {"tag_name": tag, "draft": False, "prerelease": False,
+                       "assets": [{"name": zip_name, "digest": f"sha256:{digest}"}]}
+            with patch("subprocess.check_output", return_value=json.dumps(release).encode()), patch(
+                "subprocess.run", side_effect=lambda args, check: Path(args[-1]).write_bytes(content)
+            ):
+                lines, log = run_step("asset", label, overrides or {}, error)
+            if error is None and f"filename={filename}" not in lines:
+                failures.append(f"nexus-upload.yml: {label} must prepare the verified ZIP")
+            return lines, log
+
+        previous_dir = Path.cwd()
+        os.chdir(root)
+        try:
+            draft = Path("docs/release/drafts") / f"{tag}.md"
+            draft.parent.mkdir(parents=True)
+            draft.write_text(f"# {tag} — Fixture notes\n", encoding="utf-8")
+            mismatch = "does not match the verified release SHA-256"
+            check_asset("case-insensitive hash match", sha256.upper())
+            check_asset("API digest mismatch", other_sha256, error=mismatch)
+            check_asset("downloaded ZIP mismatch", sha256, b"different asset", error=mismatch)
+            check_asset("replaced ZIP and matching API digest", other_sha256, b"different asset", error=mismatch)
+            for value in invalid_dry_runs:
+                check_asset("non-boolean dry run input", sha256, overrides={"DRY_RUN": value},
+                            error="DRY_RUN must be the boolean true or false")
+            lines, _ = check_asset("skip existing changelog when adding the file", sha256,
+                                   overrides={"CHANGELOG_STATUS": "present", "VERSION_STATUS": "available"})
+            if "changelog=" not in lines or any(line.startswith("changelog<<") for line in lines):
+                failures.append("nexus-upload.yml: a pre-existing changelog must produce an empty action input")
+            manual = {"GITHUB_EVENT_NAME": "workflow_dispatch", "EXPECTED_SHA256": "", "DRY_RUN": "true"}
+            check_asset("manual API digest mismatch", other_sha256, overrides=manual, error="digest mismatch")
+            check_asset("manual API digest match", sha256, overrides=manual)
+            preview = summary.read_text(encoding="utf-8") if summary.exists() else ""
+            if not all(marker in preview for marker in (
+                '"changelog_status": "missing"', "`primary_mod_manager_download` is omitted",
+                "carry over", "GitHub API digest only",
+            )) or '"primary_mod_manager_download":' in preview:
+                failures.append("nexus-upload.yml: dry run must describe changelog status, digest and inherited default")
+
+            draft.write_text(f"# {tag} — BOM summary\n", encoding="utf-8-sig")
+            lines, log = check_asset("draft with a BOM", sha256)
+            if "BOM summary" not in lines or "::warning::" in log:
+                failures.append("nexus-upload.yml: the draft summary must accept a UTF-8 BOM")
+
+            draft.write_text(f"# {tag} - legacy title\n", encoding="utf-8")
+            for label in ("unexpected draft title", "missing draft"):
+                lines, log = check_asset(label, sha256)
+                if f"Tullius CTD Logger {tag[1:]}" not in lines or "::warning::" not in log:
+                    failures.append(f"nexus-upload.yml: {label} must warn and use the display name as the summary")
+                draft.unlink(missing_ok=True)
+        finally:
+            os.chdir(previous_dir)
+
+
+def _workflow_fields(text: str, indent: int) -> dict[str, str]:
+    """Read a level of the repo's block-style workflow mappings by key."""
+    field = re.compile(rf"^ {{{indent}}}(['\"]?)([A-Za-z0-9_-]+)\1[ \t]*:[ \t]*(.*)$")
+    fields: dict[str, list[str]] = {}
+    current = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = field.fullmatch(line)
+        if match:
+            current = match[2]
+            if current in fields:
+                raise ValueError(f"duplicate workflow key {current!r}")
+            fields[current] = [match[3].split(" #", 1)[0].rstrip()]
+        elif current is not None and line.startswith(" " * (indent + 1)):
+            fields[current].append(line)
+        else:
+            current = None
+    return {key: "\n".join(lines).strip("\n") for key, lines in fields.items()}
+
+
+def _workflow_steps(text: str) -> list[str]:
+    return [f"        {step}" for step in re.split(r"^      - ", text, flags=re.M)[1:]]
+
+
+def check_nexus_upload_wiring(failures: list[str]) -> None:
+    secret = "NEXUSMODS_API_KEY"
+    expressions = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.S)
+    # A bare secrets context, including toJSON(secrets), can expose the key too.
+    secret_access = re.compile(
+        r"""(?<![\w.])secrets\b(?:\s*\.\s*([\w-]+)|\s*\[\s*['"]([\w-]+)['"]\s*\])?""", re.I
+    )
+
+    def secret_refs(text):
+        return sum(
+            (access[1] or access[2] or secret).upper() == secret
+            for expr in expressions.findall(text)
+            for access in secret_access.finditer(expr)
+        )
+
+    def is_direct_secret(value):
+        expr = expressions.fullmatch(value)
+        access = secret_access.fullmatch(expr[1]) if expr else None
+        return access is not None and (access[1] or access[2] or "").upper() == secret
+
+    def normalize_scalar(value):
+        value = re.sub(r"^>(?:[+-][1-9]?|[1-9][+-]?)?\n", "", value)
+        return " ".join(value.split())
+
+    release_workflow = _read(WORKFLOWS / "release.yml")
+    release_jobs = _job_blocks(release_workflow)
+    caller = _workflow_fields(release_jobs.get("nexus", ""), 4)
+    caller_inputs = _workflow_fields(caller.get("with", ""), 6)
+    if (caller.get("needs") != "[release, publish]"
+            or caller.get("if") != "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+                                   " && !contains(github.ref_name, '-')"
+            or caller.get("uses") != "./.github/workflows/nexus-upload.yml"
+            or caller_inputs.get("tag") != "${{ github.ref_name }}"
+            or caller_inputs.get("expected_sha256") != "${{ needs.release.outputs.public_sha256 }}"
+            or "dry_run" in caller_inputs):
+        failures.append("release.yml must call Nexus after stable publish with the verified hash and default dry_run")
+    forwarded = _workflow_fields(caller.get("secrets", ""), 6)
+    if (set(forwarded) != {secret} or not is_direct_secret(forwarded.get(secret, ""))
+            or secret_refs(release_workflow) != 1
+            or re.search(r"^    (?:secrets|'secrets'|\"secrets\") *: *inherit\b", release_workflow, re.M)):
+        failures.append("release.yml must give the Nexus secret only to the nexus job by name")
+    release = _workflow_fields(release_jobs.get("release", ""), 4)
+    outputs = _workflow_fields(release.get("outputs", ""), 6)
+    readback = next((step for step in (_workflow_fields(block, 8) for block in _workflow_steps(release.get("steps", "")))
+                     if step.get("id") == "public_readback"), {})
+    if (outputs.get("public_sha256") != "${{ steps.public_readback.outputs.public_sha256 }}"
+            or readback.get("name") != "Verify public release readback"
+            or '"public_sha256=$publicHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8'
+            not in readback.get("run", "")):
+        failures.append("release.yml must expose the verified readback SHA-256 as a release job output")
+
+    path = WORKFLOWS / "nexus-upload.yml"
+    if not path.is_file():
+        failures.append("nexus-upload.yml is missing")
+        return
+    workflow = _read(path)
+    top = _workflow_fields(workflow, 0)
+    triggers = _workflow_fields(top.get("on", ""), 2)
+    if set(triggers) != {"workflow_call", "workflow_dispatch"}:
+        failures.append("nexus-upload.yml may only run by workflow_call or workflow_dispatch")
+    reusable = _workflow_fields(triggers.get("workflow_call", ""), 4)
+    declared_secrets = _workflow_fields(reusable.get("secrets", ""), 6)
+    if _workflow_fields(declared_secrets.get(secret, ""), 8).get("required") != "false":
+        failures.append("nexus-upload.yml must accept an optional named secret from release.yml")
+    manual = _workflow_fields(triggers.get("workflow_dispatch", ""), 4)
+    for trigger, fields, default in (("workflow_call", reusable, "false"), ("workflow_dispatch", manual, "true")):
+        inputs = _workflow_fields(fields.get("inputs", ""), 6)
+        dry_run = _workflow_fields(inputs.get("dry_run", ""), 8)
+        if dry_run.get("type") != "boolean" or dry_run.get("default") != default:
+            failures.append(f"nexus-upload.yml must default {trigger} boolean dry_run to {default}")
+    reusable_inputs = _workflow_fields(reusable.get("inputs", ""), 6)
+    expected = _workflow_fields(reusable_inputs.get("expected_sha256", ""), 8)
+    env = _workflow_fields(top.get("env", ""), 2)
+    if (expected.get("type") != "string" or expected.get("required") != "false"
+            or env.get("EXPECTED_SHA256") != "${{ inputs.expected_sha256 }}"
+            or env.get("DRY_RUN") != "${{ toJSON(inputs.dry_run) }}"):
+        failures.append("nexus-upload.yml must give the Python steps the expected hash and type-preserving dry-run flag")
+    if _workflow_fields(top.get("permissions", ""), 2) != {"contents": "read"}:
+        failures.append("nexus-upload.yml workflow permissions must be exactly contents: read")
+    if re.search(r"^ +(?:- +)?(?:permissions|'permissions'|\"permissions\") *:", top.get("jobs", ""), re.M):
+        failures.append("nexus-upload.yml jobs and steps must inherit the workflow permissions")
+    jobs = _workflow_fields(top.get("jobs", ""), 2)
+    if set(jobs) != {"upload"}:
+        failures.append("nexus-upload.yml must define only the upload job")
+    job = _workflow_fields(jobs.get("upload", ""), 4)
+    concurrency = _workflow_fields(job.get("concurrency", ""), 6)
+    dry_run = "format('{0}', inputs.dry_run)"
+    group = ("${{ " + dry_run + " == 'false' && 'nexus-upload-7318624444656'"
+             " || format('nexus-dry-run-{0}', github.run_id) }}")
+    if ("concurrency" in top or set(concurrency) != {"group", "cancel-in-progress"}
+            or normalize_scalar(concurrency.get("group", "")) != group
+            or concurrency.get("cancel-in-progress") != "false"):
+        failures.append("nexus-upload.yml must serialize actual uploads and give each dry run its own job-level group")
+
+    steps = _workflow_steps(job.get("steps", ""))
+    if len(steps) != 4:
+        failures.append("nexus-upload.yml must run lookup, checkout, asset verification and upload in order")
+        return
+    lookup, checkout, asset, upload = (_workflow_fields(step, 8) for step in steps)
+    if (lookup.get("id") != "versions" or "if" in lookup or asset.get("id") != "asset"
+            or not checkout.get("uses", "").startswith("actions/checkout@")):
+        failures.append("nexus-upload.yml must run lookup, checkout, asset verification and upload in order")
+    if re.fullmatch(r"Nexus-Mods/upload-action@[0-9a-f]{40}", upload.get("uses", "")) is None:
+        failures.append("nexus-upload.yml must pin the official upload action to a full commit SHA")
+    protected_env = {"EXPECTED_SHA256", "DRY_RUN", "RELEASE_TAG", "NEXUS_MOD_ID"}
+    for step in (lookup, checkout, asset, upload):
+        block = step.get("env", "")
+        if not block or block == "{}":
+            continue
+        indent = len(block) - len(block.lstrip(" "))
+        step_env = _workflow_fields(block, indent) if indent else {}
+        if not step_env:
+            failures.append("nexus-upload.yml step env must use block mappings so overrides can be checked")
+            continue
+        overrides = protected_env.intersection(step_env)
+        if overrides:
+            failures.append(f"nexus-upload.yml step {step.get('name')!r} must inherit {', '.join(sorted(overrides))}")
+    lookup_env = _workflow_fields(lookup.get("env", ""), 10)
+    upload_inputs = _workflow_fields(upload.get("with", ""), 10)
+    if (secret_refs(workflow) != 2 or not is_direct_secret(lookup_env.get(secret, ""))
+            or not is_direct_secret(upload_inputs.get("api_key", ""))):
+        failures.append("nexus-upload.yml may give the Nexus secret only to the lookup and upload steps")
+    available = "steps.versions.outputs.status == 'available'"
+    prepare = f"{available} || (steps.versions.outputs.status == 'exists' && {dry_run} == 'true')"
+    for label, step, condition in (
+        ("checkout", checkout, prepare),
+        ("asset verification", asset, prepare),
+        ("upload", upload, f"{available} && {dry_run} == 'false'"),
+    ):
+        actual = normalize_scalar(step.get("if", ""))
+        wrapped = expressions.fullmatch(actual)
+        if (wrapped[1] if wrapped else actual) != condition:
+            failures.append(f"nexus-upload.yml must enforce the lookup and dry-run conditions at {label}")
+    asset_env = _workflow_fields(asset.get("env", ""), 10)
+    if (asset_env.get("CHANGELOG_STATUS") != "${{ steps.versions.outputs.changelog_status }}"
+            or upload_inputs.get("changelog") != "${{ steps.asset.outputs.changelog }}"):
+        failures.append("nexus-upload.yml must pass the lookup's changelog result through to the action input")
+    if "primary_mod_manager_download" in upload_inputs:
+        failures.append("nexus-upload.yml must let Nexus inherit the existing default download setting")
+    _check_nexus_upload_scripts(steps[0], steps[2], failures)
 
 
 def check_dump_stress_repeats_only_after_a_build(failures: list[str]) -> None:
@@ -919,6 +1302,7 @@ def main() -> int:
     check_workflows_are_pinned_and_bounded(failures)
     check_windows_setup_action(failures)
     check_release_job_hardening(failures)
+    check_nexus_upload_wiring(failures)
     check_apt_installs_are_bounded(failures)
 
     if failures:
