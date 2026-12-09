@@ -53,6 +53,9 @@ using RaiseUncaughtFn = DWORD (*)(DWORD);
 RaiseUncaughtFn g_raiseUncaught = nullptr;
 using CallGameCodeFn = int (*)(int (*)());
 CallGameCodeFn g_callGameCode = nullptr;
+using RunOnOwnThreadFn = BOOL (*)(void (*)());
+RunOnOwnThreadFn g_runOnCrashLoggerThread = nullptr;
+DWORD g_crashLoggerThreadTid = 0;
 
 void Require(bool condition, const char* message)
 {
@@ -591,6 +594,130 @@ void TestFaultWithoutCrashLoggerFramesIsRecordedItself(skydiag::SharedLayout* sh
     shm->header.crash.exception_code == EXCEPTION_ACCESS_VIOLATION,
     "a fault with no CrashLogger frame above it must not be replaced by a kept C++ throw");
   Require(shm->header.crash.faulting_tid == tid, "the faulting thread must be recorded");
+}
+
+// ADR-0045, field case (2026-12-09, Crash Logger 1.29.0): its freeze dump
+// thread threw a C++ exception of its own (kept), and Crash Logger's code
+// raised again while that one was dispatched. The kept throw was recorded as
+// a crash, once per freeze dump.
+void TestKeptThrowOnCrashLoggerThreadIsNotRecorded(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  Require(g_runOnCrashLoggerThread([] { RaiseGameThrowReportedByCrashLogger(); }) != FALSE,
+    "could not run on the fake Crash Logger's thread");
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled(),
+    "a throw kept on Crash Logger's own thread was recorded when Crash Logger's code raised");
+
+  // On a thread of the game's, Crash Logger is reporting that throw.
+  std::thread([] { RaiseGameThrowReportedByCrashLogger(); }).join();
+  Require(CrashSeq(shm) == seq + 2u && shm->header.crash.exception_code == kCppException && IsCrashEventSignaled(),
+    "the game thread's throw that Crash Logger reports was lost");
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+}
+
+// ADR-0045: Crash Logger's probe faulting on its own thread while a
+// breakpoint it threw there is dispatched does not record that breakpoint.
+void TestKeptBreakpointOnCrashLoggerThreadIsNotRecordedByItsProbe(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  Require(g_runOnCrashLoggerThread([] { BreakpointReportedByCrashLogger(); }) != FALSE,
+    "could not run on the fake Crash Logger's thread");
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled(),
+    "a breakpoint kept on Crash Logger's own thread was recorded when its probe faulted");
+}
+
+__declspec(noinline) int ProbeFromDeeperFrame()
+{
+  volatile unsigned char deeper[512];
+  deeper[0] = 0;
+  return g_probe() + deeper[0];
+}
+
+// ADR-0045 (re-review): a breakpoint kept on Crash Logger's own thread and
+// already handled leaves its CONTEXT behind; a later probe fault deeper on
+// that thread is judged by its own, live chain.
+void TestHandledBreakpointOnCrashLoggerThreadIsNotRecordedByALaterProbe(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  Require(g_runOnCrashLoggerThread([] {
+    HandledBreakpoint();
+    ProbeFromDeeperFrame();
+  }) != FALSE, "could not run on the fake Crash Logger's thread");
+  Require(CrashSeq(shm) == seq && !IsCrashEventSignaled(),
+    "a handled breakpoint on Crash Logger's own thread was recorded when a later probe faulted");
+}
+
+int ReturnZero()
+{
+  return 0;
+}
+
+// Its locals are not set, so they hold what an earlier call on this thread
+// left in that part of the stack.
+__declspec(noinline) void ThrowReportedByCrashLoggerOverReusedStack()
+{
+  volatile unsigned char reused[2048];
+  reused[0] = reused[sizeof(reused) - 1u];
+  RaiseGameThrowReportedByCrashLogger();
+}
+
+// ADR-0045 (review): a game thread that once called into Crash Logger near its
+// stack base keeps that return address in stack memory its later frames
+// reuse. Only the live call chain counts, so Crash Logger reporting this
+// thread's throw still records it.
+void TestStaleCrashLoggerAddressOnGameThreadIsNotOwnership(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  std::thread([] {
+    g_callGameCode(ReturnZero);
+    ThrowReportedByCrashLoggerOverReusedStack();
+  }).join();
+  Require(CrashSeq(shm) == seq + 2u && shm->header.crash.exception_code == kCppException && IsCrashEventSignaled(),
+    "a stale Crash Logger return address made a game thread's reported throw look like Crash Logger's own");
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+}
+
+// ADR-0045: a fault recorded on one of Crash Logger's own threads is still
+// recorded, and marked for the helper just before its Crash event.
+void TestFaultOnCrashLoggerThreadIsMarked(skydiag::SharedLayout* shm)
+{
+  const auto markerType = static_cast<std::uint16_t>(skydiag::EventType::kCrashOnCrashLoggerThread);
+  const auto crashType = static_cast<std::uint16_t>(skydiag::EventType::kCrash);
+  const auto eventBack = [shm](std::uint32_t back) -> const skydiag::BlackboxEvent& {
+    return shm->events[(shm->header.write_index - back) % shm->header.capacity];
+  };
+
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  auto seq = CrashSeq(shm);
+  Require(g_runOnCrashLoggerThread([] {
+    g_crashLoggerThreadTid = GetCurrentThreadId();
+    FaultInGameCode();
+  }) != FALSE, "could not run on the fake Crash Logger's thread");
+  Require(CrashSeq(shm) == seq + 2u && IsCrashEventSignaled() &&
+    shm->header.crash.faulting_tid == g_crashLoggerThreadTid,
+    "a fault on Crash Logger's own thread must still be recorded");
+  const auto& crash = eventBack(1u);
+  const auto& marker = eventBack(2u);
+  Require(crash.type == crashType && marker.type == markerType && marker.tid == g_crashLoggerThreadTid &&
+    marker.payload.a == EXCEPTION_ACCESS_VIOLATION && marker.payload.b == crash.payload.b,
+    "the fault on Crash Logger's own thread was not marked just before its Crash event");
+
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  seq = CrashSeq(shm);
+  std::thread([] { FaultInGameCode(); }).join();
+  Require(CrashSeq(shm) == seq + 2u && eventBack(1u).type == crashType && eventBack(2u).type != markerType,
+    "a game thread's fault must not be marked as Crash Logger's");
+  ResetEvent(skydiag::plugin::GetCrashEvent());
 }
 
 // Child processes: an unhandled exception ends the process, so these run in a
@@ -3059,8 +3186,10 @@ int main(int argc, char** argv)
     g_raise = reinterpret_cast<RaiseFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerRaise"));
     g_raiseUncaught = reinterpret_cast<RaiseUncaughtFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerRaiseUncaught"));
     g_hardwareFault = reinterpret_cast<ProbeFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerHardwareFault"));
-    Require(g_raise != nullptr && g_raiseUncaught != nullptr && g_hardwareFault != nullptr,
-      "missing fake Crash Logger fault exports");
+    g_runOnCrashLoggerThread =
+      reinterpret_cast<RunOnOwnThreadFn>(GetProcAddress(crashLogger, "SkydiagFakeCrashLoggerRunOnOwnThread"));
+    Require(g_raise != nullptr && g_raiseUncaught != nullptr && g_hardwareFault != nullptr &&
+      g_runOnCrashLoggerThread != nullptr, "missing fake Crash Logger fault exports");
 
     // For the failure messages only (DescribeHost), so it may fail. Before the
     // plugin's handlers are installed (see the function).
@@ -3084,6 +3213,11 @@ int main(int argc, char** argv)
     TestCrashLoggerSideFaultRecordsTheExceptionItReports(shm);
     TestFaultWithoutCrashLoggerFramesIsRecordedItself(shm);
     TestCrashLoggerSoftwareException(shm);
+    TestKeptThrowOnCrashLoggerThreadIsNotRecorded(shm);
+    TestKeptBreakpointOnCrashLoggerThreadIsNotRecordedByItsProbe(shm);
+    TestHandledBreakpointOnCrashLoggerThreadIsNotRecordedByALaterProbe(shm);
+    TestStaleCrashLoggerAddressOnGameThreadIsNotOwnership(shm);
+    TestFaultOnCrashLoggerThreadIsMarked(shm);
     TestCrashLoggerUnhandledHardwareFault(shm, RangeOf(crashLogger));
     TestCrashLoggerUnhandledSoftwareFault(shm);
     TestCrashLoggerUnhandledSoftwareFaultAtLowStack(shm);

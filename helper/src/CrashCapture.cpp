@@ -1622,6 +1622,45 @@ skydiag::ForcedCloseMatch FindForcedCloseInSnapshot(
   return scanner.Result();
 }
 
+bool IsCrashOnCrashLoggerThreadInSnapshot(
+  const skydiag::SharedLayout* snapshot,
+  std::size_t snapshotBytes,
+  const CrashEventInfo& info) noexcept
+{
+  if (!snapshot || snapshotBytes < sizeof(skydiag::SharedLayout) || snapshot->header.magic != skydiag::kMagic ||
+      info.faultingTid == 0u) {
+    return false;
+  }
+  std::uint32_t capacity = snapshot->header.capacity;
+  if (capacity == 0u || capacity > skydiag::kEventCapacity) {
+    capacity = skydiag::kEventCapacity;
+  }
+  // The two events are pushed back to back; other threads' events may fall
+  // between them, but not many.
+  constexpr std::uint32_t kMaxEventsBack = 512u;
+  const std::uint32_t writeIndex = snapshot->header.write_index;
+  const std::uint32_t available = writeIndex > capacity ? capacity : writeIndex;
+  const std::uint32_t scan = available > kMaxEventsBack ? kMaxEventsBack : available;
+  bool sawCrash = false;
+  for (std::uint32_t back = 1u; back <= scan; ++back) {
+    const auto& event = snapshot->events[(writeIndex - back) % capacity];
+    // The snapshot marks an entry it could not copy stably with an odd seq.
+    if ((event.seq & 1u) != 0u || event.tid != info.faultingTid ||
+        event.payload.a != info.exceptionCode || event.payload.b != info.exceptionAddr) {
+      continue;
+    }
+    if (event.type == static_cast<std::uint16_t>(skydiag::EventType::kCrash)) {
+      if (sawCrash) {
+        return false;
+      }
+      sawCrash = true;
+    } else if (event.type == static_cast<std::uint16_t>(skydiag::EventType::kCrashOnCrashLoggerThread)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 CrashEventInfo ExtractCrashInfo(const skydiag::SharedHeader* shm) noexcept
 {
   if (!shm) {
@@ -2405,11 +2444,18 @@ void ReleaseFilteredCrashDump(
     if (verdict != FilterVerdict::kRetryNewerCrash) {
       NoteReleasedCrash(
         *crashState, info.crashSeq, ReleasedCrashOrigin::kOther,
-        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered, ReleasedCrashWindow::kOutsideThreadDump);
+        /*onBriefHeartbeat=*/verdict == FilterVerdict::kDeleteRecovered,
+        info.onCrashLoggerThread ? ReleasedCrashWindow::kCrashLoggerThread : ReleasedCrashWindow::kOutsideThreadDump);
       crashState->releasedForcedClose = forcedClose;
+      if (info.onCrashLoggerThread) {
+        crashState->releasedCrashEventFileTimeUtc = info.receivedFileTimeUtc;
+      }
     }
     if (holdReleasedDump) {
       NoteRecoveredFault(&crashState->recoveredFaults, info.exceptionCode, info.exceptionAddr);
+      if (info.onCrashLoggerThread) {
+        NoteRecoveredFault(&crashState->crashLoggerThreadRecoveredFaults, info.exceptionCode, info.exceptionAddr);
+      }
       crashState->releasedDumpPath = heldDumpPath;
       crashState->releasedDumpExceptionCode = info.exceptionCode;
       crashState->releasedDumpExceptionAddr = info.exceptionAddr;
@@ -2507,7 +2553,13 @@ bool HandleCrashEventTick(
     dumpSnapshotBytes = stableSnapshot.size();
   }
 
-  const auto info = ExtractCrashInfo(dumpSnapshot ? &dumpSnapshot->header : nullptr);
+  auto info = ExtractCrashInfo(dumpSnapshot ? &dumpSnapshot->header : nullptr);
+  info.onCrashLoggerThread = IsCrashOnCrashLoggerThreadInSnapshot(dumpSnapshot, dumpSnapshotBytes, info);
+  {
+    FILETIME received{};
+    GetSystemTimeAsFileTime(&received);
+    info.receivedFileTimeUtc = (static_cast<std::uint64_t>(received.dwHighDateTime) << 32) | received.dwLowDateTime;
+  }
   if (!IsCommittedCrashSequence(info.crashSeq)) {
     AppendLogLine(
       outBase,
@@ -2558,7 +2610,26 @@ bool HandleCrashEventTick(
   bool exitedBeforeDump = false;
   bool checkedRecoveryBeforeDump = false;
   bool interruptedForSecondFault = false;
-  switch (CheckCrashLoggerThreadDumpWindow(
+  // ADR-0045: its handler may hold this thread past any check here, and then
+  // end the game; only a dump written now can show what happened. Bounded, so
+  // a thread that keeps faulting gets the usual checks.
+  const bool crashLoggerThreadDumpFirst = info.onCrashLoggerThread && crashState &&
+    crashState->crashLoggerThreadDumpsFirst < kCrashLoggerThreadDumpFirstLimit &&
+    RecoveredFaultCount(crashState->crashLoggerThreadRecoveredFaults, info.exceptionCode, info.exceptionAddr) == 0u;
+  if (info.onCrashLoggerThread && !crashLoggerThreadDumpFirst) {
+    AppendLogLine(
+      outBase,
+      L"This exception is on one of Crash Logger's own threads, but such exceptions were already dumped first "
+      L"this session or this one was handled before; checking it as usual.");
+  }
+  if (crashLoggerThreadDumpFirst) {
+    ++crashState->crashLoggerThreadDumpsFirst;
+    AppendLogLine(
+      outBase,
+      L"This exception is on one of Crash Logger's own threads (its freeze dump or its workers); writing the "
+      L"crash dump first, as Crash Logger may end the game after it. If the game keeps running, the dump is held "
+      L"for " + std::to_wstring(kCrashLoggerThreadFaultHoldMs / 1000u) + L" s.");
+  } else switch (CheckCrashLoggerThreadDumpWindow(
     cfg, proc, outBase, info, dumpSnapshot, dumpSnapshotBytes, forcedClose, crashState, &secondFault)) {
     case ThreadDumpWindowOutcome::kReleased:
       // Released without a dump: the exit path would take an older held dump

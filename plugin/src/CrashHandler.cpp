@@ -590,12 +590,16 @@ bool TryPublishThreadKeptException(
   return published;
 }
 
+bool IsKeptExceptionOnCrashLoggerThread(const KeptException& kept, const CONTEXT& fault, DWORD faultCode) noexcept;
+
 // Handles a fatal-code exception inside CrashLogger (see ClassifyCrashLoggerFault):
 // records the kept exception CrashLogger is reporting, if any. Returns false
 // when the exception should be ignored. On success the incident is frozen.
 bool TryPublishKeptExceptionForCrashLoggerFault(
   skydiag::SharedLayout* shm,
   std::uintptr_t exceptionAddress,
+  const CONTEXT& fault,
+  DWORD faultCode,
   DWORD* outCode,
   std::uint64_t* outAddress) noexcept
 {
@@ -611,7 +615,8 @@ bool TryPublishKeptExceptionForCrashLoggerFault(
                keptTid != 0u,
                keptTid == tid,
                IsKeptExceptionCurrent(kept.qpc.load(std::memory_order_relaxed), KeptExceptionMaxAgeQpc(shm))) ==
-             CrashLoggerFaultAction::kRecordKeptException;
+               CrashLoggerFaultAction::kRecordKeptException &&
+             !IsKeptExceptionOnCrashLoggerThread(kept, fault, faultCode);
     },
     outCode,
     outAddress);
@@ -652,6 +657,171 @@ bool IsCrashLoggerReportingKeptException(std::uintptr_t faultSp, const KeptExcep
   return false;
 }
 
+// ADR-0045: unwinds this thread's live call chain from `start` and reports
+// whether a frame that IsCrashLoggerThreadOuterFrame counts returns into
+// Crash Logger code. Only the first frame may lack unwind data (a leaf such
+// as memcpy); past it the walk stops there, so it never reads stack words
+// that are not return addresses. Called under GuardedCrashLoggerThreadCheck.
+__declspec(noinline) bool UnwindReachesCrashLoggerThreadBase(
+  const CONTEXT& start,
+  std::uintptr_t fromSp,
+  std::uintptr_t stackLow,
+  std::uintptr_t stackBase,
+  CrashHandlerModuleRange crashLogger,
+  CrashHandlerModuleRange crashLoggerSse) noexcept
+{
+  CONTEXT frame = start;
+  for (unsigned depth = 0; depth < kCrashLoggerThreadMaxFrames; ++depth) {
+    const auto sp = static_cast<std::uintptr_t>(frame.Rsp);
+    if (frame.Rip == 0 || sp < stackLow || sp >= stackBase) {
+      return false;
+    }
+    // Return PCs lie after their call instruction.
+    const auto pc = static_cast<std::uintptr_t>(frame.Rip) - (depth == 0 ? 0u : 1u);
+    DWORD64 imageBase = 0;
+    const auto entry = RtlLookupFunctionEntry(pc, &imageBase, nullptr);
+    if (depth != 0 && IsInCrashLoggerModule(pc, crashLogger, crashLoggerSse) &&
+        IsCrashLoggerThreadOuterFrame(sp, fromSp, stackBase, kCrashLoggerThreadOuterScanBytes)) {
+      return entry != nullptr && (imageBase == crashLogger.begin || imageBase == crashLoggerSse.begin);
+    }
+    if (entry) {
+      PVOID handlerData = nullptr;
+      DWORD64 establisher = 0;
+      RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, pc, entry, &frame, &handlerData, &establisher, nullptr);
+    } else if (depth == 0 && stackBase - sp >= sizeof(std::uintptr_t)) {
+      frame.Rip = *reinterpret_cast<const volatile std::uintptr_t*>(frame.Rsp);
+      frame.Rsp += sizeof(std::uintptr_t);
+    } else {
+      return false;
+    }
+    if (static_cast<std::uintptr_t>(frame.Rsp) <= sp) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// ADR-0045: whether this thread is one of Crash Logger's own
+// (UnwindReachesCrashLoggerThreadBase from `start`, frames outer than
+// fromSp). The same guard as IsCrashLoggerSoftwareException: enough stack
+// left, this thread marked as inspecting so a nested exception skips the
+// plugin's handlers, and any exception in the walk taken as "no". A cheap
+// look at the outermost words first: without a Crash Logger address there,
+// nothing is unwound.
+__declspec(noinline) bool IsCrashLoggerThreadAbove(const CONTEXT& start, std::uintptr_t fromSp) noexcept
+{
+  const auto crashLogger = g_crashLoggerRange.Load();
+  const auto crashLoggerSse = g_crashLoggerSseRange.Load();
+  if (crashLogger.begin == 0u && crashLoggerSse.begin == 0u) {
+    return false;
+  }
+  const auto* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+  const auto stackLow = reinterpret_cast<std::uintptr_t>(tib->StackLimit);
+  const auto stackBase = reinterpret_cast<std::uintptr_t>(tib->StackBase);
+  const auto returnSlot = reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
+  if (stackBase <= stackLow || fromSp < returnSlot || fromSp >= stackBase || returnSlot < stackLow) {
+    return false;
+  }
+  // A counted frame's return address lies one word below that frame, so
+  // the look starts one word deeper than the frames counted.
+  constexpr std::uintptr_t kWord = sizeof(std::uintptr_t);
+  constexpr std::uintptr_t kOuterLookBytes = kCrashLoggerThreadOuterScanBytes + kWord;
+  const auto outerEnd = stackBase & ~(kWord - 1u);
+  if (outerEnd <= stackLow) {
+    return false;
+  }
+  auto outerBegin = outerEnd - stackLow > kOuterLookBytes ? outerEnd - kOuterLookBytes : stackLow;
+  if (outerBegin < fromSp) {
+    outerBegin = fromSp;
+  }
+  outerBegin = (outerBegin + (kWord - 1u)) & ~(kWord - 1u);
+  bool anyCrashLoggerWord = false;
+  for (auto at = outerBegin; at + kWord <= outerEnd; at += kWord) {
+    if (IsInCrashLoggerModule(*reinterpret_cast<const volatile std::uintptr_t*>(at), crashLogger, crashLoggerSse)) {
+      anyCrashLoggerWord = true;
+      break;
+    }
+  }
+  if (!anyCrashLoggerWord) {
+    return false;
+  }
+
+  const auto getStackLimits = g_getCurrentThreadStackLimits.load(std::memory_order_acquire);
+  if (!getStackLimits) {
+    return false;
+  }
+  ULONG_PTR reservedLow = 0;
+  ULONG_PTR reservedBase = 0;
+  getStackLimits(&reservedLow, &reservedBase);
+  if (returnSlot >= reservedBase || !HasRoomForCrashLoggerProbe(returnSlot, reservedLow, 0)) {
+    return false;
+  }
+  ULONG guarantee = 0;
+  const DWORD savedError = GetLastError();
+  if (!SetThreadStackGuarantee(&guarantee)) {
+    SetLastError(savedError);
+    return false;
+  }
+  if (!HasRoomForCrashLoggerProbe(returnSlot, reservedLow, guarantee)) {
+    return false;
+  }
+  const DWORD tid = GetCurrentThreadId();
+  for (auto& slot : g_probeStackInspections) {
+    DWORD empty = 0;
+    if (!slot.tid.compare_exchange_strong(empty, tid, std::memory_order_relaxed)) {
+      continue;
+    }
+    slot.stackBase.store(reservedBase, std::memory_order_relaxed);
+    bool owned = false;
+    DWORD inspectionFault = 0;
+    __try {
+      owned = UnwindReachesCrashLoggerThreadBase(start, fromSp, stackLow, stackBase, crashLogger, crashLoggerSse);
+    } __except ((inspectionFault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)) {
+      if (inspectionFault == EXCEPTION_STACK_OVERFLOW) {
+        (void)_resetstkoflw();
+      }
+    }
+    slot.stackBase.store(0, std::memory_order_relaxed);
+    slot.tid.store(0, std::memory_order_relaxed);
+    return owned;
+  }
+  return false;
+}
+
+// ADR-0045: a kept exception on one of Crash Logger's own threads is not a
+// game crash it reports (it reports those on the thread that crashed), even
+// when Crash Logger's code below it raises: its freeze dump thread throws and
+// catches C++ exceptions of its own, and Crash Logger's handler on that
+// thread raises again while one is dispatched. While the kept exception is
+// still dispatched (the dispatcher's CONTEXT for it still in place outer than
+// the fault, as IsCrashLoggerReportingKeptException checks), its own CONTEXT
+// is unwound: unwinding the fault's chain through the dispatcher restores
+// only its instruction and stack pointers, not the registers its frames need.
+// Otherwise the fault's chain, the live one. Never on a stack overflow, with
+// no stack to spare.
+bool IsKeptExceptionOnCrashLoggerThread(const KeptException& kept, const CONTEXT& fault, DWORD faultCode) noexcept
+{
+  if (faultCode == EXCEPTION_STACK_OVERFLOW) {
+    return false;
+  }
+  const auto faultSp = static_cast<std::uintptr_t>(fault.Rsp);
+  const auto* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+  const auto stackLow = reinterpret_cast<std::uintptr_t>(tib->StackLimit);
+  const auto stackHigh = reinterpret_cast<std::uintptr_t>(tib->StackBase);
+  if (faultSp < stackLow || faultSp >= stackHigh) {
+    return false;
+  }
+  const auto keptSp = static_cast<std::uintptr_t>(kept.context.Rsp);
+  const auto contextAddress = kept.dispatchContextAddress;
+  bool keptDispatched = false;
+  if (keptSp > faultSp && contextAddress > faultSp && stackHigh > sizeof(CONTEXT) &&
+      contextAddress <= stackHigh - sizeof(CONTEXT)) {
+    const auto* const dispatchContext = reinterpret_cast<const volatile CONTEXT*>(contextAddress);
+    keptDispatched = dispatchContext->Rip == kept.context.Rip && dispatchContext->Rsp == kept.context.Rsp;
+  }
+  return keptDispatched ? IsCrashLoggerThreadAbove(kept.context, keptSp) : IsCrashLoggerThreadAbove(fault, faultSp);
+}
+
 // Handles a fatal-code exception outside CrashLogger. When CrashLogger is
 // reporting this thread's kept exception and its report faults in game or
 // runtime code, that fault is a side effect: record the kept exception
@@ -660,6 +830,7 @@ bool IsCrashLoggerReportingKeptException(std::uintptr_t faultSp, const KeptExcep
 bool TryPublishKeptExceptionForCrashLoggerSideFault(
   skydiag::SharedLayout* shm,
   const CONTEXT* faultContext,
+  DWORD faultCode,
   DWORD* outCode,
   std::uint64_t* outAddress,
   bool* recognizedKept) noexcept
@@ -670,9 +841,11 @@ bool TryPublishKeptExceptionForCrashLoggerSideFault(
   return TryPublishThreadKeptException(
     shm,
     [&](const KeptException& kept, DWORD keptTid) noexcept {
+      const auto faultSp = static_cast<std::uintptr_t>(faultContext->Rsp);
       return keptTid == GetCurrentThreadId() &&
              IsKeptExceptionCurrent(kept.qpc.load(std::memory_order_relaxed), KeptExceptionMaxAgeQpc(shm)) &&
-             IsCrashLoggerReportingKeptException(static_cast<std::uintptr_t>(faultContext->Rsp), kept);
+             IsCrashLoggerReportingKeptException(faultSp, kept) &&
+             !IsKeptExceptionOnCrashLoggerThread(kept, *faultContext, faultCode);
     },
     outCode,
     outAddress,
@@ -908,7 +1081,7 @@ __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexce
     DWORD recordedCode = 0;
     std::uint64_t recordedAddress = 0;
     if (TryPublishKeptExceptionForCrashLoggerSideFault(
-          shm, ep->ContextRecord, &recordedCode, &recordedAddress, nullptr)) {
+          shm, ep->ContextRecord, code, &recordedCode, &recordedAddress, nullptr)) {
       SignalPublishedCrash(recordedCode, recordedAddress);
     } else {
       if (const auto skipped = g_crashLoggerSkipLog.Note(GetTickCount64()); skipped != 0) {
@@ -934,15 +1107,23 @@ __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexce
     if (IsInCrashLoggerModule(exceptionAddress, g_crashLoggerRange.Load(), g_crashLoggerSseRange.Load())) {
       // A first-chance fault inside Crash Logger may be its handled probe.
       // Record an earlier game exception it was reporting, if any.
-      if (!TryPublishKeptExceptionForCrashLoggerFault(shm, exceptionAddress, &recordedCode, &recordedAddress)) {
+      if (!TryPublishKeptExceptionForCrashLoggerFault(
+            shm, exceptionAddress, *ep->ContextRecord, code, &recordedCode, &recordedAddress)) {
         NoteFaultRecorded(false, ep->ExceptionRecord);
         return EXCEPTION_CONTINUE_SEARCH;
       }
     } else {
       bool recognizedKept = false;
       if (!TryPublishKeptExceptionForCrashLoggerSideFault(
-            shm, ep->ContextRecord, &recordedCode, &recordedAddress, &recognizedKept)) {
+            shm, ep->ContextRecord, code, &recordedCode, &recordedAddress, &recognizedKept)) {
         const auto seq = canNoteSecondFault ? shm->header.crash_seq : 0u;
+        // ADR-0045, mode 1: judged before the record is published, so this
+        // inspection never stands between a published record and its signal.
+        // Not on a stack overflow, where the little stack left is the
+        // handler's, nor while another incident owns the record.
+        const bool crashLoggerThreadFault = g_crashHookMode == 1 && code != EXCEPTION_STACK_OVERFLOW &&
+          !IsCrashCaptureFrozen(shm) &&
+          IsCrashLoggerThreadAbove(*ep->ContextRecord, static_cast<std::uintptr_t>(ep->ContextRecord->Rsp));
         CrashPublishFailure failure{};
         const bool published = canNoteSecondFault
           ? TryPublishCrashRecord(shm, ep, code, &failure)
@@ -959,6 +1140,14 @@ __declspec(noinline) LONG HandleVectoredException(EXCEPTION_POINTERS* ep) noexce
           }
           NoteFaultRecorded(false, ep->ExceptionRecord);
           return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (crashLoggerThreadFault) {
+          // Right after the publish and before the Crash event, so the
+          // helper finds it with the record it marks.
+          skydiag::EventPayload marker{};
+          marker.a = code;
+          marker.b = exceptionAddress;
+          PushEventAlways(skydiag::EventType::kCrashOnCrashLoggerThread, marker, sizeof(marker));
         }
       }
     }

@@ -218,6 +218,29 @@ constexpr CrashLoggerStackScanWindow SelectCrashLoggerStackScanWindow(
   return { begin, end };
 }
 
+// ADR-0045. Crash Logger's own threads (the one that writes its automatic
+// freeze dump, its worker pool) run Crash Logger code in their outermost
+// frames, near the stack base: in field dumps within 0xA88 bytes of it, while
+// no game thread had a Crash Logger address that close. A thread whose live
+// call chain, unwound from an exception, returns into Crash Logger code in a
+// frame there is taken for one of Crash Logger's. Only frames outer than the
+// exception count: Crash Logger's handler frames run inside it on whatever
+// thread faulted. Unwinding, not a scan of the stack's words, so a Crash
+// Logger return address left behind by an earlier call does not count.
+inline constexpr std::uintptr_t kCrashLoggerThreadOuterScanBytes = 0x1000u;
+inline constexpr unsigned kCrashLoggerThreadMaxFrames = 256u;
+
+// Whether a caller frame with stack pointer frameSp counts: outer than fromSp,
+// on the stack, and within maxBytes of its base.
+constexpr bool IsCrashLoggerThreadOuterFrame(
+  std::uintptr_t frameSp,
+  std::uintptr_t fromSp,
+  std::uintptr_t stackBase,
+  std::uintptr_t maxBytes) noexcept
+{
+  return frameSp > fromSp && frameSp < stackBase && stackBase - frameSp <= maxBytes;
+}
+
 // Protocol v4 preserves the first selected exception for one incident.
 //
 // kState_Frozen is the cross-process incident ownership/ACK bit. A fatal writer

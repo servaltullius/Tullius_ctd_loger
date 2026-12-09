@@ -38,6 +38,9 @@ enum class EventType : std::uint16_t {
   kThreadExit = 71,
   kFirstChanceException = 80,
   kCrashLoggerSoftwareExceptionSkipped = 81,  // a: code, b: address, c: batched skip count
+  // ADR-0045: pushed by the faulting thread just before the kCrash event of a
+  // fault it recorded on one of Crash Logger's own threads. a: code, b: address
+  kCrashOnCrashLoggerThread = 82,
   // ADR-0022: the player asked the game to close (SkyrimDiagCloseRequest.h).
   // Additive like kFirstChanceException: the layout is unchanged and older
   // readers skip a type they do not know, so kVersion stays.
