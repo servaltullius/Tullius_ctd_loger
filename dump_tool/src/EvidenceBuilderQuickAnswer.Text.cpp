@@ -749,6 +749,24 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
   if (r.crash_logger_later_crash) {
     return LaterCrashAnswer(r, en);
   }
+  // ADR-0045: Crash Logger's own fault while it wrote an automatic freeze
+  // dump; it ends the game itself when its handler then stalls.
+  if (r.crash_logger_freeze_dump_fault) {
+    answer.kind = "crash";
+    answer.case_id = "crash_logger_freeze_dump_fault";
+    answer.headline = en
+      ? L"This looks like a fault Crash Logger hit on its own thread while writing an automatic freeze dump. "
+        L"It is most likely not a crash in game code or another mod."
+      : L"Crash Logger가 자동 프리징 덤프를 쓰는 동안 자기 스레드에서 낸 오류로 보입니다. "
+        L"게임 코드나 다른 모드가 튕긴 것은 아닐 가능성이 큽니다.";
+    answer.action = en
+      ? L"If Crash Logger then stalls, it ends the game itself about two minutes later. Update Crash Logger to its "
+        L"latest version; if this keeps happening, turn off its automatic freeze detection with "
+        L"Enable Freeze Detection = false in CrashLogger.ini."
+      : L"이 오류 뒤 Crash Logger가 멈추면 약 2분 뒤 스스로 게임을 끝냅니다. Crash Logger를 최신 버전으로 "
+        L"업데이트하고, 계속되면 CrashLogger.ini에서 Enable Freeze Detection = false로 자동 프리징 감지를 끄세요.";
+    return answer;
+  }
 
   const bool freezePath = !ctx.hasModule && ctx.isHangLike && !r.hook_stub_race.detected;
   std::string kind = "unknown";

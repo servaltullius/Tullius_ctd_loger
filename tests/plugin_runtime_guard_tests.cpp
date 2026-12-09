@@ -230,6 +230,23 @@ int main()
   static_assert(ComputeStackOverflowGuardHoldMs(15000u) == 5000u);
   static_assert(ComputeStackOverflowGuardHoldMs(kMaxUnhandledCrashHoldMs) == 5000u);
 
+  // ADR-0045: a caller frame counts toward Crash Logger's own thread only
+  // when it is outer than the exception and within 4 KiB of the stack base.
+  using skydiag::plugin::IsCrashLoggerThreadOuterFrame;
+  using skydiag::plugin::kCrashLoggerThreadOuterScanBytes;
+  static_assert(IsCrashLoggerThreadOuterFrame(0x3FB10u, 0x30000u, 0x40000u, kCrashLoggerThreadOuterScanBytes),
+    "a frame 0x4F0 below the base, as Crash Logger's pool callback in the field dump");
+  static_assert(IsCrashLoggerThreadOuterFrame(0x3F000u, 0x30000u, 0x40000u, kCrashLoggerThreadOuterScanBytes),
+    "exactly 4 KiB below the base");
+  static_assert(!IsCrashLoggerThreadOuterFrame(0x3EFF8u, 0x30000u, 0x40000u, kCrashLoggerThreadOuterScanBytes),
+    "deeper than 4 KiB");
+  static_assert(!IsCrashLoggerThreadOuterFrame(0x3FB10u, 0x3FB10u, 0x40000u, kCrashLoggerThreadOuterScanBytes),
+    "not outer than the exception");
+  static_assert(!IsCrashLoggerThreadOuterFrame(0x3FB10u, 0x3FC00u, 0x40000u, kCrashLoggerThreadOuterScanBytes),
+    "a handler frame inside the exception");
+  static_assert(!IsCrashLoggerThreadOuterFrame(0x40000u, 0x30000u, 0x40000u, kCrashLoggerThreadOuterScanBytes),
+    "past the stack base");
+
   // A fault outside CrashLogger is checked for CrashLogger frames only between
   // it and the kept exception's dispatch CONTEXT, on this thread's stack.
   using skydiag::plugin::SelectCrashLoggerStackScanWindow;

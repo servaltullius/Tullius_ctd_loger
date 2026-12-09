@@ -650,6 +650,11 @@ struct AnalysisResult
   std::uint32_t exc_code = 0;
   std::uint32_t exc_flags = 0;
   bool crash_logger_freeze_dump_exception = false;
+  // ADR-0045: a hardware fault on one of Crash Logger's own threads (a Crash
+  // Logger return address near its stack base) while an automatic freeze dump
+  // was being written. Crash Logger's own fault, not one in game code; the
+  // stack and candidates stay as analysed, the answer says so.
+  bool crash_logger_freeze_dump_fault = false;
   std::uint32_t exc_tid = 0;
   std::uint64_t exc_addr = 0;
   bool dump_missing_exception_thread = false;
@@ -796,6 +801,11 @@ struct AnalysisResult
     return stackwalk_display_frames.empty() ? stackwalk_primary_frames : stackwalk_display_frames;
   }
   std::vector<CrashBucketFrame> stackwalk_primary_bucket_frames;
+  // ADR-0045: whether the shown thread's walk ended at the thread start, and
+  // the module of every walked frame (empty when none), all of them, not the
+  // shown window.
+  bool stackwalk_reached_thread_start = false;
+  std::vector<std::wstring> stackwalk_primary_modules;
   std::uint32_t stackwalk_total_frames = 0;
   std::uint32_t stackwalk_symbolized_frames = 0;
   std::uint32_t stackwalk_source_line_frames = 0;

@@ -1725,6 +1725,82 @@ void TestFindForcedCloseInSnapshot()
   }
 }
 
+// ADR-0045: the plugin marks a fault on one of Crash Logger's own threads by
+// pushing kCrashOnCrashLoggerThread just before that fault's kCrash event.
+void TestIsCrashOnCrashLoggerThreadInSnapshot()
+{
+  using skydiag::helper::internal::CrashEventInfo;
+  using skydiag::helper::internal::IsCrashOnCrashLoggerThreadInSnapshot;
+  constexpr std::uint32_t kTid = 25280u;
+  constexpr std::uint32_t kCode = 0xC0000005u;
+  constexpr std::uint64_t kAddress = 0x7FFC87FD8195u;
+  const auto put = [](skydiag::SharedLayout* shared, skydiag::EventType type, std::uint32_t tid,
+                      std::uint64_t code, std::uint64_t address) {
+    const std::uint32_t index = shared->header.write_index++;
+    auto& e = shared->events[index % shared->header.capacity];
+    e.seq = index * 2u;
+    e.type = static_cast<std::uint16_t>(type);
+    e.tid = tid;
+    e.payload.a = code;
+    e.payload.b = address;
+  };
+  CrashEventInfo info{};
+  info.exceptionCode = kCode;
+  info.exceptionAddr = kAddress;
+  info.faultingTid = kTid;
+  const auto marked = [&](skydiag::SharedLayout* shared) {
+    return IsCrashOnCrashLoggerThreadInSnapshot(shared, sizeof(skydiag::SharedLayout), info);
+  };
+  {
+    auto shared = MakeSharedLayout();
+    put(shared.get(), skydiag::EventType::kCrashOnCrashLoggerThread, kTid, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kHeartbeat, 1u, 0u, 0u);
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kHeartbeat, 1u, 0u, 0u);
+    Require(marked(shared.get()), "the marker just before the crash's event");
+  }
+  {
+    auto shared = MakeSharedLayout();
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    Require(!marked(shared.get()), "a crash without the marker");
+  }
+  {
+    // A snapshot taken after the publish and the marker, before the Crash
+    // event was pushed.
+    auto shared = MakeSharedLayout();
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kCrashOnCrashLoggerThread, kTid, kCode, kAddress);
+    Require(marked(shared.get()), "the marker before its Crash event is pushed");
+  }
+  {
+    // A marker for an earlier fault at the same place does not mark this one.
+    auto shared = MakeSharedLayout();
+    put(shared.get(), skydiag::EventType::kCrashOnCrashLoggerThread, kTid, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    Require(!marked(shared.get()), "an earlier fault's marker");
+  }
+  {
+    auto shared = MakeSharedLayout();
+    put(shared.get(), skydiag::EventType::kCrashOnCrashLoggerThread, kTid + 1u, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kCrashOnCrashLoggerThread, kTid, kCode, kAddress + 8u);
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    Require(!marked(shared.get()), "a marker of another thread or address");
+  }
+  {
+    auto shared = MakeSharedLayout();
+    put(shared.get(), skydiag::EventType::kCrashOnCrashLoggerThread, kTid, kCode, kAddress);
+    put(shared.get(), skydiag::EventType::kCrash, kTid, kCode, kAddress);
+    shared->events[0].seq = 1u;
+    Require(!marked(shared.get()), "an entry the snapshot could not copy stably");
+    shared->events[0].seq = 0u;
+    Require(marked(shared.get()), "the same entry copied stably");
+    shared->header.magic = 0u;
+    Require(!marked(shared.get()), "not a blackbox");
+    Require(!IsCrashOnCrashLoggerThreadInSnapshot(nullptr, 0u, info), "no snapshot");
+  }
+}
+
 // End to end: a close request, and requestSeconds + crashAfterSeconds an
 // access violation while the game still runs. The dump is written and kept
 // as a crash, but no viewer is opened or queued for the game's exit.
@@ -5328,6 +5404,7 @@ int wmain(int argc, wchar_t** argv)
     TestHeldDumpIsReportedWhenTheNewerCrashHasNoDump();
     TestThreadDumpFaultOfAnExitedGame_IsRecordedAsADumpFailure();
     TestFindForcedCloseInSnapshot();
+    TestIsCrashOnCrashLoggerThreadInSnapshot();
     TestForcedCloseCrash_SkipsTheViewer();
     TestPreservedFilteredDump_DoesNotKeepCaptureLatch();
     TestCleanExitDumpIsKeptWhenThePendingRecordFails();

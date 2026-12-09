@@ -404,6 +404,46 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
     internal::BuildEvidenceItems(r, lang, ctx);
     return;
   }
+  if (r.crash_logger_freeze_dump_fault) {
+    // ADR-0045: Crash Logger's own fault while it wrote an automatic freeze
+    // dump names no mod, as a crash in the process exit does not. Any other
+    // lead the quick answer takes keeps the usual analysis.
+    r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
+    auto answer = internal::BuildQuickAnswer(r, lang, ctx);
+    if (answer.case_id == "crash_logger_freeze_dump_fault") {
+      r.suspects.clear();
+      r.suspects_from_stackwalk = false;
+      r.actionable_candidates.clear();
+      r.quick_answer = std::move(answer);
+      r.summary_sentence = r.quick_answer.headline + L" " + r.quick_answer.action;
+      if (r.is_second_fault_capture) {
+        // After the summary, which AppendSecondFaultEvidence marks itself.
+        internal::MarkSecondFaultDumpAnswer(r.quick_answer, en);
+      }
+      r.recommendations = {
+        (en ? L"[Known cause] " : L"[알려진 원인] ") + r.quick_answer.action,
+        en ? L"[Interpretation] The exception is on a thread Crash Logger runs (its outermost call is Crash "
+             L"Logger's) while it wrote an automatic freeze dump. Rather than a secondary fault of another crash it "
+             L"was reporting, this looks like Crash Logger's own fault."
+           : L"[해석] 예외가 Crash Logger가 돌리는 스레드(바깥쪽 호출이 Crash Logger)에서, 자동 프리징 덤프를 쓰는 "
+             L"시각에 났습니다. 다른 크래시를 기록하다 낸 2차 예외보다는 Crash Logger 자체의 오류로 보입니다.",
+      };
+      internal::BuildEvidenceItems(r, lang, ctx);
+      EvidenceItem own{};
+      own.confidence_level = i18n::ConfidenceLevel::kHigh;
+      own.confidence = i18n::ConfidenceText(lang, own.confidence_level);
+      own.title = en ? L"A fault on Crash Logger's own thread during its automatic freeze dump"
+                     : L"Crash Logger 자기 스레드의 오류(자동 프리징 덤프 중)";
+      own.details = en
+        ? L"The faulting thread's outermost call is Crash Logger's (walked stack), and Crash Logger was writing an "
+          L"automatic freeze dump (freezedump-*.log) at the time. The fault is in Crash Logger or code it runs."
+        : L"오류 난 스레드의 가장 바깥쪽 호출이 Crash Logger이고(스택 워크), 그때 Crash Logger가 자동 프리징 "
+          L"덤프(freezedump-*.log)를 쓰고 있었습니다. 오류 위치는 Crash Logger 또는 Crash Logger가 부른 코드입니다.";
+      r.evidence.insert(r.evidence.begin(), std::move(own));
+      AppendSecondFaultEvidence(r, lang);
+      return;
+    }
+  }
 
   internal::BuildActionableCandidates(r, lang, ctx);
   ApplyEarlierExceptionToCandidates(r, lang);

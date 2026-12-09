@@ -99,6 +99,72 @@ static bool IsCrashLoggerThreadRuntime(std::wstring_view moduleFilename)
     (filename.ends_with(L".dll") && (filename.starts_with(L"vcruntime140") || filename.starts_with(L"msvcp140")));
 }
 
+// A Crash Logger return address in stack[first, last): the word after a
+// direct call (E8) inside a Crash Logger function whose target is the start of
+// a Crash Logger function. Returns its offset in the stack copy.
+static std::optional<std::uint64_t> FindCrashLoggerCallReturn(
+  const internal::stackwalk_internal::MinidumpMemoryView& memory,
+  const internal::stackwalk_internal::DumpImageData& images,
+  const std::vector<ModuleInfo>& modules,
+  const std::uint8_t* stack,
+  std::uint64_t base,
+  std::uint64_t first,
+  std::uint64_t last,
+  std::optional<std::uint64_t> excluded)
+{
+  constexpr auto kWord = sizeof(std::uint64_t);
+  const auto align = (kWord - (base + first) % kWord) % kWord;
+  for (auto offset = first + align; offset + kWord <= last; offset += kWord) {
+    if (offset == excluded) {
+      continue;
+    }
+    std::uint64_t address = 0;
+    std::memcpy(&address, stack + offset, sizeof(address));
+    const auto index = FindModuleIndexForAddress(modules, address);
+    if (!index) {
+      continue;
+    }
+    const auto& module = modules[*index];
+    if (!IsCrashLoggerImage(module.filename) || address - module.base < 5u) {
+      continue;
+    }
+    std::array<std::uint8_t, 5> instruction{};
+    std::size_t read = 0;
+    if (!memory.ReadDump(address - instruction.size(), instruction.data(), instruction.size(), read) ||
+        read != instruction.size() || instruction.front() != 0xE8u ||
+        !images.FindFunctionEntry(address - instruction.size())) {
+      continue;
+    }
+    std::int32_t displacement = 0;
+    std::memcpy(&displacement, instruction.data() + 1, sizeof(displacement));
+    const auto target = address + static_cast<std::uint64_t>(displacement);
+    if (target < module.base || target >= module.end) {
+      continue;
+    }
+    const auto* const targetEntry = images.FindFunctionEntry(target);
+    if (targetEntry && targetEntry->BeginAddress == target - module.base) {
+      return offset;
+    }
+  }
+  return std::nullopt;
+}
+
+// Whether the dump's copy of the thread's stack ends at its TEB StackBase, so
+// its outermost frames are the thread's own and not a clipped middle.
+static bool StackCopyReachesStackBase(
+  const internal::stackwalk_internal::MinidumpMemoryView& memory,
+  const minidump::ThreadRecord& thread,
+  std::uint64_t base,
+  std::uint64_t size)
+{
+  NT_TIB tib{};
+  std::size_t read = 0;
+  return thread.teb != 0 && memory.ReadDump(thread.teb, &tib, sizeof(tib), read) && read == sizeof(tib) &&
+         reinterpret_cast<std::uintptr_t>(tib.StackBase) == base + size;
+}
+
+constexpr std::uint64_t kCrashLoggerOuterStackBytes = std::uint64_t{4} * 1024u;
+
 CrashLoggerSoftwareExceptionStack InspectCrashLoggerSoftwareExceptionStack(
   void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
   const CONTEXT& context, const AnalysisResult& out)
@@ -145,41 +211,7 @@ CrashLoggerSoftwareExceptionStack InspectCrashLoggerSoftwareExceptionStack(
 
   const auto findCrashLoggerReturn = [&](std::uint64_t first, std::uint64_t last,
                                          std::optional<std::uint64_t> excluded) -> std::optional<std::uint64_t> {
-    constexpr auto kWord = sizeof(std::uint64_t);
-    const auto align = (kWord - (base + first) % kWord) % kWord;
-    for (auto offset = first + align; offset + kWord <= last; offset += kWord) {
-      if (offset == excluded) {
-        continue;
-      }
-      std::uint64_t address = 0;
-      std::memcpy(&address, stack + offset, sizeof(address));
-      const auto index = FindModuleIndexForAddress(modules, address);
-      if (!index) {
-        continue;
-      }
-      const auto& module = modules[*index];
-      if (!IsCrashLoggerImage(module.filename) || address - module.base < 5u) {
-        continue;
-      }
-      std::array<std::uint8_t, 5> instruction{};
-      std::size_t read = 0;
-      if (!memory.ReadDump(address - instruction.size(), instruction.data(), instruction.size(), read) ||
-          read != instruction.size() || instruction.front() != 0xE8u ||
-          !images.FindFunctionEntry(address - instruction.size())) {
-        continue;
-      }
-      std::int32_t displacement = 0;
-      std::memcpy(&displacement, instruction.data() + 1, sizeof(displacement));
-      const auto target = address + static_cast<std::uint64_t>(displacement);
-      if (target < module.base || target >= module.end) {
-        continue;
-      }
-      const auto* const targetEntry = images.FindFunctionEntry(target);
-      if (targetEntry && targetEntry->BeginAddress == target - module.base) {
-        return offset;
-      }
-    }
-    return std::nullopt;
+    return FindCrashLoggerCallReturn(memory, images, modules, stack, base, first, last, excluded);
   };
 
   const auto nearEnd = (std::min<std::uint64_t>)(size, begin - base +
@@ -192,13 +224,79 @@ CrashLoggerSoftwareExceptionStack InspectCrashLoggerSoftwareExceptionStack(
   // Only use this ownership signal if the dump includes the top of the
   // real thread stack. A clipped stack could end inside an unrelated call.
   // Scan the outermost 4 KiB for a worker entry/callback frame.
-  NT_TIB tib{};
-  std::size_t read = 0;
-  const bool hasStackBase = thread->teb != 0 && memory.ReadDump(thread->teb, &tib, sizeof(tib), read) &&
-    read == sizeof(tib) && reinterpret_cast<std::uintptr_t>(tib.StackBase) == base + size;
-  constexpr std::uint64_t kOuterStackBytes = std::uint64_t{4} * 1024u;
-  const auto outerBegin = (std::max)(begin - base, size - (std::min<std::uint64_t>)(size, kOuterStackBytes));
+  const bool hasStackBase = StackCopyReachesStackBase(memory, *thread, base, size);
+  const auto outerBegin =
+    (std::max)(begin - base, size - (std::min<std::uint64_t>)(size, kCrashLoggerOuterStackBytes));
   return { true, hasStackBase && findCrashLoggerReturn(outerBegin, size, nearReturn).has_value() };
+}
+
+// A return address an earlier call left on the stack does not decide: the
+// whole walk of the faulting thread (not the shown window) must have ended at
+// its start, in ntdll or kernel32; the outermost frame before the Windows and
+// C runtime frames there must be Crash Logger's; and the fault must be in
+// Crash Logger, its DIA/DbgHelp, or the C++ runtime it calls (vcruntime,
+// msvcp). A fault in ntdll's heap or the C runtime's allocator can come from
+// any mod's corruption, and one in the game or a mod stays a crash.
+void ConfirmCrashLoggerFreezeDumpFault(AnalysisResult& out)
+{
+  if (!out.crash_logger_freeze_dump_fault) {
+    return;
+  }
+  const auto fault = WideLower(out.fault_module_filename);
+  const bool faultInCrashLoggerCode = IsCrashLoggerImage(fault) || fault == L"msdia140.dll" ||
+    fault == L"dbghelp.dll" || (fault.ends_with(L".dll") &&
+      (fault.starts_with(L"vcruntime140") || fault.starts_with(L"msvcp140")));
+  const auto& modules = out.stackwalk_primary_modules;
+  bool confirmed = false;
+  if (faultInCrashLoggerCode && out.exc_tid != 0u && out.stackwalk_primary_tid == out.exc_tid &&
+      out.stackwalk_reached_thread_start && !modules.empty()) {
+    const auto last = WideLower(modules.back());
+    if (last == L"ntdll.dll" || last == L"kernel32.dll") {
+      for (auto it = modules.rbegin(); it != modules.rend(); ++it) {
+        if (!it->empty() && IsCrashLoggerThreadRuntime(*it)) {
+          continue;
+        }
+        confirmed = IsCrashLoggerImage(*it);
+        break;
+      }
+    }
+  }
+  if (!confirmed) {
+    out.crash_logger_freeze_dump_fault = false;
+    out.diagnostics.push_back(
+      L"[CrashLogger] the walked stack does not confirm a fault on a Crash Logger thread; left as a crash.");
+  }
+}
+
+bool InspectCrashLoggerThreadFault(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
+  const CONTEXT& context, const AnalysisResult& out)
+{
+  if (out.exc_code == 0u || out.exc_tid == 0u || (out.exc_flags & crashlogger_dump_fault::kSoftwareOrigin) != 0u ||
+      context.Rip != out.exc_addr || context.Rsp == 0u) {
+    return false;
+  }
+  namespace stackwalk = internal::stackwalk_internal;
+  stackwalk::MinidumpMemoryView memory;
+  const auto threads = LoadThreads(dumpBase, dumpSize);
+  if (!memory.Init(dumpBase, dumpSize, &threads)) {
+    return false;
+  }
+  const auto thread = std::ranges::find(threads, out.exc_tid, &minidump::ThreadRecord::tid);
+  const std::uint8_t* stack = nullptr;
+  std::size_t size = 0;
+  std::uint64_t base = 0;
+  if (thread == threads.end() || !minidump::GetThreadStackBytes(dumpBase, dumpSize, *thread, stack, size, base) ||
+      size > (std::numeric_limits<std::uint64_t>::max)() - base || context.Rsp < base ||
+      context.Rsp - base >= size || !StackCopyReachesStackBase(memory, *thread, base, size)) {
+    return false;
+  }
+  const stackwalk::DumpImageData images(memory, modules);
+  // Above the fault only: Crash Logger's handler frames run below it on any
+  // thread that faults.
+  const auto outerBegin =
+    (std::max)(context.Rsp - base, size - (std::min<std::uint64_t>)(size, kCrashLoggerOuterStackBytes));
+  return FindCrashLoggerCallReturn(memory, images, modules, stack, base, outerBegin, size, std::nullopt).has_value();
 }
 
 void ParseSecondFaultStream(void* dumpBase, std::uint64_t dumpSize, AnalysisResult& out)
@@ -1113,7 +1211,8 @@ void IntegrateCrashLoggerLog(
   const Mo2FolderCache* mo2FolderCache,
   bool hasCrashLoggerSoftwareStack,
   std::uint64_t exceptionThreadStart,
-  bool hasOuterCrashLoggerFrame)
+  bool hasOuterCrashLoggerFrame,
+  bool crashLoggerThreadFault)
 {
   if (outPreloaded) {
     *outPreloaded = {};
@@ -1143,6 +1242,14 @@ void IntegrateCrashLoggerLog(
     hasOuterCrashLoggerFrame = hasOuterCrashLoggerFrame &&
       (!startModule || startsInCrashLogger || IsCrashLoggerThreadRuntime(allModules[*startModule].filename));
     freezeDumpThread = CrashLoggerFreezeDumpThread{ out.exc_tid, startsInCrashLogger || hasOuterCrashLoggerFrame };
+  } else if (crashLoggerThreadFault && out.exc_tid != 0u) {
+    // ADR-0045: owned by its stack (InspectCrashLoggerThreadFault), unless
+    // the game or a mod started the thread, as above.
+    const auto startModule = FindModuleIndexForAddress(allModules, exceptionThreadStart);
+    if (!startModule || IsCrashLoggerImage(allModules[*startModule].filename) ||
+        IsCrashLoggerThreadRuntime(allModules[*startModule].filename)) {
+      freezeDumpThread = CrashLoggerFreezeDumpThread{ out.exc_tid, true };
+    }
   }
   CrashLoggerPairingMetadata pairing{};
   auto logPath = TryFindCrashLoggerLogForDump(
@@ -1163,7 +1270,16 @@ void IntegrateCrashLoggerLog(
     (ids.exception_tid == 0u || ids.exception_tid == out.exc_tid) &&
     crashlogger_core::CrashLoggerLocationIs(
       Utf8ToWide(exceptionLine->location), out.fault_module_filename, out.fault_module_offset);
-  if (pairing.nearby_automatic_freeze_dump && !matchingCrashReport) {
+  if (pairing.nearby_automatic_freeze_dump && !hasCrashLoggerSoftwareStack && crashLoggerThreadFault &&
+      (!exceptionLine || matchingCrashReport)) {
+    // ADR-0045: Crash Logger's own fault. A crash log it wrote of that fault
+    // agrees with this, so it stays paired below; one of another crash means
+    // Crash Logger was reporting that one, and this is left as it was.
+    out.crash_logger_freeze_dump_fault = true;
+    out.diagnostics.push_back(
+      L"[CrashLogger] hardware fault on a Crash Logger thread (Crash Logger return address near the stack base) "
+      L"during a nearby automatic freeze dump.");
+  } else if (pairing.nearby_automatic_freeze_dump && hasCrashLoggerSoftwareStack && !matchingCrashReport) {
     out.crash_logger_freeze_dump_exception = true;
     const wchar_t* ownership = L"matching [CURRENT THREAD] ID";
     if (startsInCrashLogger) {
