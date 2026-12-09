@@ -306,7 +306,7 @@ void TestInitiatorAndStartup()
   Require(!ClassifyProcessExit(withGame, r).during_startup, "missing start telemetry is ambiguous");
 }
 
-void TestHistoryRemoval()
+void TestHistoryRemovalForReclassification(bool automaticFreezeDump)
 {
   AnalysisResult r{};
   r.dump_identity = { std::string(64, 'a'), 42, 10000 };
@@ -327,16 +327,17 @@ void TestHistoryRemoval()
   add(std::string(64, 'b') + ".other", "Another.dll", "2026-12-04T01:00:02Z");
   add({}, "Legacy.dll", "2026-12-04T01:00:03Z");
   Require(history.SaveToFile(path), "save stale and unrelated rows");
-  RemoveProcessExitHistoryEntry(path, r);
+  RemoveReclassifiedCrashHistoryEntry(path, r);
   Require(history.Load(path) == CrashHistoryLoad::kLoaded && history.GetModuleStats(0).size() == 3,
     "an ordinary analysis does not remove a persisted row");
-  r.process_exit.detected = true;
-  RemoveProcessExitHistoryEntry(path, r);
+  r.crash_logger_freeze_dump_exception = automaticFreezeDump;
+  r.process_exit.detected = !automaticFreezeDump;
+  RemoveReclassifiedCrashHistoryEntry(path, r);
   Require(history.Load(path) == CrashHistoryLoad::kLoaded &&
           history.RemoveEntriesForDumpFile({}, key) == 0u &&
           history.GetModuleStats(0).size() == 2u,
     "reclassifying removes only the exact identity, preserving same-name and legacy rows");
-  RemoveProcessExitHistoryEntry(path, r);
+  RemoveReclassifiedCrashHistoryEntry(path, r);
   Require(history.Load(path) == CrashHistoryLoad::kLoaded && history.GetModuleStats(0).size() == 2u,
     "reanalysis is idempotent");
   std::filesystem::remove(path);
@@ -468,6 +469,7 @@ int main()
   TestModuleKinds();
   TestEligibility();
   TestInitiatorAndStartup();
-  TestHistoryRemoval();
+  TestHistoryRemovalForReclassification(false);
+  TestHistoryRemovalForReclassification(true);
   TestOutputs();
 }

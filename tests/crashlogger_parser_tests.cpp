@@ -81,6 +81,8 @@ static void Test_ClassifyCrashLoggerArtifactName()
          CrashLoggerArtifactKind::kThreadDump);
   assert(ClassifyCrashLoggerArtifactNameAscii("THREAD_DUMP_20260713_123456.txt") ==
          CrashLoggerArtifactKind::kThreadDump);
+  assert(ClassifyCrashLoggerArtifactNameAscii("freezedump-2026-12-09-06-24-36.log") ==
+         CrashLoggerArtifactKind::kThreadDump);
   assert(ClassifyCrashLoggerArtifactNameAscii("renamed-diagnostic.log") ==
          CrashLoggerArtifactKind::kUnknown);
 }
@@ -1937,6 +1939,7 @@ static void Test_ThreadDumpProgress_TruncatedAndComplete()
   assert(cut.total_threads == 5u);
   assert(cut.thread_records == 4u);
   assert(!cut.has_current_thread);
+  assert(cut.current_thread_id == 0u);
 
   std::string complete = ThreadDumpHeader(3);
   complete += ThreadDumpRecord(1, 30100) + ThreadDumpRecord(2, 38060) + ThreadDumpRecord(3, 43792, /*current=*/true);
@@ -1945,6 +1948,7 @@ static void Test_ThreadDumpProgress_TruncatedAndComplete()
   assert(full.total_threads == 3u);
   assert(full.thread_records == 3u);
   assert(full.has_current_thread);
+  assert(full.current_thread_id == 43792u);
 
   // A crash log is no thread dump; its "Total Threads"-free text counts nothing.
   const auto crash = ParseCrashLoggerThreadDumpProgressAscii(

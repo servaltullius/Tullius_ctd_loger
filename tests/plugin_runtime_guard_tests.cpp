@@ -5,6 +5,8 @@
 
 #include "SkyrimDiag/CrashHandler.h"
 #include "SkyrimDiag/CrashHookConfig.h"
+#include "SkyrimDiag/CrashLoggerSkipLog.h"
+#include "SkyrimDiagCrashLoggerDumpFault.h"
 #include "SourceGuardTestUtils.h"
 
 using skydiag::tests::source_guard::AssertContains;
@@ -13,8 +15,46 @@ using skydiag::tests::source_guard::ExtractFunctionBody;
 using skydiag::tests::source_guard::ReadAllText;
 using skydiag::tests::source_guard::ReadSplitAwareText;
 
+void TestCrashLoggerReservedStackMargin()
+{
+  using skydiag::plugin::HasRoomForCrashLoggerProbe;
+  constexpr std::uintptr_t low = 0x10000u;
+  constexpr std::uintptr_t defaultReserve = 0x4400u;
+  static_assert(!HasRoomForCrashLoggerProbe(low - 1u, low, 0));
+  static_assert(!HasRoomForCrashLoggerProbe(low + defaultReserve - 1u, low, 0));
+  static_assert(HasRoomForCrashLoggerProbe(low + defaultReserve, low, 0));
+  static_assert(!HasRoomForCrashLoggerProbe(low + defaultReserve, 0, 0));
+  constexpr std::uint32_t largerGuarantee = 0x8000u;
+  static_assert(!HasRoomForCrashLoggerProbe(low + 0x9fffu, low, largerGuarantee));
+  static_assert(HasRoomForCrashLoggerProbe(low + 0xa000u, low, largerGuarantee));
+}
+
 int main()
 {
+  TestCrashLoggerReservedStackMargin();
+  {
+    using skydiag::plugin::CrashLoggerSkipLog;
+    CrashLoggerSkipLog skips;
+    const auto first = skips.Note(0);
+    assert(first == 1);
+    for (std::uint64_t tick = 1; tick <= 500; ++tick) {
+      assert(skips.Note(tick) == 0);
+    }
+    assert(skips.Note(CrashLoggerSkipLog::kIntervalMs - 1) == 0);
+    const auto second = skips.Note(CrashLoggerSkipLog::kIntervalMs);
+    assert(first + second == 503);
+    assert(skips.Note(CrashLoggerSkipLog::kIntervalMs + 1) == 0);
+    assert(skips.Note(2 * CrashLoggerSkipLog::kIntervalMs) == 2);
+  }
+
+  using skydiag::crashlogger_dump_fault::IsProbe;
+  constexpr auto kRaised = skydiag::crashlogger_dump_fault::kSoftwareOrigin;
+  static_assert(IsProbe(0xC0000005u, kRaised, true, true));
+  static_assert(IsProbe(skydiag::kStatusCppException, kRaised | 1u, true, true));
+  static_assert(!IsProbe(0xC0000005u, 0u, true, true));
+  static_assert(!IsProbe(0xC0000005u, kRaised, false, true));
+  static_assert(!IsProbe(0xC0000005u, kRaised, true, false));
+  static_assert(!IsProbe(0xC000001Du, kRaised, true, true));
   using skydiag::plugin::CrashHandlerModuleRange;
   using skydiag::plugin::IsInCrashLoggerModule;
 
@@ -536,6 +576,28 @@ int main()
     "Crash event failure branch must appear after event creation.");
 
   const std::string handleVectoredBody = ExtractFunctionBody(crashHandler, "LONG HandleVectoredException(");
+  assert(crashHandler.find("thread_local") == std::string::npos && "Exception handlers must not depend on TLS.");
+  AssertContains(crashHandler, "__declspec(noinline) bool IsCrashLoggerSoftwareException(",
+    "Keep the software exception check out of the stack overflow handler frame.");
+  AssertContains(crashHandler, "__declspec(noinline) bool HasCrashLoggerCaller(",
+    "Keep the unwind context out of the software exception check frame.");
+  const auto inspection = ExtractFunctionBody(crashHandler, "bool IsCrashLoggerSoftwareException(");
+  AssertOrdered(inspection, "getStackLimits(&reservedLow, &stackBase)", "SetThreadStackGuarantee(&guarantee)",
+    "Use the reserved stack limit and the thread's existing guarantee.");
+  const auto install = ExtractFunctionBody(crashHandler, "bool InstallCrashHandler(");
+  AssertOrdered(install, "GetCurrentThreadStackLimits", "AddVectoredExceptionHandler(",
+    "Resolve the stack limits API before installing the VEH.");
+  AssertOrdered(inspection, "HasRoomForCrashLoggerProbe(returnSlot, reservedLow, guarantee)", "HasCrashLoggerCaller(",
+    "Require spare live stack before consulting unwind metadata.");
+  for (const auto* entry : { "LONG CALLBACK VectoredHandler(", "LONG CALLBACK ReclaimTopLevelFilterHandler(",
+                             "LONG CALLBACK StackOverflowFrontGuard(" }) {
+    AssertContains(ExtractFunctionBody(crashHandler, entry), "IsInspectingProbeStack()",
+      "An exception raised by the inspection must bypass every SkyrimDiag VEH.");
+  }
+  const auto secondFault = ExtractFunctionBody(crashHandler, "std::uint32_t PublishSecondFaultAndHold(");
+  AssertOrdered(secondFault,
+    "if (IsInCrashLoggerModule(address, g_crashLoggerRange.Load(), g_crashLoggerSseRange.Load()))",
+    "g_secondFaultCandidates.Take(", "ADR-0036 excludes Crash Logger image faults from the second fault slot.");
   AssertContains(
     handleVectoredBody,
     "ShouldRecordException(code)",
@@ -768,10 +830,18 @@ int main()
     "Fatal-only mode must record a throw that terminate() ends the process for.");
   const std::string unhandledFilterBody =
     ExtractFunctionBody(crashHandler, "LONG WINAPI UnhandledExceptionFilterHook(");
-  AssertContains(
+  AssertOrdered(
     unhandledFilterBody,
-    "!ShouldRecordException(code)",
-    "The top-level filter must leave fatal codes to the vectored handler's first-chance record.");
+    "g_skippedCrashLoggerFaults.Take(tid, ep->ExceptionRecord)",
+    "TryPublishCrashRecord(shm, ep, code)",
+    "The top-level filter may publish a probe identified by the vectored handler.");
+  assert(unhandledFilterBody.find("IsCrashLoggerSoftwareException(") == std::string::npos &&
+    "Never inspect the fault's stack again from the top-level filter.");
+  AssertContains(crashHandler, "kProbeStackInspectionSlots = 32", "Allow 32 simultaneous inspections.");
+  using skydiag::plugin::IsProbeStackInspectionOwner;
+  static_assert(IsProbeStackInspectionOwner(13, 0x10000, 13, 0x10000));
+  static_assert(!IsProbeStackInspectionOwner(13, 0x10000, 13, 0x20000));
+  static_assert(!IsProbeStackInspectionOwner(13, 0x10000, 14, 0x10000));
   AssertContains(
     unhandledFilterBody,
     "previous(ep)",
@@ -820,8 +890,8 @@ int main()
     "no re-entry guard.");
   AssertContains(
     unhandledFilterBody,
-    "!(ShouldRecordException(code) && IsThisThreadsFaultUnrecorded(ep->ExceptionRecord))",
-    "A fatal-code exception the vectored handler could not record must not be reported as the recorded crash.");
+    "escapedCrashLoggerFault ? publishedHere : !(ShouldRecordException(code) && unrecorded)",
+    "Fatal-code exceptions and escaped CrashLogger probes still marked unrecorded must not signal another fault's record.");
   AssertOrdered(
     unhandledFilterBody,
     "result == EXCEPTION_CONTINUE_EXECUTION",

@@ -44,7 +44,8 @@ bool SecondFaultEndedGame(const AnalysisResult& r, const EvidenceBuildContext& c
   // freeze or manual capture by its name or WCT record is none, as for the
   // later crash a Crash Logger log shows (CrashLoggerShowsLaterCrash).
   const auto& second = *r.incident_second_fault;
-  if (!second.dump_present || second.dump_missing || second.resumed || !ctx.hasException || !ctx.isCrashLike ||
+  if (!second.dump_present || second.dump_missing || second.resumed || !ctx.hasException ||
+      !(ctx.isCrashLike || r.crash_logger_freeze_dump_exception) ||
       ctx.isHangLike || ctx.isManualCapture ||
       ctx.isFilteredCleanExit || ctx.isForcedClose || ctx.isSlowShutdown || nameHang ||
       r.incident_unhandled_exception_signal || r.incident_capture_kind == "hang" ||

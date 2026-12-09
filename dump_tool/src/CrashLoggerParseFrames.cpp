@@ -239,6 +239,21 @@ CrashLoggerThreadDumpProgress ParseCrashLoggerThreadDumpProgressAscii(std::strin
       ++progress.thread_records;
       if (ContainsCaseInsensitiveAscii(line, "[CURRENT THREAD]")) {
         progress.has_current_thread = true;
+        constexpr std::string_view kId = "(ID: ";
+        const auto id = FindCaseInsensitiveAscii(line, kId);
+        if (id != std::string_view::npos) {
+          const auto value = line.substr(id + kId.size());
+          const auto close = value.find(')');
+          if (close != std::string_view::npos) {
+            std::uint32_t tid = 0;
+            const auto* const begin = value.data();
+            const auto* const end = begin + close;
+            const auto parsed = std::from_chars(begin, end, tid);
+            if (parsed.ec == std::errc{} && parsed.ptr == end) {
+              progress.current_thread_id = tid;
+            }
+          }
+        }
       }
       continue;
     }

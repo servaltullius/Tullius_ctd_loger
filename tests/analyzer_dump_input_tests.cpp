@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "AnalyzerInternals.h"
+#include "AnalyzerPipeline.h"
 
 namespace {
 
@@ -101,6 +102,132 @@ std::vector<std::uint8_t> BuildDump()
     Put(dump, stackOff + (kFaultRsp - kStackStart) + slot * 8u, static_cast<std::uint64_t>(kPluginBase + 0x2000 + slot));
   }
   return dump;
+}
+
+// The same CrashLogger return word can be near the exception in a game
+// callback. Ownership requires another word near the real stack base.
+void TestCrashLoggerOuterStackEvidence()
+{
+  using skydiag::dump_tool::AnalysisResult;
+  using skydiag::dump_tool::InspectCrashLoggerSoftwareExceptionStack;
+  constexpr std::uint64_t kTeb = 0x40000u;
+  constexpr std::size_t kImageBytes = 0x3000u;
+  constexpr std::uint64_t kReturnAddress = kPluginBase + 0x1005u;
+  auto dump = BuildDump();
+
+  constexpr auto kThreadOffset = sizeof(MINIDUMP_HEADER) + sizeof(MINIDUMP_DIRECTORY) +
+    offsetof(MINIDUMP_THREAD_LIST, Threads);
+  Put(dump, kThreadOffset + offsetof(MINIDUMP_THREAD, Teb), kTeb);
+  constexpr auto kStackOffset = kThreadOffset + sizeof(MINIDUMP_THREAD) + sizeof(CONTEXT);
+  Put(dump, kStackOffset + kFaultRsp - kStackStart, kReturnAddress);
+
+  const auto imageOffset = dump.size();
+  const auto crashLoggerOffset = imageOffset + kImageBytes;
+  const auto tebOffset = crashLoggerOffset + kImageBytes;
+  const auto memoryOffset = tebOffset + sizeof(NT_TIB);
+  constexpr ULONG32 kRanges = 3;
+  constexpr auto kMemorySize = offsetof(MINIDUMP_MEMORY_LIST, MemoryRanges) +
+    kRanges * sizeof(MINIDUMP_MEMORY_DESCRIPTOR);
+  const auto directoryOffset = memoryOffset + kMemorySize;
+  dump.resize(directoryOffset + 2u * sizeof(MINIDUMP_DIRECTORY));
+
+  MINIDUMP_DIRECTORY threadDirectory{};
+  std::memcpy(&threadDirectory, dump.data() + sizeof(MINIDUMP_HEADER), sizeof(threadDirectory));
+  Put(dump, directoryOffset, threadDirectory);
+  const MINIDUMP_DIRECTORY memoryDirectory{ MemoryListStream,
+    { static_cast<ULONG32>(kMemorySize), static_cast<RVA>(memoryOffset) } };
+  Put(dump, directoryOffset + sizeof(threadDirectory), memoryDirectory);
+  Put(dump, offsetof(MINIDUMP_HEADER, NumberOfStreams), ULONG32{2});
+  Put(dump, offsetof(MINIDUMP_HEADER, StreamDirectoryRva), static_cast<RVA>(directoryOffset));
+
+  const MINIDUMP_MEMORY_DESCRIPTOR ranges[] = {
+    { kHandlerBase, { static_cast<ULONG32>(kImageBytes), static_cast<RVA>(imageOffset) } },
+    { kPluginBase, { static_cast<ULONG32>(kImageBytes), static_cast<RVA>(crashLoggerOffset) } },
+    { kTeb, { sizeof(NT_TIB), static_cast<RVA>(tebOffset) } },
+  };
+  Put(dump, memoryOffset, kRanges);
+  Put(dump, memoryOffset + offsetof(MINIDUMP_MEMORY_LIST, MemoryRanges), ranges);
+  NT_TIB tib{};
+  tib.StackBase = reinterpret_cast<void*>(kStackStart + kStackSize);
+  Put(dump, tebOffset, tib);
+
+  const RUNTIME_FUNCTION functions[] = { { 0x1000, 0x1040, 0 }, { 0x1100, 0x1140, 0 } };
+  for (const auto at : { imageOffset, crashLoggerOffset }) {
+    IMAGE_DOS_HEADER dos{};
+    dos.e_magic = IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 0x80;
+    Put(dump, at, dos);
+
+    IMAGE_NT_HEADERS64 nt{};
+    nt.Signature = IMAGE_NT_SIGNATURE;
+    nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    nt.OptionalHeader.SizeOfImage = kImageBytes;
+    nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION] = { 0x2000, sizeof(functions) };
+    if (at == imageOffset) {
+      nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = { 0x2200, 0x400 };
+    }
+    Put(dump, at + 0x80, nt);
+    Put(dump, at + 0x2000, functions);
+  }
+
+  IMAGE_EXPORT_DIRECTORY exports{};
+  exports.NumberOfNames = exports.NumberOfFunctions = 1;
+  exports.AddressOfFunctions = 0x2300;
+  exports.AddressOfNameOrdinals = 0x2310;
+  exports.AddressOfNames = 0x2320;
+  Put(dump, imageOffset + 0x2200, exports);
+  Put(dump, imageOffset + 0x2300, DWORD{0x1000});
+  Put(dump, imageOffset + 0x2310, WORD{0});
+  Put(dump, imageOffset + 0x2320, DWORD{0x2330});
+  Put(dump, imageOffset + 0x2330, "RaiseException");
+  Put(dump, crashLoggerOffset + 0x1000, std::uint8_t{0xE8});
+  Put(dump, crashLoggerOffset + 0x1001, std::int32_t{0x1100 - 0x1005});
+
+  std::vector<ModuleInfo> modules(2);
+  modules[0].base = kHandlerBase;
+  modules[0].end = kHandlerBase + kImageBytes;
+  modules[0].filename = L"KERNELBASE.dll";
+  modules[1].base = kPluginBase;
+  modules[1].end = kPluginBase + kImageBytes;
+  modules[1].filename = L"CrashLogger.dll";
+
+  AnalysisResult result{};
+  result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+  result.exc_flags = 0x80u;
+  result.exc_tid = kExceptionTid;
+  result.exc_addr = kHandlerBase + 0x1000u;
+  result.fault_module_filename = modules[0].filename;
+  CONTEXT context{};
+  context.Rip = result.exc_addr;
+  context.Rsp = kFaultRsp;
+  const auto inspect = [&] {
+    return InspectCrashLoggerSoftwareExceptionStack(dump.data(), dump.size(), modules, context, result);
+  };
+  const auto mainThread = inspect();
+  Require(mainThread.near_exception && !mainThread.near_stack_base,
+    "the nearby return alone gives no evidence of thread ownership");
+
+  Put(dump, kStackOffset + kStackSize - 0x100u, kReturnAddress);
+  const auto worker = inspect();
+  Require(worker.near_exception && worker.near_stack_base,
+    "valid Crash Logger call and return at the outer stack identifies its worker");
+
+  const auto originalStackPointer = context.Rsp;
+  context.Rsp = kStackStart + kStackSize - 0x200u;
+  const auto shallow = inspect();
+  Require(shallow.near_exception && !shallow.near_stack_base,
+    "a single return in a shallow stack cannot also identify thread ownership");
+  context.Rsp = originalStackPointer;
+
+  Put(dump, crashLoggerOffset + 0x1001, std::int32_t{0x1101 - 0x1005});
+  Require(!inspect().near_exception, "an E8 into a function's body does not establish a return");
+  Put(dump, crashLoggerOffset + 0x1001, std::int32_t{0x1100 - 0x1005});
+
+  tib.StackBase = reinterpret_cast<void*>(kStackStart + kStackSize + 0x1000u);
+  Put(dump, tebOffset, tib);
+  const auto clipped = inspect();
+  Require(clipped.near_exception && !clipped.near_stack_base,
+    "a clipped capture cannot use the end of its bytes as the real stack base");
 }
 
 std::vector<ModuleInfo> Modules()
@@ -307,6 +434,7 @@ void TestEngineSpinProbeReadsTheDump()
 int main()
 {
   try {
+    TestCrashLoggerOuterStackEvidence();
     TestScanStartsAtTheFaultingRsp();
     TestDumpTimeRspWithoutAUsableExceptionContext();
     TestOnlyLocalFixedDrivePathsAreOpened();

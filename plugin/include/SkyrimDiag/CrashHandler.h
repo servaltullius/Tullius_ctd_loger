@@ -130,10 +130,9 @@ constexpr std::size_t SelectKeptExceptionSlot(
 // CrashLogger catches the access violations its memory probes raise, both
 // while it reports a crash and while it writes a thread dump on its hotkey
 // (Ctrl+Shift+F12 by default in CrashLogger 1.25, also SkyrimDiag's manual
-// capture hotkey up to v0.2.68-rc3). Its own exception is therefore never the
-// crash to record. Record the exception it is reporting when one was kept on
-// that thread; otherwise ignore it. Recording the probes made every thread-dump hotkey press write
-// and then discard full crash dumps while the game stalled.
+// capture hotkey up to v0.2.68-rc3). At first chance, record the exception
+// it is reporting when one was kept on that thread. Otherwise defer its
+// hardware access violation until the top-level filter can tell it escaped.
 enum class CrashLoggerFaultAction
 {
   kNotInCrashLogger,
@@ -157,6 +156,24 @@ constexpr CrashLoggerFaultAction ClassifyCrashLoggerFault(
     return CrashLoggerFaultAction::kRecordKeptException;
   }
   return CrashLoggerFaultAction::kIgnore;
+}
+
+// Leave the normal overflow reserve intact, including the guard page.
+// Allow extra room when the host keeps a larger exception stack back.
+constexpr bool HasRoomForCrashLoggerProbe(
+  std::uintptr_t stackPointer, std::uintptr_t reservedLow, std::uint32_t guaranteedBytes) noexcept
+{
+  constexpr std::uintptr_t kDefaultReserve = std::uintptr_t{17} * 1024u;
+  constexpr std::uintptr_t kInspectionReserve = std::uintptr_t{8} * 1024u;
+  const auto extendedReserve = static_cast<std::uintptr_t>(guaranteedBytes) + kInspectionReserve;
+  const auto reserve = extendedReserve > kDefaultReserve ? extendedReserve : kDefaultReserve;
+  return reservedLow != 0 && stackPointer >= reservedLow && stackPointer - reservedLow >= reserve;
+}
+
+constexpr bool IsProbeStackInspectionOwner(
+  std::uint32_t slotTid, std::uintptr_t slotBase, std::uint32_t tid, std::uintptr_t stackBase) noexcept
+{
+  return slotTid == tid && slotBase == stackBase;
 }
 
 // While CrashLogger reports a kept exception, its report can also fault

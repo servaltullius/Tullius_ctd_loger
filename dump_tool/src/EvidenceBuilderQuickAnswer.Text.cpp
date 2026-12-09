@@ -717,6 +717,27 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
   const bool en = lang == i18n::Language::kEnglish;
   QuickAnswer answer;
 
+  if (r.crash_logger_freeze_dump_exception) {
+    if (r.second_fault_lead) {
+      return SecondFaultAnswer(r, en);
+    }
+    answer.kind = "snapshot";
+    answer.case_id = "crash_logger_freeze_dump_exception";
+    answer.headline = en
+      ? L"This looks like an exception Crash Logger raised on its own thread while writing an automatic freeze dump. "
+        L"It is most likely not a crash in game code."
+      : L"Crash Logger가 자동 프리징 덤프를 쓰는 중에 자기 스레드에서 일으킨 예외로 보입니다. "
+        L"게임 코드가 튕긴 기록은 아닐 가능성이 큽니다.";
+    answer.action = en
+      ? L"The game may have been frozen. If there is a separate freeze report, check it for what the game was waiting on. "
+        L"If the game closed right after this, Crash Logger may have stalled while handling this exception; "
+        L"share Crash Logger's log from the same time (crash-*.log) as well."
+      : L"당시 게임은 멈춰 있었을 수 있습니다. 별도 프리징 리포트가 있다면 게임이 어디서 멈췄는지 확인하세요. "
+        L"이 직후 게임이 꺼졌다면 Crash Logger가 이 예외를 처리하다 멈췄을 수 있으니, "
+        L"같은 시각의 Crash Logger 로그(crash-*.log)를 함께 공유하세요.";
+    return answer;
+  }
+
   if (TryNonIncidentAnswer(r, ctx, en, answer)) {
     return answer;
   }

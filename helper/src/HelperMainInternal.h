@@ -88,6 +88,7 @@ struct HelperLoopState
   // ADR-0025 (2026-11-06): where the blackbox was read up to for finished
   // save loads (loaded_saves.json).
   SaveLoadWatcher saveLoads{};
+  BlackboxCursor skippedCrashLoggerExceptions{};
   // ADR-0035: the game's quit flag, as the plugin recorded it.
   QuitRequestWatcher quitRequests{};
 };
@@ -97,6 +98,9 @@ struct CrashArtifactRemovalResult
   std::uint32_t removedCount = 0;
   bool dumpExistsAfter = false;
 };
+
+void LogSkippedCrashLoggerExceptions(
+  const AttachedProcess& proc, const std::filesystem::path& outBase, BlackboxCursor& cursor);
 
 HANDLE AcquireHelperSingletonMutex(std::uint32_t pid, std::wstring* err);
 std::wstring BuildCrashEventUnavailableMessage(const AttachedProcess& proc, std::wstring_view prefix);

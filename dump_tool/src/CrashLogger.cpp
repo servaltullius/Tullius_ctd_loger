@@ -511,7 +511,8 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   std::wstring* err,
   CrashLoggerPairingMetadata* pairingMetadata,
   bool crashCapture,
-  const Mo2FolderCache* mo2FolderCache)
+  const Mo2FolderCache* mo2FolderCache,
+  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread)
 {
   if (pairingMetadata) {
     *pairingMetadata = {};
@@ -592,8 +593,41 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
         continue;
       }
 
-      const auto artifactKind = crashlogger_core::ClassifyCrashLoggerArtifactNameAscii(
-        WideToUtf8(p.filename().wstring()));
+      const auto filename = WideLower(p.filename().wstring());
+      if (filename.starts_with(L"freezedump-")) {
+        if (!freezeDumpThread || !pairingMetadata || pairingMetadata->nearby_automatic_freeze_dump) {
+          continue;
+        }
+        // An automatic freeze log can corroborate an exception without
+        // becoming a paired crash log or evidence of a hotkey-induced stall.
+        constexpr auto kSecond = crashlogger_core::kCrashLoggerFileTimeTicksPerSecond;
+        const auto start = TryParseCrashLoggerTimestampInFilenameToFileTimeUtc(p.stem().wstring());
+        if (!start || targetTime < *start || targetTime - *start > 300u * kSecond) {
+          continue;
+        }
+        if (targetTime - *start > 30u * kSecond) {
+          std::uint64_t lastWrite = 0;
+          if (!TryGetFileLastWriteTimeU64(p.wstring(), lastWrite, nullptr) ||
+              (targetTime > lastWrite && targetTime - lastWrite > 10u * kSecond)) {
+            continue;
+          }
+        }
+        const auto header = ReadLogBytes(p, 1024u, LogReadMode::kPrefix, nullptr);
+        if (!header ||
+            !crashlogger_core::ContainsCaseInsensitiveAscii(*header, "THREAD DUMP (Automatic Freeze Detection)") ||
+            !crashlogger_core::ParseCrashLoggerVersionAscii(*header).has_value()) {
+          continue;
+        }
+        const auto log = ReadWholeFileUtf8(p, nullptr);
+        if (!log || freezeDumpThread->exception_tid == 0u ||
+            crashlogger_core::ParseCrashLoggerFreezeMainThreadIdAscii(*log) == freezeDumpThread->exception_tid) {
+          continue;
+        }
+        pairingMetadata->nearby_automatic_freeze_dump = freezeDumpThread->owned_by_crash_logger ||
+          crashlogger_core::ParseCrashLoggerThreadDumpProgressAscii(*log).current_thread_id == freezeDumpThread->exception_tid;
+        continue;
+      }
+      const auto artifactKind = crashlogger_core::ClassifyCrashLoggerArtifactNameAscii(WideToUtf8(filename));
       if (IsKnownArtifactKindMismatch(dumpKind, artifactKind)) {
         continue;
       }

@@ -704,6 +704,7 @@ std::vector<ThreadRecord> LoadThreads(void* dumpBase, std::uint64_t dumpSize)
     tr.tid = th.ThreadId;
     tr.stack = th.Stack;
     tr.context = th.ThreadContext;
+    tr.teb = th.Teb;
     out.push_back(std::move(tr));
   }
   return out;

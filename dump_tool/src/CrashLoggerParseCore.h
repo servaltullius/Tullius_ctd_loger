@@ -139,6 +139,7 @@ struct CrashLoggerThreadDumpProgress {
   std::uint32_t thread_records = 0;
   std::uint32_t total_threads = 0;
   bool has_current_thread = false;
+  std::uint32_t current_thread_id = 0;
 };
 CrashLoggerThreadDumpProgress ParseCrashLoggerThreadDumpProgressAscii(std::string_view logUtf8);
 std::optional<std::string_view> TryExtractModulePlusOffsetTokenAscii(std::string_view line);
@@ -159,6 +160,7 @@ struct CrashLoggerIds {
   std::uint32_t exception_tid = 0;
 };
 CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8);
+std::uint32_t ParseCrashLoggerFreezeMainThreadIdAscii(std::string_view logUtf8);
 
 // The log's exception location ("KERNELBASE.dll+00C483A", the module may be
 // path-qualified) names a different module or offset than the dump's fault:
