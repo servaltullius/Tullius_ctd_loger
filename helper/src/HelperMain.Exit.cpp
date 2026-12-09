@@ -244,6 +244,7 @@ bool HandleProcessExitTick(
 
   const DWORD w = WaitForSingleObject(proc.process, 0);
   if (w == WAIT_OBJECT_0) {
+    LogSkippedCrashLoggerExceptions(proc, outBase, state->skippedCrashLoggerExceptions);
     DWORD exitCode = STILL_ACTIVE;
     if (!GetExitCodeProcess(proc.process, &exitCode)) {
       AppendLogLine(

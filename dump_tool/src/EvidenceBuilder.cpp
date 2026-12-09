@@ -17,6 +17,11 @@ namespace skydiag::dump_tool {
 
 internal::CaptureType internal::ClassifyCapture(const AnalysisResult& r)
 {
+  if (r.crash_logger_freeze_dump_exception) {
+    CaptureType type{};
+    type.snapshot_like = true;
+    return type;
+  }
   // Capture type (best-effort from filename / streams)
   std::wstring lowerName = minidump::WideLower(std::filesystem::path(r.dump_path).filename().wstring());
   const bool nameCrash = (lowerName.find(L"_crash_") != std::wstring::npos);
@@ -311,6 +316,26 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   r.is_hang_like = isHangLike;
   r.is_snapshot_like = isSnapshotLike;
   r.is_manual_capture = isManualCapture;
+  if (r.crash_logger_freeze_dump_exception) {
+    internal::EvidenceBuildContext ctx{};
+    ctx.hasException = hasException;
+    ctx.isFilteredCleanExit = r.is_filtered_clean_exit;
+    ctx.isForcedClose = r.forced_close.detected;
+    ctx.isSlowShutdown = r.quit_before_freeze.detected;
+    r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
+    r.summary_sentence = r.quick_answer.headline + L" " + r.quick_answer.action;
+    r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
+    if (r.second_fault_lead) {
+      r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
+      const auto* const label = en ? L"[Different crash from dump] " : L"[덤프와 다른 크래시] ";
+      r.summary_sentence.insert(0, label + internal::SecondFaultLeadDetails(r, en) + L" ");
+      r.recommendations.push_back(label + r.quick_answer.action);
+    }
+    if (r.incident_second_fault) {
+      AppendSecondFaultEvidence(r, lang);
+    }
+    return;
+  }
   // Use the finalized capture kind after Analyzer.cpp checked the location mismatch.
   r.crash_logger_later_crash = internal::CrashLoggerShowsLaterCrash(r, nameHang);
 

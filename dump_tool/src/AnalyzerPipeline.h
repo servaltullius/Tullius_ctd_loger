@@ -56,6 +56,19 @@ void ResolveFaultModule(
   const std::vector<minidump::ModuleInfo>& allModules,
   AnalysisResult& out);
 
+struct CrashLoggerSoftwareExceptionStack
+{
+  bool near_exception = false;
+  bool near_stack_base = false;
+};
+
+CrashLoggerSoftwareExceptionStack InspectCrashLoggerSoftwareExceptionStack(
+  void* dumpBase,
+  std::uint64_t dumpSize,
+  const std::vector<minidump::ModuleInfo>& modules,
+  const CONTEXT& context,
+  const AnalysisResult& out);
+
 // The helper's plugin scan (dump stream, or the _PluginScan.json sidecar).
 void LoadPluginScanJson(
   const std::wstring& dumpPath,
@@ -110,7 +123,10 @@ void IntegrateCrashLoggerLog(
   const std::optional<Mo2Index>& mo2Index,
   AnalysisResult& out,
   PreloadedCrashLoggerData* outPreloaded = nullptr,
-  const Mo2FolderCache* mo2FolderCache = nullptr);
+  const Mo2FolderCache* mo2FolderCache = nullptr,
+  bool hasCrashLoggerSoftwareStack = false,
+  std::uint64_t exceptionThreadStart = 0,
+  bool hasOuterCrashLoggerFrame = false);
 
 // Tells a Crash Logger frame in a mod named like a Windows DLL (an ENB or
 // ReShade d3d11.dll/dxgi.dll outside Windows, review H4) from one in the
@@ -171,7 +187,7 @@ void LoadCrashHistoryContext(
   const std::string& analysisTimestamp,
   AnalysisResult& out);
 
-void RemoveProcessExitHistoryEntry(
+void RemoveReclassifiedCrashHistoryEntry(
   const std::filesystem::path& historyPath,
   AnalysisResult& out);
 

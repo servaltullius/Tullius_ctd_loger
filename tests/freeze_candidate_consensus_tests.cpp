@@ -71,6 +71,20 @@ void TestSourceContracts()
   AssertContains(consensusBody, "BuildFreezeCandidateConsensus(", "The freeze consensus step must build the candidate consensus.");
 }
 
+void TestFreezeDumpKeepsSecondFaultManifest()
+{
+  using skydiag::tests::source_guard::AssertOrdered;
+  using skydiag::tests::source_guard::ExtractFunctionBody;
+  const auto source = std::filesystem::path(__FILE__).parent_path().parent_path() / "dump_tool" / "src" / "Analyzer.cpp";
+  const auto analyzer = ReadAllText(source);
+  const auto body = ExtractFunctionBody(analyzer, "bool AnalyzeDump(");
+  const auto earlyReturn = ExtractFunctionBody(body, "if (out.crash_logger_freeze_dump_exception)");
+  AssertOrdered(body, "LoadIncidentCaptureProfile(dumpPath, outDir, out)", "if (out.crash_logger_freeze_dump_exception)",
+    "The primary capture's manifest must be read before deciding whether to return early.");
+  AssertOrdered(earlyReturn, "ResolveIncidentSecondFault(dumpPath, allModules, out)", "BuildEvidenceAndSummary(",
+    "The early freeze explanation must keep the companion dump information.");
+}
+
 void TestWctFreezeSummaryParsing()
 {
   const std::string json =
@@ -740,6 +754,7 @@ static void TestConsensusEngineLockDeadlock()
 int main()
 {
   TestSourceContracts();
+  TestFreezeDumpKeepsSecondFaultManifest();
   TestWctFreezeSummaryParsing();
   TestConsensusDeadlockLikely();
   TestConsensusDeadlockSinglePassLiveStaysConservative();

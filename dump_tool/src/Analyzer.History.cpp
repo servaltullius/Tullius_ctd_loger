@@ -353,10 +353,11 @@ bool SetDamagedHistoryAside(
 
 }  // namespace
 
-void RemoveProcessExitHistoryEntry(const std::filesystem::path& historyPath, AnalysisResult& out)
+void RemoveReclassifiedCrashHistoryEntry(const std::filesystem::path& historyPath, AnalysisResult& out)
 {
   const auto identityKey = CrashHistoryIdentityKey(out);
-  if (!out.process_exit.detected || historyPath.empty() || identityKey.empty()) {
+  if ((!out.process_exit.detected && !out.crash_logger_freeze_dump_exception) ||
+      historyPath.empty() || identityKey.empty()) {
     return;
   }
 

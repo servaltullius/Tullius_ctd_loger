@@ -23,6 +23,34 @@ extern "C" __declspec(dllexport) int SkydiagFakeCrashLoggerProbe()
   return ReadThroughBadPointer(reinterpret_cast<volatile int*>(static_cast<ULONG_PTR>(0x10)));
 }
 
+extern "C" __declspec(dllexport) __declspec(noinline) void SkydiagFakeCrashLoggerRaise(DWORD code)
+{
+  __try {
+    RaiseException(code, 0, 0, nullptr);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void SkydiagFakeCrashLoggerRaiseCppWithImage(ULONG_PTR image)
+{
+  const ULONG_PTR parameters[] = { 0, 0, 0, image };
+  __try {
+    RaiseException(0xE06D7363u, 0, ARRAYSIZE(parameters), parameters);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) DWORD SkydiagFakeCrashLoggerRaiseUncaught(DWORD code)
+{
+  RaiseException(code, 0, 0, nullptr);
+  return code;
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) int SkydiagFakeCrashLoggerHardwareFault()
+{
+  return *reinterpret_cast<const volatile int*>(static_cast<ULONG_PTR>(0x10));
+}
+
 // CrashLogger also calls game code while writing its report (a form's name,
 // for example), and that code can fault outside CrashLogger's image. The call
 // is not a tail call, so this module's return address stays on the stack
