@@ -1203,8 +1203,10 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
         const auto crashLoggerSoftwareStack = excCtx
           ? InspectCrashLoggerSoftwareExceptionStack(dumpBase, dumpSize, allModules, *excCtx, out)
           : CrashLoggerSoftwareExceptionStack{};
+        const bool crashLoggerThreadFault = excCtx && !crashLoggerSoftwareStack.near_exception &&
+          InspectCrashLoggerThreadFault(dumpBase, dumpSize, allModules, *excCtx, out);
         std::uint64_t exceptionThreadStart = 0;
-        if (crashLoggerSoftwareStack.near_exception) {
+        if (crashLoggerSoftwareStack.near_exception || crashLoggerThreadFault) {
           for (const auto& [tid, start] : minidump::LoadThreadStartAddresses(dumpBase, dumpSize)) {
             if (tid == out.exc_tid) {
               exceptionThreadStart = start;
@@ -1214,7 +1216,8 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
         }
         IntegrateCrashLoggerLog(
           dumpPath, allModules, modulePaths, mo2Index, out, &preloadedCrashLogger, &sharedMo2FolderCache,
-          crashLoggerSoftwareStack.near_exception, exceptionThreadStart, crashLoggerSoftwareStack.near_stack_base);
+          crashLoggerSoftwareStack.near_exception, exceptionThreadStart, crashLoggerSoftwareStack.near_stack_base,
+          crashLoggerThreadFault);
         DowngradeCrashLoggerLogForOtherLocation(&out);
         out.crash_logger_exception_module_is_mod =
           CrashLoggerExceptionModuleIsMod(out.crash_logger_exception_location,
@@ -1264,6 +1267,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     &sharedDumpMemory,
     &sharedSigDb);
   SetAsideCrashLoggerHandlerFrames(&out);
+  ConfirmCrashLoggerFreezeDumpFault(out);
   if (out.symbol_runtime_degraded) {
     out.diagnostics.push_back(L"[Symbols] degraded runtime environment detected; stackwalk/source lookup may be limited");
   }
@@ -1334,7 +1338,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   AnalyzeFreezeConsensus(
     dumpPath, dumpBase, dumpSize, allModules, opt, keepOutOfHistory, historyPath, analysisTimestamp,
     sharedDumpMemory, sharedSigDb, freezeSignals, out);
-  if (out.process_exit.detected) {
+  if (out.process_exit.detected || (out.crash_logger_freeze_dump_fault && keepOutOfHistory)) {
     RunOptionalStep(L"crash history update", out, [&] { RemoveReclassifiedCrashHistoryEntry(historyPath, out); });
   } else if (addToCrashHistory) {
     RunOptionalStep(L"crash history update", out, [&] { AppendCrashHistoryEntry(historyPath, dumpPath, analysisTimestamp, out); });

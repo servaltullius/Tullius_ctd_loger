@@ -224,6 +224,21 @@ bool HandleLateRecoveryTick(
   if (!AdvanceLateRecovery(&crash.lateRecovery, nowTick64, proc.shm->header.last_heartbeat_qpc)) {
     return false;
   }
+  if (crash.capturedInfo.onCrashLoggerThread &&
+      IsWithinCrashLoggerThreadFaultHold(crash.lateRecovery.latchedTick64, nowTick64)) {
+    // ADR-0045: Crash Logger may still end the game over this fault; kept as
+    // a crash until its handler's timeout has passed.
+    if (crash.crashLoggerThreadHoldLoggedSeq != crash.capturedInfo.crashSeq) {
+      crash.crashLoggerThreadHoldLoggedSeq = crash.capturedInfo.crashSeq;
+      AppendLogLine(
+        outBase,
+        L"The game is running on with the heartbeat advancing, but the captured exception is on one of Crash "
+        L"Logger's own threads; keeping it as a crash until "
+          + std::to_wstring(kCrashLoggerThreadFaultHoldMs / 1000u)
+          + L" s after the capture, as Crash Logger may still end the game over it.");
+    }
+    return false;
+  }
 
   const std::uint32_t crashSeq = crash.capturedInfo.crashSeq;
   const bool unhandledSignalSet =
@@ -306,6 +321,15 @@ void ExpireReleasedCrashDumpIfOutlived(
   }
   if (WaitForSingleObject(proc.process, 0) != WAIT_TIMEOUT) {
     return;  // the exit tick settles it
+  }
+  if (state->crashCaptured.releasedOnCrashLoggerThread) {
+    // ADR-0045: kept while Crash Logger may still end the game; past that, a
+    // game still running settles it.
+    if (!IsWithinCrashLoggerThreadFaultHold(state->crashCaptured.releasedCrashTick64, GetTickCount64())) {
+      DiscardReleasedCrashDump(outBase, &state->crashCaptured,
+        L"the game kept running past Crash Logger's timeout after an exception on its own thread");
+    }
+    return;
   }
   if (AdvanceLateRecovery(
         &state->crashCaptured.releasedDumpRecovery, GetTickCount64(), proc.shm->header.last_heartbeat_qpc)) {

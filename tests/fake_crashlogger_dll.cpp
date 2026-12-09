@@ -51,6 +51,33 @@ extern "C" __declspec(dllexport) __declspec(noinline) int SkydiagFakeCrashLogger
   return *reinterpret_cast<const volatile int*>(static_cast<ULONG_PTR>(0x10));
 }
 
+namespace {
+
+DWORD WINAPI RunOnOwnThreadProc(LPVOID parameter)
+{
+  // Not a tail call: this module's return address stays in the thread's
+  // outermost frames while `body` runs, as on Crash Logger's own threads.
+  volatile DWORD done = 0;
+  reinterpret_cast<void (*)()>(parameter)();
+  done = 1;
+  return done;
+}
+
+}  // namespace
+
+// ADR-0045: runs `body` on a thread this module starts, like Crash Logger's
+// freeze dump thread or its workers, and waits for it.
+extern "C" __declspec(dllexport) __declspec(noinline) BOOL SkydiagFakeCrashLoggerRunOnOwnThread(void (*body)())
+{
+  const HANDLE thread = CreateThread(nullptr, 0, RunOnOwnThreadProc, reinterpret_cast<LPVOID>(body), 0, nullptr);
+  if (!thread) {
+    return FALSE;
+  }
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+  return TRUE;
+}
+
 // CrashLogger also calls game code while writing its report (a form's name,
 // for example), and that code can fault outside CrashLogger's image. The call
 // is not a tail call, so this module's return address stays on the stack

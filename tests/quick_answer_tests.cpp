@@ -3801,11 +3801,75 @@ void TestCrashLoggerFreezeExceptionWithSecondFault()
   }
 }
 
+// ADR-0045, field case 2026-12-09 13:30: Crash Logger 1.29.0 faulted in its
+// own code on a worker of its automatic freeze dump, then ended the game.
+void TestCrashLoggerFreezeDumpFaultAnswer()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult result{};
+    result.dump_path = L"SkyrimDiag_Crash_20261209_133054_290.dmp";
+    result.exc_code = 0xC0000005u;
+    result.exc_tid = 25280u;
+    result.fault_module_filename = L"CrashLogger.dll";
+    result.fault_module_offset = 0x98195u;
+    result.crash_logger_freeze_dump_fault = true;
+    // A mod its stack scan picked up names nothing here.
+    result.actionable_candidates.push_back(Candidate(
+      "cross_validated", i18n::ConfidenceLevel::kHigh, L"ExampleMod.dll", L"Example Mod",
+      { "actionable_stack", "crash_logger_frame" }));
+    BuildEvidenceAndSummary(result, lang);
+    Require(result.is_crash_like && result.quick_answer.case_id == "crash_logger_freeze_dump_fault" &&
+      result.quick_answer.kind == "crash", "Crash Logger's own fault is a crash with its own answer");
+    Require(result.actionable_candidates.empty() && result.suspects.empty() && !result.suspects_from_stackwalk &&
+      result.recommendations.size() == 2u &&
+      result.recommendations.front().rfind(en ? L"[Known cause] " : L"[알려진 원인] ", 0) == 0,
+      "no mod is named, and what to do with Crash Logger leads the recommendations");
+    Require(!result.evidence.empty() && result.evidence.front().confidence_level == i18n::ConfidenceLevel::kHigh &&
+      Contains(result.evidence.front().title, en ? L"Crash Logger's own thread" : L"Crash Logger 자기 스레드"),
+      "the first evidence is what the answer rests on");
+
+    // As a second-fault dump: marked once in the quick answer, and the
+    // summary says what it is once.
+    AnalysisResult second{};
+    second.dump_path = L"SkyrimDiag_SecondFault_20261209_133054_290.dmp";
+    second.exc_code = 0xC0000005u;
+    second.exc_tid = 25280u;
+    second.fault_module_filename = L"CrashLogger.dll";
+    second.is_second_fault_capture = true;
+    second.crash_logger_freeze_dump_fault = true;
+    BuildEvidenceAndSummary(second, lang);
+    const std::wstring note = en ? L"separate dump of an exception" : L"보조 덤프입니다";
+    const auto count = [](const std::wstring& text, const std::wstring& part) {
+      std::size_t n = 0;
+      for (auto at = text.find(part); at != std::wstring::npos; at = text.find(part, at + part.size())) {
+        ++n;
+      }
+      return n;
+    };
+    Require(second.quick_answer.case_id == "crash_logger_freeze_dump_fault" &&
+      count(second.quick_answer.headline, note) == 1u && count(second.summary_sentence, note) <= 1u,
+      "a second-fault dump of Crash Logger's own fault is marked, and its summary not twice");
+    Require(Contains(result.quick_answer.headline, en ? L"automatic freeze dump" : L"자동 프리징 덤프") &&
+      Contains(result.quick_answer.action, L"Enable Freeze Detection = false") &&
+      result.summary_sentence == result.quick_answer.headline + L" " + result.quick_answer.action,
+      "the answer and the summary say it was Crash Logger's own fault and what to do");
+    bool interpretation = false;
+    for (const auto& line : result.recommendations) {
+      Require(!Contains(line, en ? L"probing memory" : L"메모리를 조사하다"),
+        "no secondary-fault reading of a fault on Crash Logger's own thread");
+      interpretation = interpretation || Contains(line, en ? L"Crash Logger's own fault" : L"Crash Logger 자체의 오류");
+    }
+    Require(interpretation, "the interpretation names Crash Logger's own fault");
+  }
+}
+
 int main()
 {
   try {
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
+    TestCrashLoggerFreezeDumpFaultAnswer();
     TestCrashLoggerFreezeExceptionWithSecondFault();
     TestNullCallSuspectTakesTheCandidateGrade();
     TestScanSuspectBackedByAFrameIsNoNearbyClue();

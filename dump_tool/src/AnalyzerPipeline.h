@@ -69,6 +69,22 @@ CrashLoggerSoftwareExceptionStack InspectCrashLoggerSoftwareExceptionStack(
   const CONTEXT& context,
   const AnalysisResult& out);
 
+// ADR-0045: whether a hardware fault (not raised in software) is on one of
+// Crash Logger's own threads: a Crash Logger call's return address within the
+// outermost 4 KiB of the faulting thread's stack, above the fault, in a dump
+// whose copy of that stack reaches the stack base.
+bool InspectCrashLoggerThreadFault(
+  void* dumpBase,
+  std::uint64_t dumpSize,
+  const std::vector<minidump::ModuleInfo>& modules,
+  const CONTEXT& context,
+  const AnalysisResult& out);
+
+// ADR-0045: InspectCrashLoggerThreadFault nominated the thread from words on
+// its stack; the walked stack confirms crash_logger_freeze_dump_fault or
+// clears it. Called after the stack walk.
+void ConfirmCrashLoggerFreezeDumpFault(AnalysisResult& out);
+
 // The helper's plugin scan (dump stream, or the _PluginScan.json sidecar).
 void LoadPluginScanJson(
   const std::wstring& dumpPath,
@@ -126,7 +142,8 @@ void IntegrateCrashLoggerLog(
   const Mo2FolderCache* mo2FolderCache = nullptr,
   bool hasCrashLoggerSoftwareStack = false,
   std::uint64_t exceptionThreadStart = 0,
-  bool hasOuterCrashLoggerFrame = false);
+  bool hasOuterCrashLoggerFrame = false,
+  bool crashLoggerThreadFault = false);
 
 // Tells a Crash Logger frame in a mod named like a Windows DLL (an ENB or
 // ReShade d3d11.dll/dxgi.dll outside Windows, review H4) from one in the

@@ -46,3 +46,5 @@ ADR index:
 - `0041-crash-while-the-process-exits.md`
 - `0042-display-changes-in-freeze-captures.md`
 - `0043-check-recovery-before-crash-dump.md`
+- `0044-crash-logger-freeze-dump-exceptions.md`
+- `0045-crash-logger-own-thread-faults.md`

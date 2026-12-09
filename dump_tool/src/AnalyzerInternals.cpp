@@ -39,6 +39,7 @@ std::wstring EventTypeName(std::uint16_t t)
     case EventType::kThreadExit: return L"ThreadExit";
     case EventType::kFirstChanceException: return L"FirstChanceException";
     case EventType::kCrashLoggerSoftwareExceptionSkipped: return L"CrashLoggerSoftwareExceptionSkipped";
+    case EventType::kCrashOnCrashLoggerThread: return L"CrashOnCrashLoggerThread";
     case EventType::kCloseRequest: return L"CloseRequest";
     case EventType::kCrash: return L"Crash";
     case EventType::kHangMark: return L"HangMark";

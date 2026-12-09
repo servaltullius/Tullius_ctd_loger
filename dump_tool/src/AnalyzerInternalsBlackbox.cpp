@@ -136,8 +136,12 @@ void DetectSlowShutdown(bool hangLike, AnalysisResult& out)
 
 bool KeepsOutOfCrashHistory(const AnalysisResult& out)
 {
+  // ADR-0045: Crash Logger's own fault is no crash of the game or a mod,
+  // unless another crash came with it (ADR-0036): this dump then holds the
+  // history's only record of the incident.
   return out.is_filtered_clean_exit || out.forced_close.detected || out.process_exit.detected ||
-         out.quit_before_freeze.detected;
+         out.quit_before_freeze.detected ||
+         (out.crash_logger_freeze_dump_fault && !out.incident_second_fault.has_value());
 }
 
 std::wstring DecodeSaveLoadName(std::uint64_t b, std::uint64_t c, std::uint64_t d)
