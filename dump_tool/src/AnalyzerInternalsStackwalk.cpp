@@ -7,6 +7,7 @@
 #include "EngineSpinLoop.h"
 #include "FaultInstruction.h"
 #include "FreedHook.h"
+#include "GameLockWait.h"
 #include "ProcessExit.h"
 #include "SkyrimDiagProtocol.h"
 #include "ThreadEntryHooks.h"
@@ -387,7 +388,8 @@ void WalkSideThreads(
   void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
   const std::vector<ThreadRecord>& threads, const std::vector<std::uint32_t>* sideTids,
   std::vector<ThreadTopFrames>* outSideFrames, const MinidumpMemoryView& mem, const SymSession& sym,
-  const DumpImageData& dumpImages, std::unordered_set<std::uint64_t>& loadedVirtualExportBases)
+  const DumpImageData& dumpImages, std::unordered_set<std::uint64_t>& loadedVirtualExportBases,
+  bool collectRegisters)
 {
   // Other threads' top frames, walked in the same symbol session; they do
   // not compete for the suspects (FindBlockedGameThread reads them).
@@ -398,16 +400,95 @@ void WalkSideThreads(
       if (it == threads.end() || !ReadThreadContextWin64(dumpBase, dumpSize, *it, ctx) || ctx.Rip == 0 || ctx.Rsp == 0) {
         continue;
       }
-      const auto pcs = StackWalkAddrsForContext(sym.process, mem, ctx, /*maxFrames=*/kSideWalkFrames);
+      ThreadTopFrames thread{};
+      thread.pcs = StackWalkAddrsForContext(sym.process, mem, ctx, kSideWalkFrames, nullptr, nullptr,
+        collectRegisters ? &thread.frame_registers : nullptr);
+      const auto& pcs = thread.pcs;
       if (pcs.empty()) {
         continue;
       }
       EnsureDumpExportSymbolsForAddresses(
         sym, dumpImages, modules, pcs, loadedVirtualExportBases, kBlockedThreadTopFrames);
-      outSideFrames->push_back(ThreadTopFrames{
-        tid, stackwalk::BuildModalProbeFrames(sym.process, modules, pcs, kBlockedThreadTopFrames), pcs });
+      thread.tid = tid;
+      thread.frames = stackwalk::BuildModalProbeFrames(sym.process, modules, pcs, kBlockedThreadTopFrames);
+      outSideFrames->push_back(std::move(thread));
     }
   }
+}
+
+void WalkOtherLockWaiters(
+  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
+  const std::vector<ThreadRecord>& threads, std::uint32_t mainTid, const std::vector<ModalStackFrame>* mainFrames,
+  const std::vector<ThreadTopFrames>* sideFrames, const std::vector<std::uint32_t>* sideTids,
+  const AddressResolver* gameFunctions, bool isLegacyRuntime, GameLockStackwalk& lockWalk,
+  const MinidumpMemoryView& mem, const SymSession& sym, const DumpImageData& dumpImages,
+  std::unordered_set<std::uint64_t>& loadedVirtualExportBases)
+{
+  using skydiag::game_locks::AddressRange;
+  std::vector<AddressRange> waits;
+  const auto addRange = [&](AddressRange range) {
+    if (std::none_of(waits.begin(), waits.end(), [&](const auto& found) { return found.begin == range.begin; })) {
+      waits.push_back(range);
+    }
+  };
+  const auto exe = std::find_if(modules.begin(), modules.end(), [](const ModuleInfo& module) { return module.is_game_exe; });
+  if (gameFunctions && exe != modules.end()) {
+    const std::array<std::uint64_t, 2> ids = isLegacyRuntime
+      ? std::array<std::uint64_t, 2>{ 66976, 66977 }
+      : std::array<std::uint64_t, 2>{ kVerifiedLockFunctions[0].id, kVerifiedLockFunctions[1].id };
+    for (const auto id : ids) {
+      const auto offset = gameFunctions->Library().OffsetOf(id);
+      if (offset && *offset < exe->end - exe->base) {
+        const auto address = exe->base + *offset;
+        const auto match = lockWalk.functions.Find(address);
+        if (match && match->range.begin == address && match->function->kind != VerifiedLockFunctionKind::kReadScope) {
+          addRange(match->range);
+        }
+      }
+    }
+  }
+  const auto addWaitSite = [&](const std::vector<ModalStackFrame>& frames) {
+    if (const auto match = lockWalk.functions.FindWaitSite(frames)) {
+      addRange(match->range);
+    }
+  };
+  if (mainFrames) {
+    addWaitSite(*mainFrames);
+  }
+  if (sideFrames) {
+    for (const auto& thread : *sideFrames) {
+      addWaitSite(thread.frames);
+    }
+  }
+  if (waits.empty()) {
+    return;
+  }
+
+  std::vector<std::uint32_t> otherTids;
+  for (const auto& thread : threads) {
+    if (thread.tid == mainTid || (sideTids && std::find(sideTids->begin(), sideTids->end(), thread.tid) != sideTids->end())) {
+      continue;
+    }
+    CONTEXT ctx{};
+    if (!ReadThreadContextWin64(dumpBase, dumpSize, thread, ctx) || ctx.Rip == 0 || ctx.Rsp == 0) {
+      continue;
+    }
+    std::array<std::uint64_t, skydiag::game_locks::kStackBytes / sizeof(std::uint64_t)> slots{};
+    std::size_t got = 0;
+    if (!mem.ReadDump(ctx.Rsp, slots.data(), sizeof(slots), got)) {
+      continue;
+    }
+    if (std::any_of(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(got / sizeof(slots[0])),
+          [&](std::uint64_t pc) {
+            return std::any_of(waits.begin(), waits.end(), [pc](AddressRange range) {
+              return range.begin < pc && pc <= range.end;
+            });
+          })) {
+      otherTids.push_back(thread.tid);
+    }
+  }
+  WalkSideThreads(dumpBase, dumpSize, modules, threads, &otherTids, &lockWalk.extra_threads,
+    mem, sym, dumpImages, loadedVirtualExportBases, /*collectRegisters=*/true);
 }
 
 bool ResumeNullJumpWalk(
@@ -622,7 +703,8 @@ bool TryComputeStackwalkSuspects(
   const std::vector<std::uint32_t>* sideTids,
   std::vector<ThreadTopFrames>* outSideFrames,
   const AddressResolver* gameFunctions,
-  const MinidumpMemoryView* sharedDumpMemory)
+  const MinidumpMemoryView* sharedDumpMemory,
+  GameLockStackwalk* lockWalk)
 {
   if (!dumpBase || modules.empty() || targetTids.empty() || threads.empty()) {
     return false;
@@ -675,7 +757,8 @@ bool TryComputeStackwalkSuspects(
     StackWalkEnd end;
   };
 
-  WalkSideThreads(dumpBase, dumpSize, modules, threads, sideTids, outSideFrames, mem, sym, dumpImages, loadedVirtualExportBases);
+  WalkSideThreads(dumpBase, dumpSize, modules, threads, sideTids, outSideFrames, mem, sym, dumpImages,
+    loadedVirtualExportBases, lockWalk != nullptr);
 
   Candidate best{};
   Candidate bestAny{};
@@ -725,7 +808,8 @@ bool TryComputeStackwalkSuspects(
       pcs.push_back(ctx.Rip);
       end = { StackWalkStop::kNoUnwind, ctx.Rip };
     } else {
-      pcs = StackWalkAddrsForContext(sym.process, mem, ctx, /*maxFrames=*/64, &end, tid == excTid ? &sps : nullptr);
+      pcs = StackWalkAddrsForContext(sym.process, mem, ctx, /*maxFrames=*/64, &end, tid == excTid ? &sps : nullptr,
+        lockWalk && tid == modalProbeTid && !nullJumpPc ? &lockWalk->main_registers : nullptr);
     }
     if (pcs.empty()) {
       continue;
@@ -843,6 +927,13 @@ bool TryComputeStackwalkSuspects(
     }
   };
 
+  const auto walkExtraLockWaiters = [&] {
+    if (lockWalk) {
+      WalkOtherLockWaiters(dumpBase, dumpSize, modules, threads, modalProbeTid, outModalProbeFrames, outSideFrames,
+        sideTids, gameFunctions, out.game_version.starts_with("1.5."), *lockWalk, mem, sym, dumpImages,
+        loadedVirtualExportBases);
+    }
+  };
   if (best.suspects.empty()) {
     if (excEarlier.detected && !bestAny.pcs.empty() && bestAny.tid == excTid) {
       out.earlier_exception = std::move(excEarlier);
@@ -850,6 +941,7 @@ bool TryComputeStackwalkSuspects(
     if (!bestAny.pcs.empty()) {
       emitPrimaryStack(bestAny, /*hasSuspects=*/false);
     }
+    walkExtraLockWaiters();
     return false;
   }
 
@@ -857,6 +949,7 @@ bool TryComputeStackwalkSuspects(
     out.earlier_exception = std::move(excEarlier);
   }
   emitPrimaryStack(best, /*hasSuspects=*/true);
+  walkExtraLockWaiters();
   return true;
 }
 

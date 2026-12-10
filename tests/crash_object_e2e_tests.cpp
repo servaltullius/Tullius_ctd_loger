@@ -12,6 +12,7 @@
 #include <DbgHelp.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <string>
@@ -31,6 +33,8 @@
 #include "AddressLibrary.h"
 #include "Analyzer.h"
 #include "AnalyzerInternals.h"
+#include "AnalyzerInternalsStackwalkPriv.h"
+#include "CaptureCommon.h"
 #include "CrashHistory.h"
 #include "CrashObjectMemory.h"
 #include "DumpObjects.h"
@@ -1363,10 +1367,13 @@ void TestGameLockMemoryWindows()
 
   // A context as the dump writer reports it: a register on one lock, a stack
   // slot on another, plus a code address, a heap pointer and a number.
+  const std::uint64_t lockWord = 0x8000000100001234ull;
   auto heap = std::make_unique<std::uint64_t[]>(4);
-  std::vector<std::uint64_t> stack(0x400 / 8, 7u);
+  heap[0] = lockWord;
+  std::array<std::uint64_t, 0x400 / 8> stack{};
   stack[3] = reinterpret_cast<std::uint64_t>(&g_stackLock[0]);
   stack[4] = reinterpret_cast<std::uint64_t>(heap.get());
+  stack[5] = reinterpret_cast<std::uint64_t>(stack.data());
   CONTEXT c{};
   c.Rip = stub + 0x14;
   c.Rsp = reinterpret_cast<DWORD64>(stack.data());
@@ -1382,12 +1389,15 @@ void TestGameLockMemoryWindows()
   const auto image = reinterpret_cast<std::uint64_t>(GetModuleHandleW(nullptr));
   Require(covers(g_registerLock, 8) && covers(g_stackLock, 8), "Both locks are kept");
   Require(covers(reinterpret_cast<const void*>(image), 0x1000), "The image header is kept");
-  Require(!covers(heap.get(), 8) && !covers(reinterpret_cast<const void*>(&TestGameLockMemoryWindows), 1),
-    "No heap, no code");
-  std::printf("Lock memory: threads=%u pointers=%u ranges=%u bytes=%llu time_us=%u\n", stats.lock_threads,
-    stats.lock_pointers, stats.lock_ranges, static_cast<unsigned long long>(stats.lock_bytes), stats.lock_elapsed_us);
-  Require(stats.lock_threads == 1u && stats.lock_pointers == 2u && stats.lock_bytes <= 0x1000u + 4u * 0x40u &&
-            !stats.lock_budget_reached,
+  Require(covers(heap.get(), 8), "The heap lock is kept");
+  Require(!covers(stack.data(), 8) && !covers(reinterpret_cast<const void*>(&TestGameLockMemoryWindows), 1),
+    "The thread's own stack and code are skipped");
+  std::printf("Lock memory: threads=%u pointers=%u ranges=%u bytes=%llu time_us=%u "
+              "heap_threads=%u heap_windows=%u heap_queries=%u\n", stats.lock_threads,
+    stats.lock_pointers, stats.lock_ranges, static_cast<unsigned long long>(stats.lock_bytes), stats.lock_elapsed_us,
+    stats.heap_threads, stats.heap_windows, stats.heap_queries);
+  Require(stats.lock_threads == 1u && stats.lock_pointers == 2u && stats.heap_windows == 1u &&
+            stats.lock_bytes <= 0x1000u + 4u * 0x40u + 32u && !stats.lock_budget_reached,
     "Small and counted");
   Require(CollectGameLockMemory(process, {}, std::chrono::steady_clock::now() + std::chrono::seconds(5), stats).empty(),
     "No waiting thread, nothing");
@@ -1396,7 +1406,9 @@ void TestGameLockMemoryWindows()
             late.lock_budget_reached,
     "No time, nothing");
 
-  // The collector keeps only game threads sitting in the delay stub.
+  // A non-game delay thread can supply small windows of readable,
+  // non-executable data, including module data. The writable-section
+  // selection (lock_pointers) uses roots from game-started threads.
   const DWORD tid = GetCurrentThreadId();
   HangObjectMemoryCollector collector(process, {});
   collector.EnableGameLocks({ tid }, stub);
@@ -1404,8 +1416,36 @@ void TestGameLockMemoryWindows()
   CONTEXT running = c;
   running.Rip = reinterpret_cast<DWORD64>(&TestGameLockMemoryWindows);
   collector.OnThreadContext(tid, running);
-  Require(collector.Collect().empty() && collector.Stats().lock_enabled && collector.Stats().lock_threads == 0u,
-    "A running thread is not waiting on a lock");
+  // This context's register is a game data value, but a non-game sleeper
+  // must not make the writable-section path select it.
+  const auto nonGame = collector.Collect();
+  Require(collector.Stats().lock_enabled && collector.Stats().lock_threads == 0u &&
+            collector.Stats().heap_threads == 1u && collector.Stats().lock_pointers == 0u,
+    "Only the non-game sleeper contributes on the new path");
+  const auto outBase = MakeTempDir(L"skydiag_heap_lock_e2e");
+  skydiag::helper::internal::LogDumpObjectMemory(outBase, collector.Stats());
+  const auto log = skydiag::tests::runtime::ReadAllTextUtf8(outBase / L"SkyrimDiagHelper.log");
+  Require(log.find("Lock memory: threads=0") != std::string::npos &&
+            log.find("heap_threads=1 heap_windows=") != std::string::npos &&
+            log.find("heap_queries=") != std::string::npos,
+    "The helper logs heap-only collection without an object thread");
+  std::printf("%s", log.c_str());
+  const auto dumpPath = outBase / L"heap_lock.dmp";
+  WriteDumpWithRanges(dumpPath, nonGame);
+  std::ifstream file(dumpPath, std::ios::binary);
+  std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  file.close();
+  skydiag::dump_tool::internal::stackwalk_internal::MinidumpMemoryView dump;
+  Require(dump.Init(bytes.data(), bytes.size(), nullptr), "Parse the minidump memory");
+  std::uint64_t captured = 0;
+  std::size_t got = 0;
+  Require(dump.ReadDump(reinterpret_cast<std::uint64_t>(heap.get()), &captured, sizeof(captured), got) &&
+            got == sizeof(captured) && captured == lockWord,
+    "The minidump contains the heap lock word selected for the non-game thread");
+  std::printf("heap lock in minidump: word=0x%llx heap_threads=%u heap_windows=%u heap_queries=%u\n",
+    static_cast<unsigned long long>(captured), collector.Stats().heap_threads,
+    collector.Stats().heap_windows, collector.Stats().heap_queries);
+  std::filesystem::remove_all(outBase);
   HangObjectMemoryCollector waiting(process, {});
   waiting.EnableGameLocks({ tid }, stub);
   waiting.OnThreadContext(tid, c);

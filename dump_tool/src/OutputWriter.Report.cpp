@@ -605,25 +605,44 @@ void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en
       }
     }
     // ADR-0021: game threads waiting on engine locks, and the deadlock.
+    const auto& deadlock = r.engine_lock_deadlock;
+    const bool confirmedCycle = deadlock.kind == "confirmed_cycle";
     for (const auto& wait : r.game_lock_waits) {
       if (!IsReportedGameLockWait(wait, r.engine_lock_deadlock)) {
         continue;
       }
       rpt << "  game_lock_wait tid=" << wait.tid << " main_thread=" << (wait.is_main_thread ? "1" : "0")
           << " site=" << WideToUtf8(GameFrameText(GameFrameRef{ wait.wait_module, wait.wait_offset }));
-      for (const auto& candidate : wait.candidates) {
-        const auto rva = internal::HexLower(candidate.rva);
-        rpt << " lock=" << WideToUtf8(candidate.location) << ":" << rva << ":" << candidate.kind
+      const auto writeCandidate = [&](const GameLockCandidate& candidate) {
+        const auto lock = internal::HexLower(candidate.rva.value_or(candidate.address));
+        rpt << " lock=" << WideToUtf8(candidate.location) << ":" << lock << ":" << candidate.kind
             << ":owner=" << candidate.owner_tid << ":count=" << candidate.count
             << (candidate.owner_waiting ? ":owner_waiting" : "");
+        if (confirmedCycle || wait.wait_lock.known) {
+          rpt << ":" << candidate.evidence;
+        }
+      };
+      for (const auto& candidate : wait.candidates) {
+        writeCandidate(candidate);
+      }
+      for (const auto& candidate : wait.confirmed_candidates) {
+        writeCandidate(candidate);
+      }
+      if (const auto& target = wait.wait_lock; target.known) {
+        rpt << " wait_lock=" << target.function << ":" << internal::HexLower(target.address) << ":" << target.state;
       }
       rpt << "\n";
     }
-    if (r.engine_lock_deadlock.detected) {
-      const auto& deadlock = r.engine_lock_deadlock;
+    if (deadlock.detected) {
       rpt << "  engine_lock_deadlock threads="
           << WideToUtf8(JoinThreadIds(EngineLockDeadlockThreads(deadlock)));
-      if (!deadlock.cycle.empty()) {
+      if (confirmedCycle) {
+        rpt << " kind=confirmed_cycle bystanders=";
+        for (std::size_t i = 0; i < deadlock.bystanders.size(); ++i) {
+          rpt << (i == 0 ? "" : ",") << deadlock.bystanders[i].tid;
+        }
+        rpt << " cycle=" << WideToUtf8(DescribeConfirmedEngineLockCycle(deadlock, /*en=*/true));
+      } else if (!deadlock.cycle.empty()) {
         rpt << " cycle=" << WideToUtf8(DescribeEngineLockCycle(deadlock, /*en=*/true));
       }
       if (!deadlock.known_pattern.empty()) {
