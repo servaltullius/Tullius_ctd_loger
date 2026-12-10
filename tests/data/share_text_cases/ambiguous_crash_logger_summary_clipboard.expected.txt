@@ -1,0 +1,8 @@
+SkyrimDiag report
+Quick answer: The game crashed to desktop (CTD).
+What to try: Compare another crash capture.
+
+Details
+Dump: ambiguous_crash_logger_summary.dmp
+Module+Offset: SkyrimSE.exe+0x00ABCDEF
+CrashLogger referenced mods (log may be another crash's): ExampleRef.esp [0x0A000800]
