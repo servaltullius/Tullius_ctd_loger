@@ -2,6 +2,7 @@
 // an assert breakpoint raised from a mod, and a fault inside CrashLogger that
 // was CrashLogger probing memory while it reported that breakpoint.
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
@@ -124,6 +125,65 @@ void TestFaultInsideCrashLoggerIsExplainedAsSecondary()
     "only a fault inside CrashLogger is a CrashLogger secondary fault");
 }
 
+void TestFaultInsideCrashLoggerRespectsLogPairing()
+{
+  for (const auto lang : { i18n::Language::kKorean, i18n::Language::kEnglish }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    for (const bool ambiguous : { false, true }) {
+      auto r = MakeCrash(0xC0000005u, L"CrashLoggerSSE.dll");
+      r.crash_logger_log_path = L"crash-2026-12-10-10-00-00.log";
+      r.crash_logger_pairing_ambiguous = ambiguous;
+      r.crash_logger_exception_type = L"EXCEPTION_BREAKPOINT";
+      r.crash_logger_exception_location = L"ucrtbase.dll+00C2B24";
+      BuildEvidenceAndSummary(r, lang);
+
+      if (ambiguous) {
+        const std::wstring_view summary = en
+          ? L"Crash is reported in CrashLoggerSSE.dll, most likely a secondary fault from Crash Logger probing memory while it reported another crash. "
+            L"The paired Crash Logger log may belong to another crash, so first check that the time in its file name matches this dump "
+            L"before judging the crash by its original exception and call stack. (Confidence: Low)"
+          : L"크래시 위치가 CrashLoggerSSE.dll로 보고되었지만, Crash Logger가 다른 크래시를 기록하면서 메모리를 조사하다 낸 2차 예외일 가능성이 큽니다. "
+            L"짝지어진 Crash Logger 로그는 다른 크래시의 로그일 수 있으니, 로그 파일 이름의 시각이 이 덤프와 맞는지 먼저 확인한 뒤 "
+            L"그 로그의 원래 예외와 콜스택을 보세요. (신뢰도: 낮음)";
+        const std::wstring_view interpretation = en
+          ? L"[Interpretation] The exception is inside CrashLogger. It is most likely a secondary fault from CrashLogger probing memory while it reported another crash. "
+            L"The paired CrashLogger log may belong to another crash, so first check that the time in its file name matches this dump, "
+            L"then judge the crash by that log's original exception and call stack, not by CrashLogger."
+          : L"[해석] 예외 위치가 CrashLogger 내부입니다. CrashLogger가 다른 크래시를 기록하면서 메모리를 조사하다 낸 2차 예외일 가능성이 큽니다. "
+            L"짝지어진 CrashLogger 로그는 다른 크래시의 로그일 수 있으니, 로그 파일 이름의 시각이 이 덤프와 맞는지 먼저 확인한 뒤 "
+            L"CrashLogger가 아니라 그 로그의 원래 예외와 콜스택을 기준으로 판단하세요.";
+        Require(r.summary_sentence == summary, "the conclusion must ask to verify the ambiguous log's file name time");
+        Require(std::ranges::find(r.recommendations, interpretation) != r.recommendations.end(),
+          "the interpretation must ask to verify the ambiguous log's file name time");
+        Require(std::ranges::none_of(r.recommendations, [](std::wstring_view line) {
+          return line.find(L"EXCEPTION_BREAKPOINT") != std::wstring_view::npos;
+        }), "recommendations must not quote the exception type from an ambiguous log");
+      } else {
+        const std::wstring_view summary = en
+          ? L"Crash is reported in CrashLoggerSSE.dll, most likely a secondary fault from Crash Logger probing memory while it reported another crash. "
+            L"Judge the crash by the original exception and call stack in the paired Crash Logger log. (Confidence: Low)"
+          : L"크래시 위치가 CrashLoggerSSE.dll로 보고되었지만, Crash Logger가 다른 크래시를 기록하면서 메모리를 조사하다 낸 2차 예외일 가능성이 큽니다. "
+            L"짝지어진 Crash Logger 로그의 원래 예외와 콜스택을 기준으로 판단하세요. (신뢰도: 낮음)";
+        const std::wstring_view interpretation = en
+          ? L"[Interpretation] The exception is inside CrashLogger. It is most likely a secondary fault from CrashLogger probing memory while it reported another crash. "
+            L"Judge the crash by the original exception and call stack in the paired CrashLogger log, not by CrashLogger."
+          : L"[해석] 예외 위치가 CrashLogger 내부입니다. CrashLogger가 다른 크래시를 기록하면서 메모리를 조사하다 낸 2차 예외일 가능성이 큽니다. "
+            L"CrashLogger가 아니라 짝지어진 CrashLogger 로그의 원래 예외와 콜스택을 기준으로 판단하세요.";
+        const std::wstring_view originalException = en
+          ? L"[Interpretation] The paired CrashLogger log records the original exception: EXCEPTION_BREAKPOINT at ucrtbase.dll+00C2B24. "
+            L"A breakpoint like this is usually a mod stopping itself on a failed internal check (assert/abort); look at the mods on that log's call stack."
+          : L"[해석] 짝지어진 CrashLogger 로그의 원래 예외는 EXCEPTION_BREAKPOINT(ucrtbase.dll+00C2B24)입니다. "
+            L"이런 브레이크포인트는 보통 모드가 내부 검사(assert/abort)에 실패해 스스로 멈춘 것이니, 그 로그의 콜스택에 있는 모드를 보세요.";
+        Require(r.summary_sentence == summary, "the conclusion for an unambiguous log must stay the same");
+        const auto first = std::ranges::find(r.recommendations, interpretation);
+        const auto second = std::ranges::find(r.recommendations, originalException);
+        Require(first < second && second != r.recommendations.end(),
+          "an unambiguous log must keep the original interpretation followed by the quoted exception");
+      }
+    }
+  }
+}
+
 // Field case (v0.2.59-rc3): a low-confidence "ESL slots near the limit" rule
 // became the report's NextAction ahead of the crashing DLL.
 void TestLowConfidencePluginRuleDoesNotLeadTheChecklist()
@@ -178,6 +238,7 @@ int main()
     TestBreakpointGetsItsOwnExplanation();
     TestBreakpointWithAKnownCauseIsNotCalledAnAssert();
     TestFaultInsideCrashLoggerIsExplainedAsSecondary();
+    TestFaultInsideCrashLoggerRespectsLogPairing();
     TestLowConfidencePluginRuleDoesNotLeadTheChecklist();
     TestGameExeFaultDoesNotSingleOutVersionOrHooks();
     std::puts("exception code recommendation tests passed");
