@@ -995,6 +995,8 @@ def check_nexus_upload_wiring(failures: list[str]) -> None:
     if set(jobs) != {"upload"}:
         failures.append("nexus-upload.yml must define only the upload job")
     job = _workflow_fields(jobs.get("upload", ""), 4)
+    if job.get("environment") != "nexus":
+        failures.append("nexus-upload.yml upload job must set environment: nexus")
     concurrency = _workflow_fields(job.get("concurrency", ""), 6)
     dry_run = "format('{0}', inputs.dry_run)"
     group = ("${{ " + dry_run + " == 'false' && 'nexus-upload-7318624444656'"
