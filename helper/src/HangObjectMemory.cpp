@@ -250,7 +250,7 @@ std::vector<ExtraDumpMemory> CollectGameLockMemory(
   }
   stats.heap_windows = static_cast<std::uint32_t>(heap.Windows().size());
   stats.heap_queries = static_cast<std::uint32_t>(pages.Queries());
-  stats.lock_budget_reached = stats.lock_budget_reached || pages.BudgetReached() || heap.BudgetReached() || !timeRemaining();
+  stats.lock_budget_reached = stats.lock_budget_reached || pages.BudgetReached() || heap.BudgetReached();
   ranges = MergeExtraDumpMemory(std::move(ranges));
   stats.lock_ranges = static_cast<std::uint32_t>(ranges.size());
   stats.lock_bytes = TotalBytes(ranges);

@@ -466,6 +466,25 @@ void TestHeapWindowSelection()
     "Query cap, with the cache still usable");
 }
 
+void TestHeapWindowPerThreadCapDoesNotSetBudgetReached()
+{
+  locks::HeapLockWindows windows(std::span<const locks::Window>{});
+  locks::HeapRegionCache pages([](std::uint64_t) -> std::optional<locks::HeapRegion> {
+    return locks::HeapRegion{ { 0x1000, 0x2000 }, 0x1000, true, false };
+  });
+  std::array<std::uint64_t, locks::kMaxHeapWindowsPerThread + 1> values{};
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    values[i] = 0x1000 + i * locks::kHeapWindowBytes;
+  }
+  const auto timeRemaining = [] { return true; };
+  windows.AddThread(values, 0x3000, pages, timeRemaining);
+  Require(windows.Windows().size() == locks::kMaxHeapWindowsPerThread && !windows.BudgetReached(),
+    "A per-thread heap cap does not exhaust the global budget");
+  windows.AddThread(std::span{ values }.last(1), 0x3000, pages, timeRemaining);
+  Require(windows.Windows().size() == values.size() && !windows.BudgetReached(),
+    "The next thread can still contribute a heap window");
+}
+
 void TestHeapWindowDeadline()
 {
   const std::array<std::uint64_t, 1> values{ 0x2000 };
@@ -478,6 +497,20 @@ void TestHeapWindowDeadline()
   windows.AddThread(values, 0x4000, pages, [&] { return timeRemaining; });
   Require(pages.Queries() == 1u && windows.Windows().empty() && windows.BudgetReached(),
     "A region query that finishes after the deadline cannot add a heap window");
+}
+
+void TestHeapWindowDeadlineBetweenRegions()
+{
+  const std::array<std::uint64_t, 1> values{ 0x200C };
+  bool timeRemaining = true;
+  locks::HeapRegionCache pages([&](std::uint64_t) -> std::optional<locks::HeapRegion> {
+    timeRemaining = false;
+    return locks::HeapRegion{ { 0x2000, 0x2010 }, 0x2000, true, false };
+  });
+  locks::HeapLockWindows windows(std::span<const locks::Window>{});
+  windows.AddThread(values, 0x4000, pages, [&] { return timeRemaining; });
+  Require(pages.Queries() == 1u && windows.Windows().empty() && windows.BudgetReached(),
+    "A deadline that prevents checking the next region skips the window");
 }
 
 using namespace skydiag::dump_tool;
@@ -757,6 +790,65 @@ void TestConfirmedParticipantsAndPrecedence()
     "A legacy result wins without running the confirmed graph");
 }
 
+void TestConfirmedWaitsWithoutCyclePreserveLegacyWaits()
+{
+  ConfirmedWaitFixture fixture;
+  fixture.words.words[kHeapRead] = { 0, 0 };
+  fixture.words.words[kLockA] = { 10, 1 };
+  fixture.threads[1].roots.emplace_back(L"RBX", kLockA);
+  auto image = fixture.Image();
+  image.writable = { { kDataBegin, kDataEnd } };
+  const auto read = fixture.Reader();
+  const std::vector legacyInputs{ fixture.threads[1] };
+  const auto legacy = FindGameLockWaits(legacyInputs, image, read, fixture.tids);
+  const auto confirmed = fixture.Waits();
+  Require(legacy.size() == 1u && legacy[0].candidates.size() == 1u &&
+            confirmed.size() == 3u && !confirmed[1].confirmed_candidates.empty() &&
+            !FindConfirmedEngineLockCycle(confirmed).detected,
+    "The fixture has a legacy candidate and verified contention without a cycle");
+
+  AnalysisResult result{};
+  result.game_lock_waits = legacy;
+  GameLockFunctionMatcher functions(image, read, fixture.table);
+  ApplyConfirmedGameLockWaits(fixture.threads, image, functions, read, fixture.tids, result);
+  const auto& waits = result.game_lock_waits;
+  Require(!result.engine_lock_deadlock.detected && waits.size() == legacy.size() &&
+            waits[0].tid == legacy[0].tid && !waits[0].lock_only_thread &&
+            !waits[0].wait_lock.known && waits[0].confirmed_candidates.empty() &&
+            waits[0].candidates.size() == 1u && waits[0].candidates[0].rva == legacy[0].candidates[0].rva,
+    "Verified contention without a cycle leaves the legacy waits unchanged");
+}
+
+void TestConfirmedCycleAddsOnlyParticipantsAndBystanders()
+{
+  ConfirmedWaitFixture fixture;
+  constexpr auto unrelatedLock = kHeapWrite + 8;
+  fixture.threads.push_back(VerifiedSleeper(40, kReadFn + 2, unrelatedLock));
+  fixture.tids.insert(fixture.tids.end(), { 40, 50 });
+  fixture.words.words[unrelatedLock] = { 50, 0x80000001 };
+  const auto confirmed = fixture.Waits();
+  Require(confirmed.size() == 4u && confirmed.back().confirmed_candidates.size() == 1u &&
+            confirmed.back().confirmed_candidates[0].owner_tid == 50,
+    "The unrelated thread has a verified edge to another lock holder");
+
+  auto image = fixture.Image();
+  const auto read = fixture.Reader();
+  const std::vector legacyInputs{ fixture.threads[0] };
+  AnalysisResult result{};
+  result.game_lock_waits = FindGameLockWaits(legacyInputs, image, read, fixture.tids);
+  GameLockFunctionMatcher functions(image, read, fixture.table);
+  ApplyConfirmedGameLockWaits(fixture.threads, image, functions, read, fixture.tids, result);
+  const auto& waits = result.game_lock_waits;
+  Require(result.engine_lock_deadlock.participants == std::vector<std::uint32_t>{ 10, 20 } &&
+            result.engine_lock_deadlock.bystanders.size() == 1u && result.engine_lock_deadlock.bystanders[0].tid == 30,
+    "The cycle has two participants and one bystander");
+  Require(waits.size() == 3u && waits[0].tid == 10 && waits[1].tid == 20 && waits[2].tid == 30,
+    "The unrelated verified wait is not added to the cycle's waits");
+  Require(!waits[0].lock_only_thread && waits[0].wait_lock.known && waits[1].lock_only_thread &&
+            waits[1].wait_lock.known && waits[2].lock_only_thread && waits[2].wait_lock.known,
+    "A participant is merged into a legacy wait and the other participant and bystander are added");
+}
+
 }  // namespace
 
 int main()
@@ -778,6 +870,10 @@ int main()
     TestReadScopeAcquisition();
     TestUnconfirmedCycles();
     TestConfirmedParticipantsAndPrecedence();
+    TestConfirmedWaitsWithoutCyclePreserveLegacyWaits();
+    TestConfirmedCycleAddsOnlyParticipantsAndBystanders();
+    TestHeapWindowPerThreadCapDoesNotSetBudgetReached();
+    TestHeapWindowDeadlineBetweenRegions();
   } catch (const std::exception&) {
     return 1;
   }

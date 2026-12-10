@@ -14,7 +14,6 @@ namespace {
 using skydiag::dump_tool::minidump::ReadStreamSized;
 
 static thread_local const MinidumpMemoryView* g_stackwalkMemView = nullptr;
-static thread_local std::unordered_map<std::uint64_t, bool>* g_stackwalkUnwindLookups = nullptr;
 
 // A dump can hold overlapping ranges: the helper adds crash-object memory
 // (ADR-0010) that may lie inside memory the writer already included. Keep each
@@ -57,13 +56,10 @@ BOOL CALLBACK ReadProcessMemoryFromMinidump64(HANDLE, DWORD64 baseAddr, PVOID bu
 // degrades to treating every stack slot as a return address.
 PVOID CALLBACK FunctionTableAccessFromImages(HANDLE process, DWORD64 addrBase)
 {
-  const auto entry = g_stackwalkMemView
-    ? FindUnwindEntry(process, *g_stackwalkMemView, static_cast<std::uint64_t>(addrBase))
-    : SymFunctionTableAccess64(process, addrBase);
-  if (g_stackwalkUnwindLookups) {
-    g_stackwalkUnwindLookups->insert_or_assign(addrBase, entry != nullptr);
+  if (g_stackwalkMemView) {
+    return FindUnwindEntry(process, *g_stackwalkMemView, static_cast<std::uint64_t>(addrBase));
   }
-  return entry;
+  return SymFunctionTableAccess64(process, addrBase);
 }
 
 }  // namespace
@@ -471,8 +467,6 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   frame.AddrStack.Mode = AddrModeFlat;
 
   g_stackwalkMemView = &mem;
-  std::unordered_map<std::uint64_t, bool> unwindLookups;
-  g_stackwalkUnwindLookups = outRegs ? &unwindLookups : nullptr;
   bool innerFramesTrusted = true;
   const HANDLE thread = GetCurrentThread();
 
@@ -518,13 +512,10 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
     }
     if (outRegs) {
       if (!pcs.empty()) {
-        const auto foundUnwind = [&](std::uint64_t address) {
-          const auto found = unwindLookups.find(address);
-          return found != unwindLookups.end() && found->second;
-        };
-        // DbgHelp can look up a caller's return address at the call site.
+        // The initial PC points to the current instruction. Later PCs are return addresses.
+        const auto unwindPc = pcs.size() == 1u ? lastPc : lastPc - 1;
         innerFramesTrusted = CallerRegistersTrusted(
-          innerFramesTrusted, foundUnwind(lastPc) || foundUnwind(lastPc - 1));
+          innerFramesTrusted, FindUnwindEntry(process, mem, unwindPc) != nullptr);
       }
       outRegs->push_back({ FrameRegistersValid(pc, ctx.Rip, innerFramesTrusted), pc, sp,
         { ctx.Rbx, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R12, ctx.R13, ctx.R14, ctx.R15 } });
@@ -548,7 +539,6 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   }
 
   g_stackwalkMemView = nullptr;
-  g_stackwalkUnwindLookups = nullptr;
   if (outEnd) {
     *outEnd = end;
   }

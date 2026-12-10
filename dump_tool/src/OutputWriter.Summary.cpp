@@ -1078,11 +1078,15 @@ void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r
       if (confirmedCycle) {
         auto bystanders = nlohmann::json::array();
         for (const auto& bystander : deadlock.bystanders) {
-          bystanders.push_back({
+          nlohmann::json entry{
             { "tid", bystander.tid },
             { "lock_address", hex(bystander.lock_address) },
             { "wants", bystander.wants },
-          });
+          };
+          if (bystander.lock_rva) {
+            entry["lock_rva"] = hex(*bystander.lock_rva);
+          }
+          bystanders.push_back(std::move(entry));
         }
         result["bystanders"] = std::move(bystanders);
       }

@@ -779,6 +779,27 @@ void TestFreezeConfirmedEngineLockDeadlock()
   }
 }
 
+void TestConfirmedBystanderLockRva()
+{
+  auto r = EngineLockDeadlockHang();
+  auto& deadlock = r.engine_lock_deadlock;
+  deadlock.kind = "confirmed_cycle";
+  deadlock.participants = { 5096, 18456 };
+  for (auto& edge : deadlock.cycle) {
+    edge.lock_address = 0x140000000ull + *edge.lock_rva;
+    edge.kind = "rw_write";
+    edge.held_as = "write";
+    edge.evidence = "lock_word";
+  }
+  const auto& waited = deadlock.cycle.back();
+  deadlock.bystanders = { { 777, waited.lock_address, waited.lock_rva, "read" } };
+
+  const auto summary = skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
+  const auto& bystander = summary.at("freeze_analysis").at("engine_lock_deadlock").at("bystanders").at(0);
+  Require(bystander.contains("lock_rva") && bystander["lock_rva"] == "0x2eff8e0",
+    "A confirmed bystander waiting on an image lock has a hexadecimal lock_rva");
+}
+
 // The same loop at SkyrimSE.exe+0xd17465 on 1.6.1170 is a known AI pathing
 // freeze (crash_signatures.json): the quick answer names its fix, or, with the
 // fix already loaded, says to update it or tell its author.
@@ -4167,6 +4188,7 @@ int main()
     TestFreezeEngineSpinNan();
     TestFreezeEngineLockDeadlock();
     TestFreezeConfirmedEngineLockDeadlock();
+    TestConfirmedBystanderLockRva();
     TestFreezeKnownAiPathingFix();
     TestFreezeObjectClue();
     TestModalDialog();

@@ -711,11 +711,19 @@ void ApplyConfirmedGameLockWaits(
   }
   auto waits = FindConfirmedGameLockWaits(threads, image, functions, read, dumpThreadIds);
   auto deadlock = FindConfirmedEngineLockCycle(waits);
-  if (deadlock.detected) {
-    deadlock.module = image.module;
-    out.engine_lock_deadlock = std::move(deadlock);
+  if (!deadlock.detected) {
+    return;
   }
+  std::unordered_set<std::uint32_t> relatedTids(deadlock.participants.begin(), deadlock.participants.end());
+  for (const auto& bystander : deadlock.bystanders) {
+    relatedTids.insert(bystander.tid);
+  }
+  deadlock.module = image.module;
+  out.engine_lock_deadlock = std::move(deadlock);
   for (auto& wait : waits) {
+    if (!relatedTids.contains(wait.tid)) {
+      continue;
+    }
     const auto existing = std::find_if(out.game_lock_waits.begin(), out.game_lock_waits.end(),
       [&](const auto& prior) { return prior.tid == wait.tid; });
     if (existing == out.game_lock_waits.end()) {
