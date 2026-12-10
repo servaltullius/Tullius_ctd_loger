@@ -167,7 +167,16 @@ echo "[gate] 3/8 required zip entries"
 # grep reads a here-string, not a pipe: grep -q stops at its first match, the
 # writer then dies of SIGPIPE, and under pipefail the pipeline fails. Here
 # that reported an entry as missing; in step 5 it passed a nested path.
-entries="$(unzip -Z1 "${ZIP_PATH}")"
+entries="$("${PYTHON_BIN}" - "${ZIP_PATH}" <<'PY'
+import sys
+import zipfile
+
+# Write UTF-8 and LF directly, regardless of Windows stdout settings.
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for name in archive.namelist():
+        sys.stdout.buffer.write(name.encode("utf-8") + b"\n")
+PY
+)"
 for p in "${REQUIRED_ZIP_ENTRIES[@]}"; do
   grep -Fxq -- "${p}" <<< "${entries}" || { echo "missing zip entry: ${p}"; exit 1; }
 done
