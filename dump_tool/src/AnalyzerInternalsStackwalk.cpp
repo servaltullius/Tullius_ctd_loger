@@ -420,7 +420,7 @@ void WalkOtherLockWaiters(
   void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
   const std::vector<ThreadRecord>& threads, std::uint32_t mainTid, const std::vector<ModalStackFrame>* mainFrames,
   const std::vector<ThreadTopFrames>* sideFrames, const std::vector<std::uint32_t>* sideTids,
-  const AddressResolver* gameFunctions, bool isLegacyRuntime, GameLockStackwalk& lockWalk,
+  const AddressResolver* gameFunctions, GameLockStackwalk& lockWalk,
   const MinidumpMemoryView& mem, const SymSession& sym, const DumpImageData& dumpImages,
   std::unordered_set<std::uint64_t>& loadedVirtualExportBases)
 {
@@ -433,11 +433,11 @@ void WalkOtherLockWaiters(
   };
   const auto exe = std::find_if(modules.begin(), modules.end(), [](const ModuleInfo& module) { return module.is_game_exe; });
   if (gameFunctions && exe != modules.end()) {
-    const std::array<std::uint64_t, 2> ids = isLegacyRuntime
-      ? std::array<std::uint64_t, 2>{ 66976, 66977 }
-      : std::array<std::uint64_t, 2>{ kVerifiedLockFunctions[0].id, kVerifiedLockFunctions[1].id };
-    for (const auto id : ids) {
-      const auto offset = gameFunctions->Library().OffsetOf(id);
+    for (const auto& function : kVerifiedLockFunctions) {
+      if (function.kind != VerifiedLockFunctionKind::kLockRead && function.kind != VerifiedLockFunctionKind::kLockWrite) {
+        continue;
+      }
+      const auto offset = gameFunctions->Library().OffsetOf(function.id);
       if (offset && *offset < exe->end - exe->base) {
         const auto address = exe->base + *offset;
         const auto match = lockWalk.functions.Find(address);
@@ -930,8 +930,7 @@ bool TryComputeStackwalkSuspects(
   const auto walkExtraLockWaiters = [&] {
     if (lockWalk) {
       WalkOtherLockWaiters(dumpBase, dumpSize, modules, threads, modalProbeTid, outModalProbeFrames, outSideFrames,
-        sideTids, gameFunctions, out.game_version.starts_with("1.5."), *lockWalk, mem, sym, dumpImages,
-        loadedVirtualExportBases);
+        sideTids, gameFunctions, *lockWalk, mem, sym, dumpImages, loadedVirtualExportBases);
     }
   };
   if (best.suspects.empty()) {

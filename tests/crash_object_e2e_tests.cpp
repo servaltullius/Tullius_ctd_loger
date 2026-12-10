@@ -1405,6 +1405,10 @@ void TestGameLockMemoryWindows()
   Require(CollectGameLockMemory(process, { c }, std::chrono::steady_clock::now(), late).empty() &&
             late.lock_budget_reached,
     "No time, nothing");
+  DumpObjectMemoryStats noWork{};
+  Require(CollectGameLockMemory(process, {}, std::chrono::steady_clock::time_point::min(), noWork).empty() &&
+            !noWork.lock_budget_reached,
+    "An expired deadline with no lock collection work does not exhaust the budget");
 
   // A non-game delay thread can supply small windows of readable,
   // non-executable data, including module data. The writable-section

@@ -121,8 +121,10 @@ public:
   {
     const auto first = windows_.size();
     for (const auto value : values) {
-      if (!timeRemaining() || windows_.size() - first == kMaxHeapWindowsPerThread ||
-          windows_.size() == kMaxHeapWindows) {
+      if (windows_.size() - first == kMaxHeapWindowsPerThread) {
+        return;
+      }
+      if (!timeRemaining() || windows_.size() == kMaxHeapWindows) {
         budget_reached_ = true;
         return;
       }
@@ -157,7 +159,11 @@ public:
       }
 
       auto cursor = base;
-      while (cursor < end && timeRemaining()) {
+      while (cursor < end) {
+        if (!timeRemaining()) {
+          budget_reached_ = true;
+          return;
+        }
         const auto region = regions.Find(cursor);
         if (!region || !region->readable || region->executable || region->allocation_base == stackAllocation) {
           break;
