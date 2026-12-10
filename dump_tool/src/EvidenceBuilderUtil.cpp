@@ -496,6 +496,10 @@ enum class CrashLoggerFrameMatch { kNone, kDirectFault, kFirstActionable, kStrea
 
 CrashLoggerFrameMatch MatchCrashLoggerFrame(const AnalysisResult& r, const ActionableCandidate& candidate)
 {
+  // A log that may be another crash's cannot back this crash's candidate.
+  if (r.crash_logger_pairing_ambiguous) {
+    return CrashLoggerFrameMatch::kNone;
+  }
   if (r.crash_logger_direct_fault_eligible &&
       CandidateMatchesModule(candidate, r.crash_logger_direct_fault_module)) {
     return CrashLoggerFrameMatch::kDirectFault;
