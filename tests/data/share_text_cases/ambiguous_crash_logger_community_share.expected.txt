@@ -1,0 +1,5 @@
+🔴 Skyrim CTD Report — SkyrimDiag
+💬 Quick answer: The game crashed to desktop (CTD).
+👉 What to try: Compare another crash capture.
+📍 Module+Offset: SkyrimSE.exe+0x00ABCDEF
+— Tullius CTD Logger

@@ -55,6 +55,7 @@ internal static class Program
         {
             "community" => vm.BuildCommunityShareText(),
             "clipboard" => vm.BuildSummaryClipboardText(),
+            "detailed-diagnostics" => vm.BuildDetailedDiagnosticsClipboardText(null, null),
             "mod-name" => vm.ModNameText,
             "suspect-list" => string.Join("\n", vm.Suspects.Select(item => $"{item.Confidence}: {item.Module}")),
             "suspect-reasons" => string.Join("\n", vm.Suspects.Select(item => item.Reason)),

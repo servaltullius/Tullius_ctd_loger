@@ -447,6 +447,61 @@ def test_ambiguous_crash_logger_log_names_no_mod() -> None:
     assert "📌 Referenced mod (ESP): NpcMod.esp" not in ambiguous, ambiguous
 
 
+def test_crash_logger_pairing_share_fixtures() -> None:
+    for case in ("ambiguous_crash_logger", "paired_crash_logger"):
+        for mode, expected_suffix in (("community", "community_share"), ("clipboard", "summary_clipboard")):
+            actual = _run_harness(f"{case}_summary.json", mode)
+            assert actual == _read_expected(f"{case}_{expected_suffix}.expected.txt"), actual
+
+    ambiguous = "ambiguous_crash_logger_summary.json"
+    paired = "paired_crash_logger_summary.json"
+    for mode in ("community-ko", "clipboard-ko"):
+        actual = _run_harness(ambiguous, mode)
+        assert "CrashLogger 기준:" not in actual and "ExampleFrame.dll" not in actual, actual
+        actual = _run_harness(paired, mode)
+        assert "CrashLogger 기준: ExampleFrame.dll — Crash Logger 직접 오류 프레임" in actual, actual
+    assert "CrashLogger 참조 모드(다른 크래시의 로그일 수 있음): ExampleRef.esp [0x0A000800]" in _run_harness(
+        ambiguous, "clipboard-ko"
+    ).splitlines()
+    assert "CrashLogger 참조 모드: ExampleRef.esp [0x0A000800]" in _run_harness(paired, "clipboard-ko").splitlines()
+
+
+def test_crash_logger_pairing_primary_card() -> None:
+    ambiguous = "ambiguous_crash_logger_summary.json"
+    paired = "paired_crash_logger_summary.json"
+    for mode, frame_line in (("classification", "Crash Logger frame:"), ("classification-ko", "Crash Logger 프레임:")):
+        actual = _run_harness(ambiguous, mode)
+        assert frame_line not in actual and "ExampleFrame.dll" not in actual, actual
+        actual = _run_harness(paired, mode)
+        assert f"{frame_line} ExampleFrame.dll" in actual, actual
+
+
+def test_ambiguous_crash_logger_is_not_cited_for_an_independent_candidate() -> None:
+    def with_candidate(summary: dict) -> None:
+        summary["actionable_candidates"] = [{
+            "status_id": "related",
+            "display_name": "Independent.dll",
+            "module_filename": "Independent.dll",
+            "supporting_families": ["actionable_stack", "history_repeat"],
+        }]
+
+    for mode in ("community", "clipboard", "community-ko", "clipboard-ko"):
+        actual = _run_harness_on_modified("ambiguous_crash_logger_summary.json", with_candidate, mode)
+        assert "Independent.dll" in actual, actual
+        assert "CrashLogger context:" not in actual and "CrashLogger 기준:" not in actual, actual
+        assert "ExampleFrame.dll" not in actual, actual
+
+
+def test_ambiguous_crash_logger_is_marked_in_detailed_diagnostics() -> None:
+    fixture = "ambiguous_crash_logger_summary.json"
+    actual = _run_harness(fixture, "detailed-diagnostics")
+    assert "## Crash Logger references (log may be another crash's)" in actual.splitlines(), actual
+    assert "ExampleRef.esp" in actual and "ExampleFrame.dll" in actual, actual
+    actual = _run_harness(fixture, "detailed-diagnostics-ko")
+    assert "## Crash Logger 참조(다른 크래시의 로그일 수 있음)" in actual.splitlines(), actual
+    assert "ExampleRef.esp" in actual and "ExampleFrame.dll" in actual, actual
+
+
 def test_ctd_named_freeze_stays_a_ctd() -> None:
     # The header follows the analyzer's flags, not words in the summary
     # sentence: a CTD in "FreezeFix.dll" was shared as a freeze.
@@ -739,6 +794,10 @@ if __name__ == "__main__":
     test_forced_close_is_not_shared_as_a_ctd()
     test_slow_shutdown_is_not_shared_as_a_freeze()
     test_ambiguous_crash_logger_log_names_no_mod()
+    test_crash_logger_pairing_share_fixtures()
+    test_crash_logger_pairing_primary_card()
+    test_ambiguous_crash_logger_is_not_cited_for_an_independent_candidate()
+    test_ambiguous_crash_logger_is_marked_in_detailed_diagnostics()
     test_ctd_named_freeze_stays_a_ctd()
     test_community_incident_type_follows_quick_answer()
     test_freeze_named_module_controls_confidence_and_shared_dll()
