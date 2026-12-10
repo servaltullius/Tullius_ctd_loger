@@ -675,6 +675,14 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             L". (Confidence: " + crashNonHookSuspectConf + L")")
         : (L"크래시 위치가 " + who + L"(" + frameworkLabel + L")로 보고되었지만, " + suspectBasis + L"에서는 " + nonHookSuspectWho +
             L" 가 유력합니다. (신뢰도: " + crashNonHookSuspectConf + L")");
+    } else if (faultIsCrashLogger && r.crash_logger_pairing_ambiguous) {
+      summary = en
+        ? (L"Crash is reported in " + who + L", most likely a secondary fault from Crash Logger probing memory while it reported another crash. "
+           L"The paired Crash Logger log may belong to another crash, so first check that the time in its file name matches this dump "
+           L"before judging the crash by its original exception and call stack. (Confidence: Low)")
+        : (L"크래시 위치가 " + who + L"로 보고되었지만, Crash Logger가 다른 크래시를 기록하면서 메모리를 조사하다 낸 2차 예외일 가능성이 큽니다. "
+           L"짝지어진 Crash Logger 로그는 다른 크래시의 로그일 수 있으니, 로그 파일 이름의 시각이 이 덤프와 맞는지 먼저 확인한 뒤 "
+           L"그 로그의 원래 예외와 콜스택을 보세요. (신뢰도: 낮음)");
     } else if (faultIsCrashLogger) {
       summary = en
         ? (L"Crash is reported in " + who + L", most likely a secondary fault from Crash Logger probing memory while it reported another crash. "
