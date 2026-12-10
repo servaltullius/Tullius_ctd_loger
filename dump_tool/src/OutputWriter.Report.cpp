@@ -71,7 +71,7 @@ std::wstring BuildCrashLoggerReadingPath(const AnalysisResult& r, bool en)
       : (L"Crash Logger 프레임 우선(유력 DLL 프레임 연속 x" + std::to_wstring(r.crash_logger_probable_streak_length) + L"): " +
          r.crash_logger_probable_streak_module);
   };
-  if (r.process_exit.detected) {
+  if (r.process_exit.detected || r.crash_logger_pairing_ambiguous) {
     return {};
   }
   if (r.crash_logger_direct_fault_eligible && !r.crash_logger_direct_fault_module.empty()) {
