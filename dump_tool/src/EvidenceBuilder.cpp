@@ -459,9 +459,12 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
     auto& topSuspect = r.suspects[0];
     topSuspect.confidence_level = i18n::ConfidenceLevel::kLow;
     topSuspect.confidence = i18n::ConfidenceText(lang, topSuspect.confidence_level);
-    topSuspect.reason += en
+    const std::wstring_view suffix = en
       ? L" (fault-location clue only; may be victim location)"
       : L" (fault-location 단서만 있음; 피해 위치일 수 있음)";
+    if (topSuspect.reason.find(suffix) == std::wstring::npos) {
+      topSuspect.reason += suffix;
+    }
   }
   if (internal::FaultJumpedIntoFreedCode(r)) {
     // The module that called the freed code only used its address
@@ -473,9 +476,12 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
       }
       suspect.confidence_level = i18n::ConfidenceLevel::kLow;
       suspect.confidence = i18n::ConfidenceText(lang, suspect.confidence_level);
-      suspect.reason += en
+      const std::wstring_view suffix = en
         ? L" (called code that had been freed; may be a victim of another plugin's removed hook)"
         : L" (해제된 코드를 호출했을 뿐; 다른 플러그인이 제거한 훅의 피해자일 수 있음)";
+      if (suspect.reason.find(suffix) == std::wstring::npos) {
+        suspect.reason += suffix;
+      }
     }
   }
   r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);

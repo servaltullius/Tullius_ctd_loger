@@ -12,7 +12,7 @@ internal enum RawDataLoadState { Empty, Loading, Failed }
 internal sealed partial class MainWindowViewModel
 {
     private readonly bool _isKorean;
-    private bool _hasPlainRelatedLogs;
+    internal bool HasPlainRelatedLogs { get; set; }
 
     public MainWindowViewModel(bool isKorean)
     {
@@ -109,7 +109,7 @@ internal sealed partial class MainWindowViewModel
                 sections.Add(T("Other leads", "함께 볼 후보"));
             if (PlainCheckItems.Count > 0)
                 sections.Add(T("More checks", "추가 확인"));
-            if (_hasPlainRelatedLogs)
+            if (HasPlainRelatedLogs)
                 sections.Add(T("Related logs", "관련 로그"));
             return string.Join(" · ", sections);
         }
@@ -145,7 +145,7 @@ internal sealed partial class MainWindowViewModel
         PopulateRecaptureContext(summary);
         PopulateConflictComparison(summary);
         PopulateTroubleshooting(summary);
-        _hasPlainRelatedLogs = hasRelatedLogs;
+        HasPlainRelatedLogs = hasRelatedLogs;
         PopulatePlainCluesAndLeads(summary);
         PopulatePlainChecks(summary);
         PopulateCallstack(summary);
@@ -158,7 +158,7 @@ internal sealed partial class MainWindowViewModel
     public void ClearSummary()
     {
         CurrentSummary = null;
-        _hasPlainRelatedLogs = false;
+        HasPlainRelatedLogs = false;
         PlainClueItems.Clear();
         PlainLeadItems.Clear();
         PlainCheckItems.Clear();

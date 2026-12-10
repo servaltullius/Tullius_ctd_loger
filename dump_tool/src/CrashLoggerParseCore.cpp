@@ -83,7 +83,7 @@ bool IsSystemishModuleAsciiLower(std::string_view filenameLower)
     "ws2_32.dll",     "win32u.dll",      "advapi32.dll",      "rpcrt4.dll",
     "sechost.dll",
     // Graphics / DirectX runtime
-    "d3d11.dll",      "d3d12.dll",       "dxgi.dll",          "d3d9.dll",
+    "d3d11.dll",      "d3d12.dll",       "d3d12core.dll",     "dxgi.dll",      "d3d9.dll",
     "opengl32.dll",   "d3dcompiler_47.dll", "dxcore.dll",
     // Debugging
     "dbghelp.dll",    "dbgcore.dll",

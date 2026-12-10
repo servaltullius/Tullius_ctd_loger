@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _analysisCts;
     private CancellationTokenSource? _triageSaveCts;
     private CancellationTokenSource? _rawDataCts;
+    private CancellationTokenSource? _helperLogWatchCts;
     private Task? _rawDataLoadTask;
     private bool _isClosed;
     private string? _currentSummaryPath;
@@ -120,6 +121,7 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         _isClosed = true;
+        StopWatchingHelperLog();
         try
         {
             _analysisCts?.Cancel();
