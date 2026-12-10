@@ -59,6 +59,7 @@ struct ThreadTopFrames
   std::uint64_t start_address = 0;
   // Another game-started thread at this start address is actively running.
   bool wct_pool_peer_running = false;
+  std::vector<FrameRegisters> frame_registers;  // parallel to pcs
 };
 
 // Use all game-started threads for pool membership, including ones without a walk.

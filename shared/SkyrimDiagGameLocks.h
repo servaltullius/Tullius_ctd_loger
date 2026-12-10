@@ -14,7 +14,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <iterator>
+#include <map>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace skydiag::game_locks {
@@ -49,6 +54,135 @@ struct Window
 {
   std::uint64_t base = 0;
   std::uint32_t size = 0;
+};
+
+// ADR-0046: small lock windows beyond the writable image data.
+inline constexpr std::uint64_t kHeapWindowBytes = 16;
+inline constexpr std::size_t kMaxHeapWindowsPerThread = 32;
+inline constexpr std::size_t kMaxHeapWindows = 256;
+inline constexpr std::size_t kMaxHeapBytes = std::size_t{ 8 } * 1024u;
+inline constexpr std::size_t kMaxHeapQueries = 1024;
+
+struct HeapRegion
+{
+  AddressRange range;
+  std::uint64_t allocation_base = 0;
+  bool readable = false;
+  bool executable = false;
+};
+
+class HeapRegionCache
+{
+public:
+  using Query = std::function<std::optional<HeapRegion>(std::uint64_t)>;
+
+  explicit HeapRegionCache(Query query) : query_(std::move(query)) {}
+
+  std::optional<HeapRegion> Find(std::uint64_t address)
+  {
+    const auto next = regions_.upper_bound(address);
+    if (next != regions_.begin()) {
+      const auto& region = std::prev(next)->second;
+      if (address < region.range.end) {
+        return region;
+      }
+    }
+    if (queries_ == kMaxHeapQueries) {
+      budget_reached_ = true;
+      return std::nullopt;
+    }
+    ++queries_;
+    const auto region = query_(address);
+    if (region && region->range.begin <= address && address < region->range.end) {
+      regions_.emplace(region->range.begin, *region);
+      return region;
+    }
+    return std::nullopt;
+  }
+
+  std::size_t Queries() const { return queries_; }
+  bool BudgetReached() const { return budget_reached_; }
+
+private:
+  Query query_;
+  std::map<std::uint64_t, HeapRegion> regions_;
+  std::size_t queries_ = 0;
+  bool budget_reached_ = false;
+};
+
+class HeapLockWindows
+{
+public:
+  explicit HeapLockWindows(std::span<const Window> writableWindows) : writable_windows_(writableWindows) {}
+
+  void AddThread(
+    std::span<const std::uint64_t> values, std::uint64_t stackAllocation, HeapRegionCache& regions,
+    const std::function<bool()>& timeRemaining)
+  {
+    const auto first = windows_.size();
+    for (const auto value : values) {
+      if (!timeRemaining() || windows_.size() - first == kMaxHeapWindowsPerThread ||
+          windows_.size() == kMaxHeapWindows) {
+        budget_reached_ = true;
+        return;
+      }
+      if (value == 0 || (value & 3) != 0) {
+        continue;
+      }
+      const auto base = value & ~(kHeapWindowBytes - 1);
+      const auto size = value - base + 8 <= kHeapWindowBytes ? kHeapWindowBytes : 2 * kHeapWindowBytes;
+      if (base > UINT64_MAX - size) {
+        continue;
+      }
+      const auto end = base + size;
+      if (std::any_of(writable_windows_.begin(), writable_windows_.end(), [base, end](const Window& window) {
+            return base < window.base + window.size && window.base < end;
+          })) {
+        continue;
+      }
+      // A previously selected window can already cover either aligned block.
+      const auto hasBlock = [&](std::uint64_t block) {
+        return std::any_of(windows_.begin(), windows_.end(), [block](const Window& window) {
+          return window.base <= block && block < window.base + window.size;
+        });
+      };
+      const auto newBytes = (hasBlock(base) ? 0 : kHeapWindowBytes) +
+        (size > kHeapWindowBytes && !hasBlock(base + kHeapWindowBytes) ? kHeapWindowBytes : 0);
+      if (newBytes == 0) {
+        continue;
+      }
+      if (bytes_ + newBytes > kMaxHeapBytes) {
+        budget_reached_ = true;
+        return;
+      }
+
+      auto cursor = base;
+      while (cursor < end && timeRemaining()) {
+        const auto region = regions.Find(cursor);
+        if (!region || !region->readable || region->executable || region->allocation_base == stackAllocation) {
+          break;
+        }
+        cursor = region->range.end;
+      }
+      if (cursor >= end) {
+        if (!timeRemaining()) {
+          budget_reached_ = true;
+          return;
+        }
+        windows_.push_back({ base, static_cast<std::uint32_t>(size) });
+        bytes_ += newBytes;
+      }
+    }
+  }
+
+  const std::vector<Window>& Windows() const { return windows_; }
+  bool BudgetReached() const { return budget_reached_; }
+
+private:
+  std::span<const Window> writable_windows_;
+  std::vector<Window> windows_;
+  std::size_t bytes_ = 0;
+  bool budget_reached_ = false;
 };
 
 namespace detail {

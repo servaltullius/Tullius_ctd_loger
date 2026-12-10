@@ -22,6 +22,7 @@
 
 namespace skydiag::dump_tool {
 class AddressResolver;
+class GameLockFunctionMatcher;
 }  // namespace skydiag::dump_tool
 
 namespace skydiag::dump_tool::internal {
@@ -142,6 +143,13 @@ std::vector<std::uint32_t> FindThreadsWithNearStackModule(
   std::size_t maxSlots,
   std::wstring_view modulePath = {});
 
+struct GameLockStackwalk
+{
+  GameLockFunctionMatcher& functions;
+  std::vector<FrameRegisters> main_registers;
+  std::vector<ThreadTopFrames> extra_threads;
+};
+
 bool TryComputeStackwalkSuspects(
   void* dumpBase,
   std::uint64_t dumpSize,
@@ -158,7 +166,8 @@ bool TryComputeStackwalkSuspects(
   const std::vector<std::uint32_t>* sideTids = nullptr,
   std::vector<ThreadTopFrames>* outSideFrames = nullptr,
   const AddressResolver* gameFunctions = nullptr,
-  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr);
+  const stackwalk_internal::MinidumpMemoryView* sharedDumpMemory = nullptr,
+  GameLockStackwalk* lockWalk = nullptr);
 
 // Whether a pointer scan of the raw stack follows a stack walk that named no
 // suspect (ComputeSuspects).

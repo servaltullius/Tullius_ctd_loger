@@ -390,6 +390,16 @@ std::wstring DescribeEngineLockDeadlock(const AnalysisResult& r, i18n::Language 
 {
   const auto& deadlock = r.engine_lock_deadlock;
   const std::wstring conf = ConfidenceText(lang, r.freeze_analysis.confidence_level);
+  if (deadlock.kind == "confirmed_cycle") {
+    const auto cycle = DescribeConfirmedEngineLockCycle(deadlock, en, r.freeze_thread_objects);
+    return en
+      ? L"The game engine deadlocked on its own locks: " + cycle +
+        L" No mod is shown to have caused it; mods on those threads' stacks were only on the call path. (Confidence: " +
+        conf + L")"
+      : L"게임 엔진이 자체 잠금에서 교착 상태(deadlock)에 빠졌습니다. " + cycle +
+        L" 어느 모드가 일으켰다는 근거는 없으며, 그 스레드들 스택의 모드는 호출 경로에 있었을 뿐입니다. (신뢰도: " + conf +
+        L")";
+  }
   const std::wstring tids = JoinThreadIds(EngineLockDeadlockThreads(deadlock));
   const std::wstring pattern(deadlock.known_pattern.begin(), deadlock.known_pattern.end());
   // A known pattern can be one thread waiting on a lock it holds itself.

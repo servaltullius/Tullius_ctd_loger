@@ -233,7 +233,9 @@ void AppendEngineAndThreadObjectEvidence(AnalysisResult& r, i18n::Language lang,
     e.title = en ? L"Game threads were deadlocked on the game engine's own locks"
                  : L"게임 스레드들이 게임 엔진 자체 잠금에서 서로를 기다리고 있었음";
     std::vector<std::wstring> parts;
-    if (!deadlock.cycle.empty()) {
+    if (deadlock.kind == "confirmed_cycle") {
+      parts.push_back(DescribeConfirmedEngineLockCycle(deadlock, en, r.freeze_thread_objects));
+    } else if (!deadlock.cycle.empty()) {
       parts.push_back(DescribeEngineLockCycle(deadlock, en));
     }
     if (!deadlock.known_pattern.empty()) {

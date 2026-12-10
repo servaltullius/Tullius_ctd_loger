@@ -1,5 +1,7 @@
 #include "AnalyzerInternalsStackwalkPriv.h"
 
+#include "GameLockWait.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,7 @@ namespace {
 using skydiag::dump_tool::minidump::ReadStreamSized;
 
 static thread_local const MinidumpMemoryView* g_stackwalkMemView = nullptr;
+static thread_local std::unordered_map<std::uint64_t, bool>* g_stackwalkUnwindLookups = nullptr;
 
 // A dump can hold overlapping ranges: the helper adds crash-object memory
 // (ADR-0010) that may lie inside memory the writer already included. Keep each
@@ -54,10 +57,13 @@ BOOL CALLBACK ReadProcessMemoryFromMinidump64(HANDLE, DWORD64 baseAddr, PVOID bu
 // degrades to treating every stack slot as a return address.
 PVOID CALLBACK FunctionTableAccessFromImages(HANDLE process, DWORD64 addrBase)
 {
-  if (g_stackwalkMemView) {
-    return FindUnwindEntry(process, *g_stackwalkMemView, static_cast<std::uint64_t>(addrBase));
+  const auto entry = g_stackwalkMemView
+    ? FindUnwindEntry(process, *g_stackwalkMemView, static_cast<std::uint64_t>(addrBase))
+    : SymFunctionTableAccess64(process, addrBase);
+  if (g_stackwalkUnwindLookups) {
+    g_stackwalkUnwindLookups->insert_or_assign(addrBase, entry != nullptr);
   }
-  return SymFunctionTableAccess64(process, addrBase);
+  return entry;
 }
 
 }  // namespace
@@ -440,11 +446,15 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   const CONTEXT& inCtx,
   std::size_t maxFrames,
   StackWalkEnd* outEnd,
-  std::vector<std::uint64_t>* outSps)
+  std::vector<std::uint64_t>* outSps,
+  std::vector<FrameRegisters>* outRegs)
 {
   std::vector<std::uint64_t> pcs;
   if (outSps) {
     outSps->clear();
+  }
+  if (outRegs) {
+    outRegs->clear();
   }
   StackWalkEnd end{};
   if (!process || maxFrames == 0) {
@@ -461,6 +471,9 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   frame.AddrStack.Mode = AddrModeFlat;
 
   g_stackwalkMemView = &mem;
+  std::unordered_map<std::uint64_t, bool> unwindLookups;
+  g_stackwalkUnwindLookups = outRegs ? &unwindLookups : nullptr;
+  bool innerFramesTrusted = true;
   const HANDLE thread = GetCurrentThread();
 
   // The first StackWalk64 call reports the context's own frame; each later
@@ -503,6 +516,19 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
       end = { StackWalkStop::kNonCode, static_cast<std::uint64_t>(pc) };
       break;
     }
+    if (outRegs) {
+      if (!pcs.empty()) {
+        const auto foundUnwind = [&](std::uint64_t address) {
+          const auto found = unwindLookups.find(address);
+          return found != unwindLookups.end() && found->second;
+        };
+        // DbgHelp can look up a caller's return address at the call site.
+        innerFramesTrusted = CallerRegistersTrusted(
+          innerFramesTrusted, foundUnwind(lastPc) || foundUnwind(lastPc - 1));
+      }
+      outRegs->push_back({ FrameRegistersValid(pc, ctx.Rip, innerFramesTrusted), pc, sp,
+        { ctx.Rbx, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R12, ctx.R13, ctx.R14, ctx.R15 } });
+    }
     pcs.push_back(static_cast<std::uint64_t>(pc));
     if (outSps) {
       // ADR-0039: the frame's stack pointer, where a dispatcher's frame
@@ -515,13 +541,14 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
     // frame without an unwind entry would be unwound by guessing the next
     // stack slot, which yields heap and data addresses rather than callers.
     // (STACKFRAME64::FuncTableEntry is not filled on x64, so look it up.)
-    if (pcs.size() > 1u && FunctionTableAccessFromImages(process, pc) == nullptr) {
+    if (pcs.size() > 1u && FindUnwindEntry(process, mem, pc) == nullptr) {
       end = { StackWalkStop::kNoUnwind, static_cast<std::uint64_t>(pc) };
       break;
     }
   }
 
   g_stackwalkMemView = nullptr;
+  g_stackwalkUnwindLookups = nullptr;
   if (outEnd) {
     *outEnd = end;
   }
