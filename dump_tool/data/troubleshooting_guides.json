@@ -11,14 +11,14 @@
         "Check the actionable candidates and nearby callstack modules before selecting a mod",
         "If resource pressure is suspected, monitor VRAM and lower texture load as a controlled A/B test",
         "If the crash is location- or object-specific, scan recently changed NIF/DDS assets and their providers",
-        "Compare repeated dumps and disable recent visual or asset mods in small groups to confirm the cause"
+        "Compare repeated dumps; if you recently added or changed visual or asset mods yourself, check those changes first. In an unmodified modlist, avoid disabling mods blindly and share this report"
       ],
       "steps_ko": [
         "D6DDDA는 정확한 크래시 위치 일치로 보되 VRAM 부족의 증명으로 간주하지 마세요",
         "특정 모드를 고르기 전에 실행 우선 후보와 인접 콜스택 모듈을 확인하세요",
         "리소스 압박이 의심되면 VRAM을 관찰하고 텍스처 부하를 낮춘 대조 테스트를 하세요",
         "특정 장소나 오브젝트에서만 재현되면 최근 변경된 NIF/DDS와 제공 모드를 점검하세요",
-        "반복 덤프를 비교하고 최근 시각·에셋 모드를 작은 묶음으로 비활성화해 원인을 확인하세요"
+        "반복 덤프를 비교하고, 최근에 직접 추가하거나 바꾼 시각·에셋 모드가 있다면 그 변경부터 점검하세요. 모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요"
       ]
     },
     {
@@ -49,14 +49,14 @@
         "If deadlock: identify which DLLs hold the locks from the WCT thread chains",
         "No WCT cycle does not rule out a deadlock (WCT does not see every lock); check what the main thread was waiting for in the report",
         "Review the Events tab for what happened just before the freeze",
-        "Disable recently added mods that affect scripting/animation/physics"
+        "If you recently added or changed mods that affect scripting/animation/physics yourself, check those changes first. In an unmodified modlist, avoid disabling mods blindly and share this report"
       ],
       "steps_ko": [
         "WCT 탭에서 데드락 표시(isCycle=true)를 확인하세요",
         "데드락인 경우: WCT 스레드 체인에서 어떤 DLL이 잠금을 보유하는지 확인하세요",
         "WCT에 순환이 없다고 데드락이 아닌 것은 아닙니다(WCT가 모든 잠금을 보지는 못함). 리포트에서 메인 스레드가 무엇을 기다렸는지 확인하세요",
         "이벤트 탭에서 프리징 직전에 무엇이 일어났는지 확인하세요",
-        "스크립팅/애니메이션/물리에 영향을 주는 최근 추가 모드를 비활성화하세요"
+        "스크립팅/애니메이션/물리에 영향을 주는 모드를 최근에 직접 추가하거나 바꿨다면 그 변경부터 점검하세요. 모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요"
       ]
     },
     {
@@ -87,14 +87,14 @@
         "Check the Resources tab for recently loaded .nif/.hkx/.tri files",
         "If a specific resource appears suspicious, identify its providing mod",
         "Check for asset conflicts in MO2 (multiple mods providing the same file)",
-        "Disable animation/skeleton/body/physics/precaching mods one by one"
+        "If you recently added or changed animation/skeleton/body/physics/precaching mods yourself, check those changes first. In an unmodified modlist, avoid disabling mods blindly and share this report"
       ],
       "steps_ko": [
         "로딩 중 크래시는 보통 애니메이션/메쉬/텍스처/스켈레톤/스크립트 초기화와 관련됩니다",
         "리소스 탭에서 최근 로드된 .nif/.hkx/.tri 파일을 확인하세요",
         "의심되는 리소스가 있으면 제공 모드를 확인하세요",
         "MO2에서 에셋 충돌(여러 모드가 같은 파일 제공)을 확인하세요",
-        "애니메이션/스켈레톤/바디/물리/프리캐시 모드를 하나씩 비활성화하세요"
+        "애니메이션/스켈레톤/바디/물리/프리캐시 모드를 최근에 직접 추가하거나 바꿨다면 그 변경부터 점검하세요. 모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요"
       ]
     },
     {
@@ -107,14 +107,14 @@
         "Check if the mod has a known update for your game version",
         "Reinstall the mod and verify SKSE/Address Library compatibility",
         "If the fault module is a hook framework DLL, check other suspect candidates first",
-        "Disable the suspect mod, reproduce, and confirm the crash is gone"
+        "Check whether the suspect mod shows up again if the crash repeats. If it came with a modlist, avoid disabling it blindly and share this report"
       ],
       "steps_ko": [
         "요약에서 원인 모듈을 확인하세요",
         "해당 모드가 현재 게임 버전에 맞는 업데이트가 있는지 확인하세요",
         "모드를 재설치하고 SKSE/Address Library 호환성을 확인하세요",
         "원인 모듈이 훅 프레임워크 DLL이면 다른 의심 후보를 먼저 점검하세요",
-        "의심 모드를 비활성화 후 재현해서 크래시가 사라지는지 확인하세요"
+        "크래시가 반복될 때 의심 모드가 다시 나오는지 확인하세요. 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 보세요"
       ]
     }
   ]
