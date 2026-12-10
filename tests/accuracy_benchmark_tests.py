@@ -6,6 +6,7 @@ from the real summaries and Crash Logger logs of 2026-10-12/13.
 """
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,25 @@ def test_crash_logger_view_reads_probable_frames_only():
     # A reader skips Windows, the runtime and the game EXE; [S] rows are not frames.
     assert view == {"ranked": ["NPCWaterAIFix.dll", "Trails.dll"], "lead": "NPCWaterAIFix.dll"}, view
     assert bench.crash_logger_view(None) == {"ranked": [], "lead": ""}
+
+
+def test_system_module_lists_stay_in_sync():
+    def modules(filename, declaration):
+        text = (REPO_ROOT / "dump_tool" / "src" / filename).read_text(encoding="utf-8")
+        match = re.search(re.escape(declaration) + r"(.*?)\};", text, re.DOTALL)
+        assert match is not None, filename
+        return set(re.findall(r'"([^"]+\.dll)"', match[1]))
+
+    crash_logger = modules("CrashLoggerParseCore.cpp", "const char* k[] = {")
+    minidump = modules("MinidumpUtil.cpp", "const wchar_t* k[] = {")
+    main_thread_wait = modules("MainThreadWait.cpp", "kGraphicsRuntimes[] = {")
+    assert crash_logger == minidump == bench.SYSTEM_MODULES, (
+        crash_logger ^ minidump, crash_logger ^ bench.SYSTEM_MODULES)
+    directx_runtimes = {
+        name for name in minidump
+        if name.startswith(("d3d", "dx")) and not name.startswith("d3dcompiler_")
+    }
+    assert directx_runtimes == main_thread_wait, directx_runtimes ^ main_thread_wait
 
 
 def test_tullius_view_leads_with_the_actionable_candidate():

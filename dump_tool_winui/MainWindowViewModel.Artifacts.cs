@@ -130,23 +130,16 @@ internal sealed partial class MainWindowViewModel
         string? dumpPath,
         string? outDir)
     {
-        if (string.IsNullOrWhiteSpace(dumpPath))
+        var fileName = HelperLogFileName(dumpPath);
+        if (fileName is null)
         {
             return null;
         }
 
-        var stem = Path.GetFileNameWithoutExtension(dumpPath.Replace('\\', Path.DirectorySeparatorChar));
-        if (string.IsNullOrWhiteSpace(stem) ||
-            !IsBareFileName(stem))
-        {
-            return null;
-        }
-
-        var fileName = stem + "_HelperLog.txt";
         var candidateDirs = new List<string>();
         try
         {
-            var dumpDir = Path.GetDirectoryName(Path.GetFullPath(dumpPath));
+            var dumpDir = Path.GetDirectoryName(Path.GetFullPath(dumpPath!));
             if (!string.IsNullOrWhiteSpace(dumpDir))
             {
                 candidateDirs.Add(dumpDir);
@@ -190,6 +183,48 @@ internal sealed partial class MainWindowViewModel
         }
 
         return null;
+    }
+
+    private static string? HelperLogFileName(string? dumpPath)
+    {
+        var stem = Path.GetFileNameWithoutExtension(dumpPath?.Replace('\\', Path.DirectorySeparatorChar));
+        return !string.IsNullOrWhiteSpace(stem) && IsBareFileName(stem) ? stem + "_HelperLog.txt" : null;
+    }
+
+    internal static async Task<string?> WaitForSiblingHelperLogAsync(string dumpPath, CancellationToken cancellationToken)
+    {
+        var fileName = HelperLogFileName(dumpPath);
+        var dumpDir = Path.GetDirectoryName(dumpPath);
+        if (fileName is null || string.IsNullOrEmpty(dumpDir) || !Directory.Exists(dumpDir))
+        {
+            return null;
+        }
+
+        var path = Path.Combine(dumpDir, fileName);
+        var observed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            using var watcher = new FileSystemWatcher(dumpDir, fileName) { NotifyFilter = NotifyFilters.FileName };
+            void CheckLog(object sender, EventArgs args)
+            {
+                if (File.Exists(path))
+                {
+                    observed.TrySetResult(path);
+                }
+            }
+            watcher.Created += CheckLog;
+            watcher.Renamed += CheckLog;
+            // Monitoring can continue after a buffer overflow.
+            watcher.Error += CheckLog;
+            watcher.EnableRaisingEvents = true;
+
+            // The helper may have copied the log before the watcher was armed.
+            return File.Exists(path) ? path : await observed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return File.Exists(path) ? path : null;
+        }
     }
 
     public static AdvancedArtifactsData LoadBlackboxArtifacts(

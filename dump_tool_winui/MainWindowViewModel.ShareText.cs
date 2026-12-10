@@ -356,7 +356,9 @@ internal sealed partial class MainWindowViewModel
                 ? "SNAPSHOT"
                 : isFreezeIncident
                     ? "HANG"
-                    : summary.CrashBucketKey;
+                    : summary.CrashBucketKey.StartsWith("HANG1-", StringComparison.OrdinalIgnoreCase)
+                        ? "CTD"
+                        : summary.CrashBucketKey;
             lines.Add($"🔍 {typeLabel}: {typeValue}");
         }
 
