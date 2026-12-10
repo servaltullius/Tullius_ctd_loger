@@ -1,0 +1,11 @@
+SkyrimDiag report
+Quick answer: The game crashed to desktop (CTD).
+What to try: Compare another crash capture.
+
+Details
+Dump: paired_crash_logger_summary.dmp
+Module+Offset: SkyrimSE.exe+0x00ABCDEF
+Referenced mod: ExampleRef.esp
+CrashLogger context: ExampleFrame.dll — Crash Logger frame first (direct DLL fault) — DLL guidance
+Next action: None
+CrashLogger referenced mods: ExampleRef.esp [0x0A000800]

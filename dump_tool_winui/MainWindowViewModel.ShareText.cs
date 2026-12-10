@@ -38,10 +38,14 @@ internal sealed partial class MainWindowViewModel
                 $"- {BuildCandidateDisplayName(c)} [{c.StatusId}, {c.Confidence}] — {BuildCandidateReason(c)}"));
             AddSection(T("Suspects", "원인 후보"), summary.Suspects.Select(s =>
                 $"- {s.Module} [{s.Confidence}] — {s.Reason}"));
-            AddSection(T("Crash Logger references", "Crash Logger 참조"),
-                new[] { CrashLoggerContextSummary }.Concat(summary.CrashLoggerRefs.Select(r =>
-                    $"- {r.EspName} [{r.FormId}] · {r.ObjectType} · {r.ObjectName} · {r.Location} " +
-                    $"({T("refs", "참조")}: {r.RefCount}, {T("relevance", "관련도")}: {r.RelevanceScore})")));
+            var crashLoggerContext = summary.CrashLoggerPairingAmbiguous
+                ? BuildObservedCrashLoggerFrameSummary(summary)
+                : CrashLoggerContextSummary;
+            var crashLoggerReferences = summary.CrashLoggerRefs.Select(r =>
+                $"- {r.EspName} [{r.FormId}] · {r.ObjectType} · {r.ObjectName} · {r.Location} " +
+                $"({T("refs", "참조")}: {r.RefCount}, {T("relevance", "관련도")}: {r.RelevanceScore})");
+            AddSection(WithCrashLoggerPairingCaveat(summary, T("Crash Logger references", "Crash Logger 참조")),
+                crashLoggerContext is null ? crashLoggerReferences : crashLoggerReferences.Prepend(crashLoggerContext));
             AddSection(T("Evidence", "근거"), summary.EvidenceItems.Select(e =>
                 $"- [{e.Confidence}] {e.Title} — {e.Details}"));
             AddSection(T("Recommended steps", "권장 단계"), summary.Recommendations.Select(r => "- " + r));
@@ -103,12 +107,22 @@ internal sealed partial class MainWindowViewModel
         return T("Evidence agreement: ", "근거 합의: ") + BuildAgreementSummary(summary);
     }
 
-    private string BuildSharedCandidateContext(AnalysisSummary summary)
+    private string WithCrashLoggerPairingCaveat(AnalysisSummary summary, string label) =>
+        summary.CrashLoggerPairingAmbiguous
+            ? label + T(" (log may be another crash's)", "(다른 크래시의 로그일 수 있음)")
+            : label;
+
+    private string? BuildSharedCandidateContext(AnalysisSummary summary)
     {
         var first = summary.ActionableCandidates[0];
-        var label = first.StatusId == "main_thread_waiter" || first.StandaloneCallstack
-            ? BuildCrashLoggerContextLabel(summary) : T("CrashLogger context", "CrashLogger 기준");
-        return $"{label}: {BuildCrashLoggerContextSummary(summary)}";
+        if (first.StatusId == "main_thread_waiter" || first.StandaloneCallstack)
+        {
+            return $"{BuildCrashLoggerContextLabel(summary)}: {BuildCrashLoggerContextSummary(summary)}";
+        }
+
+        return summary.CrashLoggerPairingAmbiguous
+            ? null
+            : $"{T("CrashLogger context", "CrashLogger 기준")}: {BuildCrashLoggerContextSummary(summary)}";
     }
 
     // The quick answer as the report shows it: the headline with its
@@ -224,7 +238,10 @@ internal sealed partial class MainWindowViewModel
         {
             lines.Add((_isKorean ? "행동 우선 후보: " : "Actionable candidate: ") + BuildPrimaryCandidateValue(summary));
             lines.Add(BuildSharedAgreementLine(summary));
-            lines.Add(BuildSharedCandidateContext(summary));
+            if (BuildSharedCandidateContext(summary) is { } context)
+            {
+                lines.Add(context);
+            }
             lines.Add((_isKorean ? "다음 조치: " : "Next action: ") + BuildNextActionSummary(summary));
             if (ShouldCompareCandidates(summary))
             {
@@ -242,7 +259,8 @@ internal sealed partial class MainWindowViewModel
         {
             var espDescs = string.Join(", ", summary.CrashLoggerRefs.Select(r =>
                 !string.IsNullOrWhiteSpace(r.FormId) ? $"{r.EspName} [{r.FormId}]" : r.EspName));
-            lines.Add((_isKorean ? "CrashLogger 참조 모드: " : "CrashLogger referenced mods: ") + espDescs);
+            var label = WithCrashLoggerPairingCaveat(summary, T("CrashLogger referenced mods", "CrashLogger 참조 모드"));
+            lines.Add($"{label}: {espDescs}");
         }
 
         return string.Join(Environment.NewLine, lines);
@@ -302,7 +320,10 @@ internal sealed partial class MainWindowViewModel
             var primaryCandidate = summary.ActionableCandidates[0];
             lines.Add($"📌 {DescribeActionableCandidateLabel(primaryCandidate)}: {BuildPrimaryCandidateValue(summary)}");
             lines.Add($"🧭 {BuildSharedAgreementLine(summary)}");
-            lines.Add($"🧩 {BuildSharedCandidateContext(summary)}");
+            if (BuildSharedCandidateContext(summary) is { } context)
+            {
+                lines.Add($"🧩 {context}");
+            }
             if (ShouldCompareCandidates(summary))
             {
                 lines.Add($"⚖️ {BuildConflictCandidateLine(primaryCandidate)}");

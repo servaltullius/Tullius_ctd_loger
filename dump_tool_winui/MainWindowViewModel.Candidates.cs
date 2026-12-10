@@ -514,15 +514,9 @@ internal sealed partial class MainWindowViewModel
             return BuildPrimaryCandidateValue(summary);
         }
 
-        var observedFrame = AnalysisSummary.FirstNonEmpty(
-            summary.CrashLoggerDirectFaultModule,
-            summary.CrashLoggerFirstActionableProbableModule,
-            summary.CrashLoggerProbableStreakModule);
-        if (!string.IsNullOrWhiteSpace(observedFrame))
+        if (!summary.CrashLoggerPairingAmbiguous && BuildObservedCrashLoggerFrameSummary(summary) is { } observation)
         {
-            return T(
-                $"{observedFrame} — observed Crash Logger frame (not promoted as a causal candidate)",
-                $"{observedFrame} — Crash Logger 관측 프레임 (원인 후보로 승격하지 않음)");
+            return observation;
         }
 
         if (!string.IsNullOrWhiteSpace(summary.InferredModName))
@@ -530,7 +524,20 @@ internal sealed partial class MainWindowViewModel
             return summary.InferredModName;
         }
 
-        return T("No CrashLogger object ref was extracted.", "CrashLogger 오브젝트 참조를 추출하지 못했습니다.");
+        return summary.CrashLoggerPairingAmbiguous
+            ? "-"
+            : T("No CrashLogger object ref was extracted.", "CrashLogger 오브젝트 참조를 추출하지 못했습니다.");
+    }
+
+    private string? BuildObservedCrashLoggerFrameSummary(AnalysisSummary summary)
+    {
+        var observedFrame = AnalysisSummary.FirstNonEmpty(
+            summary.CrashLoggerDirectFaultModule,
+            summary.CrashLoggerFirstActionableProbableModule,
+            summary.CrashLoggerProbableStreakModule);
+        return string.IsNullOrWhiteSpace(observedFrame) ? null : T(
+            $"{observedFrame} — observed Crash Logger frame (not promoted as a causal candidate)",
+            $"{observedFrame} — Crash Logger 관측 프레임 (원인 후보로 승격하지 않음)");
     }
 
     private string BuildCrashContextSummary(AnalysisSummary summary)
@@ -683,9 +690,10 @@ internal sealed partial class MainWindowViewModel
 
         if (summary.HasCrashLoggerFrameEligibilityMetadata)
         {
-            return summary.CrashLoggerDirectFaultEligible ||
-                   summary.CrashLoggerFirstActionableProbableEligible ||
-                   summary.CrashLoggerProbableStreakEligible;
+            return !summary.CrashLoggerPairingAmbiguous &&
+                   (summary.CrashLoggerDirectFaultEligible ||
+                    summary.CrashLoggerFirstActionableProbableEligible ||
+                    summary.CrashLoggerProbableStreakEligible);
         }
 
         // A legacy aggregate strength cannot identify which raw frame was
@@ -695,23 +703,23 @@ internal sealed partial class MainWindowViewModel
 
     private static bool IsCrashLoggerDirectFaultActionable(AnalysisSummary summary)
     {
-        return summary.HasCrashLoggerFrameEligibilityMetadata
+        return !summary.CrashLoggerPairingAmbiguous && (summary.HasCrashLoggerFrameEligibilityMetadata
             ? summary.CrashLoggerDirectFaultEligible
-            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerDirectFaultModule);
+            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerDirectFaultModule));
     }
 
     private static bool IsCrashLoggerFirstActionableProbableActionable(AnalysisSummary summary)
     {
-        return summary.HasCrashLoggerFrameEligibilityMetadata
+        return !summary.CrashLoggerPairingAmbiguous && (summary.HasCrashLoggerFrameEligibilityMetadata
             ? summary.CrashLoggerFirstActionableProbableEligible
-            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerFirstActionableProbableModule);
+            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerFirstActionableProbableModule));
     }
 
     private static bool IsCrashLoggerProbableStreakActionable(AnalysisSummary summary)
     {
-        return summary.HasCrashLoggerFrameEligibilityMetadata
+        return !summary.CrashLoggerPairingAmbiguous && (summary.HasCrashLoggerFrameEligibilityMetadata
             ? summary.CrashLoggerProbableStreakEligible
-            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerProbableStreakModule);
+            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerProbableStreakModule));
     }
 
     private static bool LegacyCrashLoggerFrameCandidateMatches(AnalysisSummary summary, string rawModule)

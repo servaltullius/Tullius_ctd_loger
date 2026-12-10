@@ -1,0 +1,32 @@
+{
+  "analysis": {
+    "is_crash_like": true
+  },
+  "quick_answer": {
+    "kind": "crash",
+    "case": "unknown",
+    "headline": "The game crashed to desktop (CTD).",
+    "action": "Compare another crash capture."
+  },
+  "exception": {
+    "module_plus_offset": "SkyrimSE.exe+0x00ABCDEF"
+  },
+  "crash_logger": {
+    "pairing": {
+      "ambiguous": false
+    },
+    "direct_fault_module": "ExampleFrame.dll",
+    "direct_fault_eligible": true,
+    "object_refs": [
+      {
+        "esp_name": "ExampleRef.esp",
+        "best_object_type": "TESNPC*",
+        "best_location": "RCX",
+        "form_id": "0x0A000800",
+        "ref_count": 1,
+        "relevance_score": 18
+      }
+    ]
+  },
+  "actionable_candidates": []
+}
