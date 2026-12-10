@@ -970,8 +970,8 @@ void TestModalDialogNamedModule()
       "the summary names it with the same likelihood");
     const auto next = skydiag::dump_tool::SelectNextActionIndex(r.recommendations);
     Require(next < r.recommendations.size() && Contains(r.recommendations[next], L"SmoothCam (SmoothCam.dll)") &&
-              Contains(r.recommendations[next], en ? L"Update" : L"업데이트하거나 끄세요"),
-      "the next action updates or disables it");
+              Contains(r.recommendations[next], r.quick_answer.action),
+      "the next action keeps the named file and includes the quick answer verbatim for viewer deduplication");
     bool textKept = false;
     for (const auto& rec : r.recommendations) {
       textKept = textKept || Contains(rec, en ? L"Captured dialog text" : L"캡처된 대화상자 내용");
@@ -3864,9 +3864,154 @@ void TestCrashLoggerFreezeDumpFaultAnswer()
   }
 }
 
+namespace {
+
+void TestRecommendationsDoNotDisableCandidates()
+{
+  using skydiag::dump_tool::internal::BuildRecommendations;
+  const std::wstring_view oldInstructions[] = {
+    L"Disable recently added", L"disable or update", L"Disable or update", L"repeats, disable ",
+    L"Try disabling", L"or disable it", L"or disable that mod", L"disabling them one at a time",
+    L"or isolate it", L"or isolate this DLL", L"update or remove that plugin",
+    L"하나씩 제외", L"비활성화 후 재현", L"비활성화하고 다시 테스트", L"비활성화하여 재현",
+    L"모드를 비활성화하세요", L"끄거나 업데이트", L"업데이트하거나 끄세요", L"크래시가 반복되면 끄세요",
+    L"하나씩 꺼", L"빼고 시험", L"업데이트/격리", L"업데이트하거나 제거하세요",
+  };
+  std::size_t violations = 0;
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto check = [&](AnalysisResult r, const EvidenceBuildContext& ctx, std::wstring_view tag, const char* fixture) {
+      BuildRecommendations(r, lang, ctx);
+      Require(std::ranges::any_of(r.recommendations, [tag](const auto& line) { return line.starts_with(tag); }), fixture);
+      for (const auto& line : r.recommendations) {
+        if (std::ranges::any_of(oldInstructions, [&line](auto phrase) { return Contains(line, phrase); })) {
+          std::fprintf(stderr, "%s (%s): %s\n", fixture, en ? "en" : "ko", WideToUtf8(line).c_str());
+          ++violations;
+        }
+      }
+    };
+
+    auto dll = CrashIn(L"ExampleMod.dll", L"Example Mod");
+    const auto dllContext = CrashContext(en, dll.fault_module_filename);
+    check(dll, dllContext, en ? L"[Top suspect]" : L"[유력 후보]", "faulting mod");
+    dll.actionable_candidates.push_back(Candidate(
+      "cross_validated", i18n::ConfidenceLevel::kHigh, L"ExampleMod.dll", L"Example Mod",
+      { "crash_logger_frame", "actionable_stack" }));
+    const auto candidateTag = en ? L"[Actionable candidate]" : L"[행동 우선 후보]";
+    check(dll, dllContext, candidateTag, "cross-validated DLL");
+    auto weakContext = dllContext;
+    weakContext.weakFaultLocationTopCandidate = true;
+    check(dll, weakContext, candidateTag, "fault location with Crash Logger frame");
+    dll.actionable_candidates[0].supporting_families = { "actionable_stack", "history_repeat" };
+    check(dll, dllContext, candidateTag, "cross-validated DLL without Crash Logger");
+    dll.actionable_candidates.clear();
+    dll.hook_stub_race.detected = true;
+    dll.hook_stub_race.target_module = dll.fault_module_filename;
+    check(dll, dllContext, en ? L"[Known cause]" : L"[알려진 원인]", "hook-install race");
+
+    auto esp = CrashIn(L"SkyrimSE.exe", L"");
+    skydiag::dump_tool::AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"NpcMod.esp";
+    ref.best_object_type = L"Character";
+    ref.form_id = L"0xFEAD081B";
+    esp.crash_logger_object_refs.push_back(ref);
+    auto espContext = CrashContext(en, esp.fault_module_filename);
+    espContext.isGameExe = true;
+    check(esp, espContext, L"[ESP/ESM]", "ESP reference and recent SKSE DLLs");
+
+    auto hook = CrashIn(L"hdtsmp64.dll", L"Faster HDT-SMP");
+    auto hookContext = CrashContext(en, hook.fault_module_filename);
+    hookContext.isHookFramework = true;
+    check(hook, hookContext, en ? L"[Hook framework]" : L"[훅 프레임워크]", "hook framework");
+    SuspectItem stack{};
+    stack.module_filename = L"ExampleMod.dll";
+    stack.inferred_mod_name = L"Example Mod";
+    hook.suspects.push_back(stack);
+    hook.suspects_from_stackwalk = true;
+    check(hook, hookContext, en ? L"[Top suspect]" : L"[유력 후보]", "non-hook stack candidate");
+
+    auto hang = EngineCallPathHang();
+    hang.main_thread_wait.blocked_state = "running_in_plugin";
+    hang.main_thread_wait.blocked_top = hang.main_thread_wait.blocked_module;
+    const auto threadTag = en ? L"[Main thread]" : L"[메인 스레드]";
+    check(hang, FreezeContext(en), threadTag, "main thread waiting for mod code");
+    hang.actionable_candidates.push_back(Candidate(
+      "related", i18n::ConfidenceLevel::kMedium, L"ExampleMod.dll", L"Example Mod", { "hang_thread_group" }));
+    check(hang, FreezeContext(en), en ? L"[Synchronization stall]" : L"[동기화 정지]", "synchronization stall");
+    hang.freeze_analysis.state_id = "engine_spin_nan";
+    hang.engine_spin.nan_detected = true;
+    check(hang, FreezeContext(en), threadTag, "engine NaN loop");
+
+    auto dialog = ModalHang(false);
+    dialog.modal_dialog_wait.named_module_filename = L"SmoothCam.dll";
+    dialog.modal_dialog_wait.named_module_version_issue = true;
+    const auto dialogTag = en ? L"[Modal dialog]" : L"[Modal 대화상자]";
+    check(dialog, FreezeContext(en), dialogTag, "incompatible plugin dialog");
+    dialog.modal_dialog_wait.named_module_version_issue = false;
+    dialog.modal_dialog_wait.address_library_issue.clear();
+    check(dialog, FreezeContext(en), dialogTag, "generic named plugin dialog");
+    dialog.modal_dialog_wait.caller_kind = "skse_runtime";
+    check(dialog, FreezeContext(en), dialogTag, "SKSE plugin load dialog");
+  }
+  Require(violations == 0, "recommendations must not tell players to disable candidate mods");
+}
+
+void TestRecommendationsKeepDiagnosticActions()
+{
+  using skydiag::dump_tool::internal::BuildRecommendations;
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto hasLine = [](const AnalysisResult& r, std::wstring_view tag, std::wstring_view advice) {
+      return std::ranges::any_of(r.recommendations, [tag, advice](const auto& line) {
+        return line.starts_with(tag) && Contains(line, advice);
+      });
+    };
+
+    auto crash = CrashIn(L"NvTelemetryBridge64.dll", L"");
+    crash.missing_masters.push_back(L"Gone.esm");
+    crash.problematic_modules.push_back({L"SkyrimCrashGuard.dll", L"SkyrimCrashGuard", L""});
+    skydiag::dump_tool::ResourceRow resource{};
+    resource.is_conflict = true;
+    crash.resources.push_back(resource);
+    auto ctx = CrashContext(en, crash.fault_module_filename);
+    ctx.isSystem = true;
+    ctx.externalSoftware = L"NVIDIA";
+    BuildRecommendations(crash, lang, ctx);
+    Require(hasLine(crash, en ? L"[Masters]" : L"[마스터]",
+      en ? L"Install missing masters or disable dependent plugins." : L"누락된 마스터를 설치하거나 의존 플러그인을 비활성화하세요."),
+      "keep the missing-master fix");
+    Require(hasLine(crash, en ? L"[Problem module]" : L"[문제 모듈]",
+      en ? L"Disable it while you look for the cause, then reproduce the problem." : L"원인을 찾는 동안에는 비활성화하고 다시 재현해 보세요."),
+      "keep the diagnostic step for modules that swallow crashes");
+    Require(hasLine(crash, en ? L"[Conflict]" : L"[충돌]",
+      en ? L"Adjust MO2 priority / disable mods to retest." : L"MO2에서 우선순위(모드 순서) 조정/비활성화로 재현 여부 확인"),
+      "keep the file conflict check");
+    Require(hasLine(crash, en ? L"[External software]" : L"[외부 프로그램]",
+      en ? L"turn off its overlay and in-game features, then retest." : L"오버레이와 게임 내 기능을 끈 뒤 다시 시험해 보세요."),
+      "keep the external overlay check");
+
+    auto hang = EngineCallPathHang();
+    hang.blackbox_freeze_summary.pause_gap_seconds = 60.0;
+    BuildRecommendations(hang, lang, FreezeContext(en));
+    Require(hasLine(hang, en ? L"[Context]" : L"[상황]",
+      en ? L"close the game before the PC sleeps" : L"PC를 절전시키기 전에 게임을 끄고"),
+      "keep the sleep-resume check");
+    hang.recommendations.clear();
+    hang.crash_logger_thread_dump_deadlock.detected = true;
+    hang.main_thread_lock_owner.tid = 42;
+    BuildRecommendations(hang, lang, FreezeContext(en));
+    Require(hasLine(hang, en ? L"[Main thread]" : L"[메인 스레드]", L"Enable Thread Dump Hotkey = false"),
+      "keep the Crash Logger setting");
+  }
+}
+
+}  // namespace
+
 int main()
 {
   try {
+    TestRecommendationsKeepDiagnosticActions();
+    TestRecommendationsDoNotDisableCandidates();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
     TestCrashLoggerFreezeDumpFaultAnswer();
