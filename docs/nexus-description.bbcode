@@ -9,6 +9,8 @@ When the game hits a [b]CTD[/b], [b]freeze[/b], or [b]infinite loading (ILS)[/b]
 [b][size=4]What It Does[/size][/b]
 [list]
 [*]Captures [b]dumps (.dmp)[/b] for CTD, freeze, and ILS scenarios
+[*]Does not stop the game to write a dump for an exception the game handles itself: it checks first whether the game keeps running
+[*]Records a stack overflow before other mods' exception handlers run, so a dump is usually still written when another mod's handler sits in front
 [*]Records [b]blackbox events[/b], [b]WCT[/b], and supporting incident artifacts around the failure
 [*]Starts every report, the viewer, and the share text with a [b]quick answer[/b]: what happened, the suspected mod and how likely it is, and one thing to try. The technical details stay below it, so you do not need WinDbg for the first pass
 [*]Automatically reads CrashLogger logs when CrashLoggerSSE is installed
@@ -33,7 +35,7 @@ When the game hits a [b]CTD[/b], [b]freeze[/b], or [b]infinite loading (ILS)[/b]
 [url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]Crash Logger SSE AE VR — PDB support[/url]
 
 If installed, Tullius auto-detects CrashLogger logs and includes them in the report.
-It is not required, but it is strongly recommended for [b]richer diagnostics[/b]. Since v0.2.80 two features work only with it: telling a dump of an earlier exception from the crash that ended the game, and the supplemental dump of that crash.
+It is not required, but it is strongly recommended for [b]richer diagnostics[/b]. Telling a dump of an earlier exception from the crash Crash Logger recorded still needs it. Since v0.2.83 the supplemental dump of a second crash ([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font]) is kept without it too.
 
 [b][size=4]Key Included Files[/size][/b]
 [code]
@@ -63,8 +65,8 @@ SKSE/Plugins/SkyrimDiagWinUI/
 
 If Windows asks to install Windows App Runtime 1.8 on v0.2.52+, an older or incomplete viewer is most likely being launched. Remove the existing [font=Courier New]SKSE\Plugins\SkyrimDiagWinUI[/font] folder completely, reinstall the latest zip, and check which mod provides these files in MO2.
 
-[b]Important v0.2.80 Update Notice[/b]
-Replace the previous installation with the complete v0.2.80 zip. Do not copy only individual EXEs or DLLs. The SKSE plugin, the Helper and the analyzer changed; the viewer's own code is the same, and its analysis DLL changed with the analyzer (the SharedLayout protocol is still v4). SkyrimDiagHelper.ini has a new setting, [font=Courier New]MaxSecondFaultDumps[/font] (default 3, also when the line is missing), and [font=Courier New]MaxHelperSessionLogs[/font] now defaults to 20; an old SkyrimDiagHelper.ini you keep still says 5, while the new ini in the zip says 20. Dumps analyzed by v0.2.79 or older are re-analyzed once when you open them in the viewer. If you tried v0.2.80-rc1, rc2 or rc3, the dumps they analyzed are not re-analyzed on their own (same version number). Their analysis is the same as this release, except for two kinds of dump analyzed by rc2: a supplemental dump ([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font]) and a crash dump whose incident record has a supplemental dump entry; select such a dump and click [b]ANALYZE NOW[/b]. [b]If you update from v0.2.78:[/b] v0.2.79 changed the SKSE plugin, the Helper, the analyzer and the viewer; the plugin reads SkyrimDiag.ini from beside SkyrimDiag.dll, and SkyrimDiag.log says whether it found it ([font=Courier New]loaded config from ...[/font] or [font=Courier New]config not found at ...; using defaults[/font]). [b]If you update from v0.2.77:[/b] v0.2.78 changed the Helper, the analyzer and the viewer (a slow shutdown after a quit is not a freeze). [b]If you update from v0.2.76:[/b] v0.2.77 changed the Helper and the analyzer; form names for a FormID used as a pointer appear only in crash dumps captured by a v0.2.77 or newer Helper. [b]If you update from v0.2.75 or older:[/b] v0.2.76 added [font=Courier New]UnhandledCrashHoldMs[/font] in SkyrimDiag.ini (default 5000), and [font=Courier New]MaxForcedCloseCrashDumps[/font] (default 3) and [font=Courier New]KeepSlowShutdownHangDumps[/font] (default 0) in SkyrimDiagHelper.ini. Since v0.2.76 a crash that called an empty (null) function pointer gets a callstack and with it a new bucket key, so it does not continue the repeat-crash count of the same crash recorded before. [b]If you update from v0.2.74 or older:[/b] the Helper writes [font=Courier New]loaded_saves.json[/font] (the saves that finished loading) beside crash_history.json since v0.2.75. [b]If you update from v0.2.73 or older:[/b] the save being loaded is recorded only from the v0.2.74 plugin on, and since v0.2.74 [font=Courier New]CrashHookMode[/font] is read strictly (a typo or an out-of-range value means 1, the default, never 0 or 2). [b]If you update from v0.2.71 or older:[/b] on the first launch the dump folder is capped at 5 GB ([font=Courier New]MaxTotalDumpGB[/font], since v0.2.72) and the oldest dumps are deleted with their reports; move dumps you want to keep elsewhere first, or set [font=Courier New]MaxTotalDumpGB=0[/font] (unlimited) in the new SkyrimDiagHelper.ini. Since v0.2.68 the manual capture hotkey is [font=Courier New]Ctrl+Shift+Backspace[/font]. In MO2, install it as a new mod and disable the old one, or fully replace the old mod's files; do not merge a partial old viewer/runtime folder.
+[b]Important v0.2.83 Update Notice[/b]
+Replace the previous installation with the complete v0.2.83 zip. Do not copy only individual EXEs or DLLs: the SKSE plugin, the Helper, the analyzer and the viewer all changed (file version 0.2.83.0), and the plugin and the Helper must match. SkyrimDiagHelper.ini has a new setting, [font=Courier New]CheckRecoveryBeforeCrashDump[/font] (default 1). Dumps analyzed by an older version are re-analyzed once when you open them in the viewer; the viewer also compares the analyzer build, so dumps analyzed by a v0.2.83 release candidate are re-analyzed too when the build differs. Open Shaders 2.24.0 or later still turns itself off when this mod is installed, and Crash Logger 1.29.0 should be updated to 1.29.1 or later (see the FAQ). [b]If you update from v0.2.79 (the previous version on Nexus):[/b] v0.2.80 was released on GitHub only. It added [font=Courier New]MaxSecondFaultDumps[/font] (default 3, also when the line is missing) to SkyrimDiagHelper.ini and raised the default of [font=Courier New]MaxHelperSessionLogs[/font] to 20; an old SkyrimDiagHelper.ini you keep still says 5, while the new ini in the zip says 20. [b]If you update from v0.2.78:[/b] v0.2.79 changed the SKSE plugin, the Helper, the analyzer and the viewer; the plugin reads SkyrimDiag.ini from beside SkyrimDiag.dll, and SkyrimDiag.log says whether it found it ([font=Courier New]loaded config from ...[/font] or [font=Courier New]config not found at ...; using defaults[/font]). [b]If you update from v0.2.77:[/b] v0.2.78 changed the Helper, the analyzer and the viewer (a slow shutdown after a quit is not a freeze). [b]If you update from v0.2.76:[/b] v0.2.77 changed the Helper and the analyzer; form names for a FormID used as a pointer appear only in crash dumps captured by a v0.2.77 or newer Helper. [b]If you update from v0.2.75 or older:[/b] v0.2.76 added [font=Courier New]UnhandledCrashHoldMs[/font] in SkyrimDiag.ini (default 5000), and [font=Courier New]MaxForcedCloseCrashDumps[/font] (default 3) and [font=Courier New]KeepSlowShutdownHangDumps[/font] (default 0) in SkyrimDiagHelper.ini. Since v0.2.76 a crash that called an empty (null) function pointer gets a callstack and with it a new bucket key, so it does not continue the repeat-crash count of the same crash recorded before. [b]If you update from v0.2.74 or older:[/b] the Helper writes [font=Courier New]loaded_saves.json[/font] (the saves that finished loading) beside crash_history.json since v0.2.75. [b]If you update from v0.2.73 or older:[/b] the save being loaded is recorded only from the v0.2.74 plugin on, and since v0.2.74 [font=Courier New]CrashHookMode[/font] is read strictly (a typo or an out-of-range value means 1, the default, never 0 or 2). [b]If you update from v0.2.71 or older:[/b] on the first launch the dump folder is capped at 5 GB ([font=Courier New]MaxTotalDumpGB[/font], since v0.2.72) and the oldest dumps are deleted with their reports; move dumps you want to keep elsewhere first, or set [font=Courier New]MaxTotalDumpGB=0[/font] (unlimited) in the new SkyrimDiagHelper.ini. Since v0.2.68 the manual capture hotkey is [font=Courier New]Ctrl+Shift+Backspace[/font]. In MO2, install it as a new mod and disable the old one, or fully replace the old mod's files; do not merge a partial old viewer/runtime folder.
 On Skyrim 1.5.97, v0.2.62 and v0.2.63 crash right after launch (SkyrimDiag.dll); fixed since v0.2.64.
 On Skyrim 1.7.104, update SKSE to 2.3.1 and Address Library to the v13 All in One first. v0.2.61 and older do not load on 1.7.104 (SKSE shows a SkyrimDiag.dll popup); v0.2.62 and later fix that.
 
@@ -92,7 +94,7 @@ Capture and the text report work under Wine/Proton, but the WinUI viewer does no
 
 [b]Automatic capture[/b]
 [list]
-[*][b]CTD:[/b] For captured fatal crashes, Tullius normally writes a crash dump and report. Strong faults followed by process exit code 0 are filtered by default and leave clean-exit evidence metadata instead, unless the plugin saw the exception go unhandled (it reached the process's top-level exception filter): that one is kept as a crash, or only its dump when the game ran on for over a minute after it
+[*][b]CTD:[/b] For captured fatal crashes, Tullius normally writes a crash dump and report. Strong faults followed by process exit code 0 are filtered by default and leave clean-exit evidence metadata instead, unless the plugin saw the exception go unhandled (it reached the process's top-level exception filter): that one is kept as a crash, or only its dump when the game ran on for over a minute after it. Since v0.2.83, for an exception the game may still handle (such as an access violation at a new location) the Helper first checks whether the game keeps running and writes no dump if it does; an exception that reaches the top-level exception filter unhandled is dumped at once
 [*][b]Freeze / ILS:[/b] When the configured threshold is exceeded, Tullius generates a hang dump
 [/list]
 
@@ -112,62 +114,32 @@ It is most useful when the game is already stuck or behaving abnormally.
 SkyrimDiagDumpToolWinUI.exe "path\to\dump.dmp"
 [/code]
 
-The viewer typically shows:
+The viewer has three pages:
 [list]
-[*]Summary
-[*]Actionable candidates
-[*]Evidence list
-[*]Event timeline
-[*]Resource log
-[*]Wait Chain (WCT)
+[*][b]Dashboard:[/b] recent dumps and the folders searched for them
+[*][b]Analysis results:[/b] the likely cause and its confidence, and [b]What you can do now[/b]: Step 1 · Check the lead, and Step 2 · Ask an AI chat, agent, or community with [b]Copy detailed diagnostics[/b] (the full report with local paths masked). [b]Show more details[/b] adds the key clues, other leads and things to check
+[*][b]Raw Data:[/b] the report, WCT, evidence, callstack, resources and blackbox events, with [b]Copy summary[/b] and [b]Short share[/b]
 [/list]
 
-[b][size=4]What's New in v0.2.80[/size][/b]
-With Crash Logger installed, the report tells when a dump caught an earlier exception the game was handling instead of the crash that ended the game, and a separate dump of that crash may be kept. Every dump also gets a copy of its session's Helper log.[list]
-[*][b]A dump of an earlier exception:[/b] a dump from November 23 held an access violation inside TheNewGentleman.dll, an exception the game handles as a matter of course (it was handled five times in another run that day). The crash that ended the game came about 4 s later on another thread at SkyrimSE.exe+0x783642 and was only in the Crash Logger log, yet v0.2.79 named The New Gentleman (medium). This is a known limit: for the few seconds the Helper checks whether the game handled the exception it just captured, another crash cannot be recorded. Now, when the paired Crash Logger log of the same game process records an unhandled exception at another location on another thread, less than 30 s after the dump, the quick answer says this dump captured an earlier exception the game was handling, puts the crash Crash Logger recorded first (low likelihood), and says not to treat the module in this dump as the cause. Re-analyzing the 51 kept dumps changed only that one
-[*][b]A separate dump of the crash that ended the game:[/b] if another exception reaches the top-level exception filter unhandled while the Helper is checking the earlier one, the plugin records it, and once the Helper has written the earlier exception's dump it also writes [font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font] (named by the time) with a record of the same name ([font=Courier New].json[/font]). The earlier exception's report points to it from the quick answer on: this dump captured an earlier exception the game was handling about N seconds before the crash that ended the game, and that crash has its own dump. The next step is to open that dump in the viewer. The supplemental dump is in the viewer's list and is analyzed when you open it; its quick answer says what it is right after the first sentence (such as "The game crashed to desktop (CTD)."), or first when the answer does not start with such a sentence. It does not open the viewer or get analyzed on its own, and it is not added to the crash history. Writing it stops the game for about 1.5 s, which can delay the verdict on the earlier exception and the game's exit by as much
-[*][b]When there is no supplemental dump:[/b] protecting the earlier exception comes first, so where its dump could not be written or the check had to come first (such as a handled exception repeating at one address), only the record is kept, and the report lists it at the end of the evidence and recommendations
-[*][b]Helper log beside each dump:[/b] when the game was restarted several times a day, the crash session's SkyrimDiagHelper.log was rotated away. Now, when the Helper finishes, each dump it wrote in that session gets a copy beside it named after the dump ([font=Courier New]*_HelperLog.txt[/font]): the end of that session's log, up to 2 MiB, deleted together with the dump. Earlier sessions' logs ([font=Courier New]MaxHelperSessionLogs[/font]) are now kept 20 by default instead of 5
-[*][b]New setting:[/b] [font=Courier New]MaxSecondFaultDumps[/font] (default 3, 0 to 20). Supplemental dumps are counted only by this, take no place from other dumps, and are deleted first when [font=Courier New]MaxTotalDumpGB[/font] is exceeded. 0 writes none (and deletes those already there) and keeps up to three records without a dump
-[*][b]Limits:[/b] both need [b]Crash Logger[/b]; without it the report judges by the dump's own exception as in v0.2.79, and no supplemental dump or record is kept. A supplemental dump is written only for an exception that passes Tullius's top-level exception filter. Stack overflows, C++ exceptions and breakpoints never get one, nor does a crash after another plugin took over that filter (as in v0.2.79). A supplemental dump also needs both the plugin and the Helper at v0.2.80
+[b][size=4]What's New in v0.2.83[/size][/b]
+v0.2.81 and v0.2.82 were released only as release candidates (GitHub pre-releases), so this release carries their changes too. Full notes: [url=https://github.com/servaltullius/Tullius_ctd_loger/releases/tag/v0.2.83]v0.2.83 on GitHub[/url].[list]
+[*][b]No dump for an exception the game handles itself:[/b] the Helper used to write a dump as soon as an access violation came in, before seeing whether the game handled it, and the whole game stopped while it wrote (1.4 to 1.7 s measured), the first two times at each new location. It now checks first and moves on without a dump when the game keeps running; an unhandled crash is dumped while its thread is held. New setting [font=Courier New]CheckRecoveryBeforeCrashDump[/font] (default 1; 0 restores the old order)
+[*][b]Crash Logger's automatic freeze dumps:[/b] Crash Logger 1.28.0 and later write a thread dump ([font=Courier New]freezedump-*.log[/font]) when the main thread stalls for 45 s, also during the data loading right after launch. The exceptions Crash Logger raised on its own threads while doing so were captured as crashes: a temporary dump at launch whenever Crash Logger wrote one (every launch in our setup), and an extra "the game crashed (CTD)" dump during a real freeze. They are no longer captured. If Crash Logger stalls on an error in its own thread and ends the game (the [font=Courier New]CRASH LOGGER TIMEOUT[/font] seen with 1.29.0), Tullius usually keeps a report that says so and suggests updating Crash Logger (tested only)
+[*][b]Analysis screen rebuilt for first-time users:[/b] see the three viewer pages above. Candidates, evidence, the callstack and the full report moved to Raw Data
+[*][b]The quick answer no longer says to disable a mod:[/b] it asks you to see whether the same mod keeps coming back, to check the version and requirements of a mod you added yourself, and to share the report rather than disable a modlist's own mods. Verdicts, candidates and grades are unchanged
+[*][b]Stack overflow first:[/b] a stack overflow is recorded ahead of other exception handlers, such as the frame generation DLL of an upscaler mod ([font=Courier New]nvngx_dlssg.dll[/font]), which used to leave neither a dump nor a Crash Logger log. Now a dump is kept; Crash Logger still writes no log in that case
+[*][b]Who gets named:[/b] a crash while another exception was being handled points first at the module of that earlier exception; a crash in the game itself names the plugin it was handling before a hook mod it only passed through; an error while the game is exiting names no mod; two known 1.6.1170 crash patterns; a freeze stuck in a wait that a hook framework started names that framework (medium)
+[*][b]Other:[/b] a second crash during the check gets a supplemental dump without Crash Logger too; the Helper log records when each dump started and how long it took, and the report flags a dump that lacks the crashing thread; display mode changes during play appear in freeze reports; the viewer re-analyzes old results by itself and can open supplemental dumps and the session's Helper log
 [/list]
 
-[b][size=4]Earlier: v0.2.79[/size][/b]
-Mod DLLs in the game folder that carry a Windows DLL name are judged by where they loaded from, the viewer's summary got buttons and selectable text, the plugin reads its INI beside its DLL, and old dumps are deleted on long output paths.[list]
-[*][b]Mod DLLs with Windows names:[/b] a mod DLL in the game folder named like a Windows DLL, such as OptiScaler's winmm.dll, loads next to System32's copy of the same name. The analyzer filtered it by name as a system DLL, so even when Crash Logger said the crash was inside it, the report said the signals were split with another mod. It now checks where the DLL was loaded from and treats it as a mod. Re-analyzing the 46 kept dumps changed only the two winmm.dll crashes: one now names winmm.dll as the crash location (medium) and asks to compare the nearby DLLs Crash Logger listed; the other, a crash reported in a system DLL, now lists winmm.dll as a medium candidate from Crash Logger's frame instead of a high suspect
-[*][b]DirectX-named DLLs in the game folder:[/b] d3d11.dll, dxgi.dll, d3d9.dll and d3d12.dll from ENB, ReShade or DXVK were already judged by path as candidates; now the freeze's "waiting on the GPU" check and the quick answer treat them as mods too. A freeze inside such a DLL with no graphics driver frames can name that DLL instead of saying the game waited on the GPU (not yet seen in a real dump)
-[*][b]Viewer:[/b] the summary text can be selected and copied. [b]Open Crash Logger log[/b] (shown when the paired Crash Logger log is found; it opens .log files only) and [b]Open report folder[/b] sit above the summary, and the raw data tab has [b]Copy WCT[/b] and [b]Copy report[/b]. The status moved to a bar at the bottom of the window, so it shows on every tab. The recent dump list shows up to 30 dumps (was 12), and picking one not analyzed yet starts at once instead of waiting up to 1.5 s
-[*][b]Plugin settings:[/b] SkyrimDiag.ini is read from beside SkyrimDiag.dll, also when it is saved as UTF-8 (with a BOM) or sits under a non-English or long MO2 path. SkyrimDiag.log says whether it was loaded or the defaults are used
-[*][b]Long output paths:[/b] with an output folder path of about 200 characters or more (a deeply placed MO2 or game folder), old dumps over the retention limits ([font=Courier New]MaxCrashDumps[/font], [font=Courier New]MaxHangDumps[/font], ...) were never deleted. Dumps and their side files are now deleted whatever the path length
-[*][b]Preflight:[/b] SkyrimDiag_Preflight.json gains [font=Courier New]BINARY_VERSION_CONSISTENCY[/font] (the plugin, the analyzer and the viewer's analysis DLL have the Helper's version) and [font=Courier New]ADDRESS_LIBRARY_PRESENT[/font] (the Address Library for the running game version is there), to catch a mixed install
-[*][b]Fixes:[/b] a crash two Helpers in a row could not finish is no longer recorded when the game then exits normally (exit code 0); a quit flag set together with Alt+F4 now counts as a quit (no 10 s limit for a later crash); the exception line says write for a write-only instruction at a non-canonical address (#GP) and decodes rep movs/stos and AVX/AVX2 memory instructions; a wait-chain cycle makes even a manual capture a freeze; reading crash object memory no longer touches the game's guard pages
-[/list]
-
-[b][size=4]Earlier: v0.2.78[/size][/b]
-A slow shutdown after qqq or a menu Quit is no longer reported as a freeze, and a crash after the game was asked to quit is a forced close however late it comes.[list]
-[*][b]Slow shutdown:[/b] a report on a Korean community said every qqq quit left a freeze capture ("stuck on a loading screen, suspected mod usvfs_x64.dll, medium"); the game took over two minutes to close. Once the Helper sees the game's quit flag (console qqq, a menu Quit, or a forced quit), a later freeze is held as a possible slow shutdown, whatever menu or loading screen is up. If the game then exits normally (exit code 0), the dump is deleted and no viewer opens ([font=Courier New]KeepSlowShutdownHangDumps=1[/font] keeps it). Any other exit, such as ending the game from Task Manager, keeps and analyzes the dump as before
-[*][b]Slow shutdown in the report:[/b] such a dump analyzed by v0.2.78 is classified as a slow shutdown. The quick answer says the game took long to close after you chose to quit and that it is not a freeze during play; it names no suspect mod, and the dump is not added to the crash history. The viewer shows "Slow shutdown — not a freeze in play". The quit flag record must still be in the blackbox
-[*][b]Crash after quitting:[/b] a crash any time after the quit flag is a forced close (not a CTD, not in the crash history, no viewer pop-up). It used to count only within 10 s of the close request, so a crash late in a slow shutdown read as a CTD. Alt+F4, the window's X button and close messages from other programs keep the 10 s window, because the game may have ignored them
-[*]The viewer re-analyzes dumps analyzed by v0.2.77 once when you open them
-[/list]
-
-[b][size=4]Earlier: v0.2.77[/size][/b]
-The same answer for a crash inside a mod DLL with or without Crash Logger, the form behind a FormID used as a pointer, and no wrong mod for a crash while loading a Papyrus script.[list]
-[*][b]Crash Logger no longer weakens the answer:[/b] a crash inside a mod DLL whose callstack also points at that DLL was rated medium without a Crash Logger log and low with one, so users of the recommended companion mod got the weaker answer. Both are medium now: Crash Logger's frame repeats where the exception happened, so it neither raises nor lowers the likelihood. The conclusion, quick answer, evidence and recommendations all say the same thing
-[*][b]FormID used as a pointer:[/b] when a mod puts a form's FormID where a pointer to the form belongs, the crash register holds a small value such as 0x12EB6. The Helper looks the crash registers up in the game's form table and keeps the form in the dump, and the report names it, e.g. [font=Courier New]rax=0x12EB6 -> bad_pointer (rax holds the FormID of TESObjectARMO "Iron Shield" (FormID 0x00012EB6, Skyrim.esm))[/font]. The quick answer says it seems to have crashed using a form's FormID as if it were a pointer. Two crashes on November 15 and 16 (OSLAroused.dll, register 0x12EB6) led to this
-[*][b]Papyrus script loading crashes:[/b] when the crashing thread's callstack is game and Windows code all the way to the thread start, the analyzer no longer scans the stack memory for leftover mod addresses. On November 17 that scan named Animation Queue Fix for a crash caused by a script (.pex) with a docstring over 4096 bytes. A crash near the game's Papyrus script loader now gets its own quick answer: it seems to have been reading a Papyrus script; try the mods you added or updated recently and any script compiled anew, one at a time
-[*][b]Text over a pointer:[/b] when a register that should hold an address holds printable text (8 ASCII or 4 UTF-16 characters), the report shows it, e.g. [font=Courier New](rax holds the text "lls are ")[/font]; searching the mod folders for that text found the broken script at once
-[*][b]Weak clues say so:[/b] a candidate that only the stack scan found is described as only seen nearby in memory when the game crashed
-[*]The viewer re-analyzes dumps analyzed by v0.2.76 once when you open them
-[/list]
+[b][size=4]Earlier: v0.2.80 (GitHub only)[/size][/b]
+With Crash Logger installed, the report tells when a dump caught an earlier exception the game was handling instead of the crash that ended the game, and a separate dump of that crash can be kept ([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font] with a [font=Courier New].json[/font] record of the same name; since v0.2.83 also without Crash Logger). The earlier exception's report points to it from the quick answer on; open that dump in the viewer. Every dump also gets a copy of its session's Helper log beside it ([font=Courier New]*_HelperLog.txt[/font]). New setting [font=Courier New]MaxSecondFaultDumps[/font] (default 3, 0 to 20; 0 writes none). Details are in the [url=https://github.com/servaltullius/Tullius_ctd_loger/releases/tag/v0.2.80]v0.2.80 release notes[/url].
 
 [b][size=4]Older Versions[/size][/b]
-Changes in v0.2.76 and earlier are in the [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/main/CHANGELOG.md]changelog[/url] and the [url=https://github.com/servaltullius/Tullius_ctd_loger/releases]GitHub releases[/url].
+Changes in v0.2.79 and earlier are in the [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/main/CHANGELOG.md]changelog[/url] and the [url=https://github.com/servaltullius/Tullius_ctd_loger/releases]GitHub releases[/url].
 
-[i]Real use:[/i] each release is played on one MO2 setup (game 1.6.1170, SKSE 2.2.8, Crash Logger 1.27) before it ships.
-For v0.2.78, the release candidate package, which has the same code as this release, ran on the same MO2 setup with Crash Logger and Engine Fixes' safe exit (November 18). The plugin logged v0.2.78.0. Two sessions closed with a menu Quit left the Helper's "The game was asked to quit" line and exited normally without a capture, and a session closed with Alt+F4 was logged as a close request without that line, as intended. None of those sessions wrote a dump. With the safe exit the game closes within a second, so a slow shutdown could not be reproduced here. Not yet seen in real use: a slow shutdown held and then deleted, a crash more than 10 s after the quit flag (both covered by tests), and 1.5.97 and 1.7.x.
-For v0.2.79, the rc3 package, which has the same code as this release, ran seven times on the same MO2 setup (November 22). Every session exited normally with no preflight warnings, the plugin logged that it loaded SkyrimDiag.ini and v0.2.79.0, and a start that took 1 min 49 s to load its data left no freeze capture. The rc3 viewer opened a November 19 crash dump, and Open Crash Logger log opened its paired log. Not yet seen in real use: the exit after a Helper gave up on a crash, retention on a long output path, a new crash in a game-folder winmm.dll or d3d11.dll (checked by re-analysis only), the new instruction decoding, the quit flag record with Alt+F4, and 1.5.97 and 1.7.x.
-For v0.2.80, the public rc1, rc2 and rc3 packages ran on the same MO2 setup with Crash Logger 1.27 and a development-only crash tester plugin (November 24 to 27); this release has the rc3 code. With rc3, a second access violation 2 s after the Helper finished the first dump, on another thread and then on the same thread, left a supplemental dump and its record both times, and Crash Logger logged that second exception. The first dump's report pointed to the supplemental dump from the quick answer on (about 4 seconds, which thread), and the supplemental dump opened in the viewer said what it was right after the first sentence. An unhandled C++ exception, and an unhandled access violation after two handled ones, left one dump each and no supplemental dump. A stack overflow left neither a dump nor a Crash Logger log: a frame generation DLL that comes with an upscaler mod ([font=Courier New]nvngx_dlssg.dll[/font]) registers its exception handler in front of Tullius's, and that handler seems to have run out of stack first (inferred, not confirmed; not changed in this version). With rc1, five crashes and one manual capture all got the Helper log copy beside the dump, also where rotation had removed the session's own log. Not yet seen in real use: this version's stack overflow record, a supplemental dump or a dump of an earlier exception from real play rather than the test plugin (the real case is the re-analyzed November 23 dump), a record without a dump, cleanup by [font=Courier New]MaxSecondFaultDumps[/font] and setting it to 0, mixed plugin and Helper versions, a Crash Logger log that recorded a crash other than the second exception, the Helper log copy beside a freeze dump, joining a session log split by the size limit, and what v0.2.79 lists above.
+[i]Real use:[/i] each release is played on one MO2 setup (game 1.6.1170, SKSE 2.2.8, Crash Logger on) before it ships.
+For v0.2.83, release candidates rc1 to rc8 and test builds with the same code ran on that setup from December 6 to 10; this release has the rc8 code. Access violations the game handled in real play were passed over without a dump, and real crashes with a test build of the rc2 code left their dump and report. Since December 8 the setup runs Crash Logger 1.29: it wrote an automatic freeze dump in every session, and each of those left a crash event and a temporary dump with v0.2.83-rc7, none with rc8 (12 sessions on Crash Logger 1.29.1). Not yet seen in real use: a new crash by the game or a mod with the code after the rc6 cleanup, a report after Crash Logger ends the game (tested only; it did not happen on 1.29.1), a supplemental dump from real play rather than a crash tester, a display mode change line from a real change, and the final viewer screen at DPI 100 to 150% and in narrow windows. The full lists are in the release notes.
 
 [b][size=4]Where To Find The Viewer (MO2)[/size][/b]
 In MO2, right-click the mod and choose [b]Open in Explorer[/b].
@@ -186,7 +158,7 @@ Situation              Dump pattern           Trigger
 CTD                    *_Crash_*.dmp          Automatic
 Freeze / ILS           *_Hang_*.dmp           Automatic (threshold)
 Manual snapshot        *_Manual_*.dmp         Ctrl+Shift+Backspace
-Supplemental dump      *_SecondFault_*.dmp    Automatic (Crash Logger)
+Supplemental dump      *_SecondFault_*.dmp    Automatic (second crash)
 [/code]
 
 [b][size=4]Output Location[/size][/b]
@@ -208,6 +180,10 @@ EnableAdaptiveLoadingThreshold=1
 ; Viewer auto-open
 AutoOpenViewerOnCrash=1
 AutoOpenCrashOnlyIfProcessExited=1
+
+; Check whether the game handles an exception before writing its first dump
+; (0 = write the dump first, as before v0.2.83)
+CheckRecoveryBeforeCrashDump=1
 
 ; Dumps: the game's code and the code the stacks point at
 ; (DumpAllModuleCode=1: every module's code, 0.5-0.9 GB a dump)
@@ -251,12 +227,13 @@ SkyrimDiagDumpToolWinUI.exe --lang ko
 A: An exception during save/cosave may be internally handled, so the game can continue.
 In that case, the shown suspect is [b]a warning signal[/b], not a confirmed root cause.
 To reduce popups, use [font=Courier New]AutoOpenCrashOnlyIfProcessExited=1[/font] or [font=Courier New]AutoOpenViewerOnCrash=0[/font].
+Since v0.2.83 the Helper first checks whether the game handled such an exception and writes no dump when it did, so this should be rare.
 
 [b]Q: I closed the game with Alt+F4, an error was recorded, but the viewer did not open.[/b]
 A: That is intended from v0.2.70. An error while the game is being closed is an error during a forced close, not a CTD while playing; saves are usually not affected. Once the game has recorded its quit flag (a menu Quit, console qqq, or Alt+F4 or the window's X button that the game went on to act on), an error any time after it counts, however long the shutdown takes. A close request with no quit flag recorded (Alt+F4, the X button or a close message from another program that the game did not act on) covers only errors within 10 seconds of it. The dump and report are still in the output folder. Set [font=Courier New]EnableCloseRequestLog=0[/font] in [font=Courier New]SkyrimDiag.ini[/font] to report it as a CTD again; this also stops recording the quit flag, so slow shutdowns are no longer recognized either.
 
 [b]Q: The report says the dump captured an earlier exception, not the crash that ended the game.[/b]
-A: That is new in v0.2.80 and needs Crash Logger. For the few seconds the Helper checks whether the game handled an exception it just captured, another crash can end the game. If a supplemental dump ([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font]) was kept beside it, open that dump in the viewer: it usually holds the crash to look at, and if the report also names another crash in the Crash Logger log, check both. Otherwise the report names the crash in the Crash Logger log; check that log. Do not treat the module in the first dump as the cause.
+A: While the Helper checks whether the game handled an earlier exception, another crash can end the game. A supplemental dump of that crash is kept with or without Crash Logger (since v0.2.83); naming the crash from the Crash Logger log needs Crash Logger. If a supplemental dump ([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font]) was kept beside it, open that dump in the viewer: it usually holds the crash to look at, and if the report also names another crash in the Crash Logger log, check both. Otherwise the report names the crash in the Crash Logger log; check that log. Do not treat the module in the first dump as the cause.
 
 [b]Q: Where are the dump files?[/b]
 A: With [font=Courier New]OutputDir=[/font] left blank, new dumps go to MO2 [font=Courier New]overwrite\SKSE\Plugins\Tullius Ctd Logs\[/font].
@@ -264,7 +241,13 @@ You can collect them in another folder by setting [font=Courier New]OutputDir=[/
 Write the path as plain text without quotes. Absolute paths work; relative paths are resolved from the helper folder.
 
 [b]Q: Do I need CrashLoggerSSE?[/b]
-A: No, but it is recommended. If present, Tullius can produce richer reports. Since v0.2.80, telling a dump of an earlier exception from the crash that ended the game, and the supplemental dump of that crash, work only with it.
+A: No, but it is recommended. If present, Tullius can produce richer reports. Telling a dump of an earlier exception from the crash Crash Logger recorded works only with it; since v0.2.83 the supplemental dump of a second crash does not need it.
+
+[b]Q: Crash Logger writes a freezedump-*.log every time I start the game, or the game closed about two minutes after a Crash Logger error.[/b]
+A: Crash Logger 1.28.0 and later write an automatic freeze dump when the main thread stops for 45 s, also during the data loading right after launch that is not a loading screen. That is Crash Logger's own behavior. Crash Logger 1.29.0 sometimes stalled on an error in its own thread while writing it and ended the game after 120 s ([font=Courier New]CRASH LOGGER TIMEOUT[/font] in its crash log); 1.29.1 fixed a bug with a similar symptom, and 27 sessions on 1.29.1 in our testing had no such exit. Update Crash Logger to 1.29.1 or later. If you do not need freeze dumps, set [font=Courier New]Enable Freeze Detection[/font] to false or raise [font=Courier New]Freeze Threshold Seconds[/font] in [font=Courier New]CrashLogger.ini[/font]. Since v0.2.83 Tullius does not capture those freeze dump exceptions as crashes, and when Crash Logger ends the game this way the report usually says it was Crash Logger's own error; share the Crash Logger log from that time as well.
+
+[b]Q: Open Shaders turns itself off when this mod is installed.[/b]
+A: Open Shaders 2.24.0 and later turn their features off when [font=Courier New]SkyrimDiag.dll[/font] exists, citing pauses of over a second while a diagnostic dump is written during play. v0.2.83 no longer writes a dump for an exception the game handles itself, which was probably what caused those pauses (not confirmed). Open Shaders only checks whether the file exists, so no setting of this mod lifts it. We asked Open Shaders to allow v0.2.83 and later ([url=https://github.com/alandtse/open-shaders/issues/1427]open-shaders#1427[/url]) and have no answer yet.
 
 [b]Q: Does freeze analysis work automatically?[/b]
 A: Yes. The report says what the game's main thread was waiting for (the GPU, the driver, an error dialog, the engine or a game thread stuck in a plugin) and uses WCT, the blackbox and the loading context alongside it.
@@ -298,6 +281,7 @@ When reporting an issue, include as many of these as possible:
 [*][font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font] and its [font=Courier New].json[/font] if present
 [*]CrashLogger logs if present
 [/list]
+For a quick question, the text from the viewer's [b]Copy detailed diagnostics[/b] is often enough. Local paths are masked, but check it before sharing.
 
 [b][size=4]License[/size][/b]
 GPL-3.0-or-later. Source: [url=https://github.com/servaltullius/Tullius_ctd_loger]GitHub[/url]. The plugin uses [url=https://github.com/alandtse/CommonLibSSE-NG]CommonLibSSE-NG[/url] (GPL-3.0-or-later with modding exceptions).
@@ -315,6 +299,8 @@ dump와 주변 단서를 모아서, 맨 위에 [b]빠른 답[/b](무슨 일이 �
 [b][size=4]이 모드가 해주는 일[/size][/b]
 [list]
 [*]CTD / 프리징 / 무한 로딩에서 [b]dump(.dmp)[/b]를 생성합니다.
+[*]게임이 스스로 처리하는 예외 때문에 게임을 멈춰 가며 덤프를 쓰지 않습니다. 게임이 계속 도는지 먼저 확인합니다.
+[*]스택 오버플로를 다른 모드의 예외 처리기보다 먼저 기록해, 다른 모드의 처리기가 앞에 있어도 대개 덤프가 남습니다.
 [*]사고 직전의 [b]blackbox 이벤트[/b], [b]WCT[/b], 보조 로그를 함께 남깁니다.
 [*]리포트, 뷰어, 공유 문구 맨 위에 [b]빠른 답[/b]을 먼저 보여 줍니다: 무슨 일이 있었는지, 의심되는 모드와 그 가능성, 해볼 일 한 가지. 그 아래에 [b]요약 + 근거 + 체크리스트[/b]가 자세히 이어집니다.
 [*]CrashLoggerSSE가 있으면 관련 로그를 자동으로 찾아서 분석에 포함합니다.
@@ -339,7 +325,7 @@ dump와 주변 단서를 모아서, 맨 위에 [b]빠른 답[/b](무슨 일이 �
 [url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]Crash Logger SSE AE VR — PDB support[/url]
 
 설치하면 CrashLogger 로그를 자동으로 읽어서 보고서에 포함합니다.
-필수는 아니지만, 더 풍부한 진단을 원하면 권장합니다. v0.2.80부터 두 기능은 Crash Logger가 있어야 동작합니다: 덤프가 게임을 끝낸 크래시가 아니라 앞선 예외를 찍었는지 알아보기와, 그 크래시의 보조 덤프.
+필수는 아니지만, 더 풍부한 진단을 원하면 권장합니다. 덤프가 Crash Logger가 기록한 크래시가 아니라 앞선 예외를 찍었는지 알아보는 기능은 여전히 Crash Logger가 있어야 동작합니다. 두 번째 크래시의 보조 덤프([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font])는 v0.2.83부터 Crash Logger가 없어도 남습니다.
 
 [b][size=4]주요 포함 파일[/size][/b]
 [code]
@@ -369,8 +355,8 @@ SKSE/Plugins/SkyrimDiagWinUI/
 
 v0.2.52+에서 Windows App Runtime 1.8 설치 창이 뜬다면 구버전 또는 불완전하게 섞인 뷰어가 실행 중일 가능성이 큽니다. 기존 [font=Courier New]SKSE\Plugins\SkyrimDiagWinUI[/font] 폴더를 완전히 제거하고 최신 zip을 다시 설치한 뒤, MO2에서 해당 파일의 제공 모드를 확인해 주세요.
 
-[b]v0.2.80 중요 업데이트 안내[/b]
-기존 설치를 완전히 교체하고 v0.2.80 zip 전체를 설치해 주세요. EXE나 DLL 일부만 복사하면 안 됩니다. SKSE 플러그인, Helper, 분석기가 바뀌었습니다. 뷰어 화면 코드는 같고, 뷰어 안의 분석 DLL은 분석기와 같이 바뀌었습니다(SharedLayout protocol v4 그대로). SkyrimDiagHelper.ini에 새 설정 [font=Courier New]MaxSecondFaultDumps[/font](기본 3, 줄이 없어도 3)가 생겼고, [font=Courier New]MaxHelperSessionLogs[/font]의 기본값이 20이 됐습니다. 쓰던 SkyrimDiagHelper.ini를 그대로 두면 5가 남고, zip의 새 ini는 20입니다. v0.2.79 이전 버전으로 분석해 둔 덤프는 뷰어에서 열 때 한 번 다시 분석합니다. v0.2.80-rc1·rc2·rc3을 써 보셨다면 그 버전이 분석해 둔 덤프는 버전 번호가 같아 저절로 다시 분석하지 않습니다. 분석 결과는 이 릴리즈와 같지만, rc2로 분석한 보조 덤프([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font])와 사고 기록에 보조 덤프 항목이 있는 크래시 덤프는 덤프를 고른 뒤 [b]지금 분석[/b]을 눌러 주세요. [b]v0.2.78에서 업데이트한다면:[/b] v0.2.79에서 SKSE 플러그인, Helper, 분석기, 뷰어가 바뀌었습니다. 플러그인은 SkyrimDiag.ini를 SkyrimDiag.dll 옆에서 읽고, 읽었는지를 SkyrimDiag.log에 남깁니다([font=Courier New]loaded config from ...[/font] 또는 [font=Courier New]config not found at ...; using defaults[/font]). [b]v0.2.77에서 업데이트한다면:[/b] v0.2.78에서 Helper, 분석기, 뷰어가 바뀌었습니다(종료를 고른 뒤 느린 종료는 프리징이 아님). [b]v0.2.76에서 업데이트한다면:[/b] v0.2.77에서 Helper와 분석기가 바뀌었습니다. 포인터 자리의 FormID에 붙는 폼 이름은 v0.2.77 이후 Helper가 찍은 크래시 덤프부터 나옵니다. [b]v0.2.75 이하에서 업데이트한다면:[/b] v0.2.76에서 SkyrimDiag.ini의 [font=Courier New]UnhandledCrashHoldMs[/font](기본 5000)와 SkyrimDiagHelper.ini의 [font=Courier New]MaxForcedCloseCrashDumps[/font](기본 3), [font=Courier New]KeepSlowShutdownHangDumps[/font](기본 0)가 생겼습니다. 비어 있는(null) 함수 포인터를 부른 크래시는 v0.2.76부터 콜스택이 생기면서 버킷 키가 바뀌어, 그 전에 기록된 같은 크래시의 반복 횟수에 이어지지 않습니다. [b]v0.2.74 이하에서 업데이트한다면:[/b] v0.2.75부터 Helper가 crash_history.json 옆에 [font=Courier New]loaded_saves.json[/font](정상적으로 불러온 세이브)을 남깁니다. [b]v0.2.73 이하에서 업데이트한다면:[/b] 불러오던 세이브는 v0.2.74 플러그인부터 기록하고, v0.2.74부터 [font=Courier New]CrashHookMode[/font]를 엄격하게 읽습니다(오타나 범위 밖 값은 0이나 2가 아니라 기본값 1). [b]v0.2.71 이하에서 업데이트한다면:[/b] 처음 게임을 켤 때 덤프 폴더에 5GB 상한([font=Courier New]MaxTotalDumpGB[/font], v0.2.72부터)이 적용되어 오래된 덤프가 리포트와 함께 지워집니다. 남기고 싶은 덤프는 먼저 다른 폴더로 옮기거나, 새 SkyrimDiagHelper.ini에 [font=Courier New]MaxTotalDumpGB=0[/font](무제한)을 넣어 주세요. 수동 캡처 단축키는 v0.2.68부터 [font=Courier New]Ctrl+Shift+Backspace[/font]입니다. MO2에서는 새 모드로 설치하고 이전 버전 모드를 끄거나, 이전 모드의 파일을 완전히 교체해 주세요. 구버전 viewer/runtime 폴더를 섞지 마세요.
+[b]v0.2.83 중요 업데이트 안내[/b]
+기존 설치를 완전히 교체하고 v0.2.83 zip 전체를 설치해 주세요. EXE나 DLL 일부만 복사하면 안 됩니다. SKSE 플러그인, Helper, 분석기, 뷰어가 모두 바뀌었고(파일 버전 0.2.83.0), 플러그인과 Helper가 서로 맞아야 합니다. SkyrimDiagHelper.ini에 새 설정 [font=Courier New]CheckRecoveryBeforeCrashDump[/font](기본 1)가 생겼습니다. 이전 버전이 분석해 둔 덤프는 뷰어에서 열 때 한 번 다시 분석합니다. 뷰어는 분석기 빌드도 비교하므로 v0.2.83 RC가 분석해 둔 덤프도 빌드가 다르면 다시 분석합니다. Open Shaders 2.24.0 이상은 이 버전에서도 이 모드가 있으면 스스로 꺼지고, Crash Logger 1.29.0은 1.29.1 이상으로 올려 주세요(자주 묻는 질문 참고). [b]v0.2.79(넥서스의 이전 버전)에서 업데이트한다면:[/b] v0.2.80은 GitHub에만 올렸습니다. v0.2.80에서 SkyrimDiagHelper.ini에 [font=Courier New]MaxSecondFaultDumps[/font](기본 3, 줄이 없어도 3)가 생겼고 [font=Courier New]MaxHelperSessionLogs[/font]의 기본값이 20이 됐습니다. 쓰던 SkyrimDiagHelper.ini를 그대로 두면 5가 남고, zip의 새 ini는 20입니다. [b]v0.2.78에서 업데이트한다면:[/b] v0.2.79에서 SKSE 플러그인, Helper, 분석기, 뷰어가 바뀌었습니다. 플러그인은 SkyrimDiag.ini를 SkyrimDiag.dll 옆에서 읽고, 읽었는지를 SkyrimDiag.log에 남깁니다([font=Courier New]loaded config from ...[/font] 또는 [font=Courier New]config not found at ...; using defaults[/font]). [b]v0.2.77에서 업데이트한다면:[/b] v0.2.78에서 Helper, 분석기, 뷰어가 바뀌었습니다(종료를 고른 뒤 느린 종료는 프리징이 아님). [b]v0.2.76에서 업데이트한다면:[/b] v0.2.77에서 Helper와 분석기가 바뀌었습니다. 포인터 자리의 FormID에 붙는 폼 이름은 v0.2.77 이후 Helper가 찍은 크래시 덤프부터 나옵니다. [b]v0.2.75 이하에서 업데이트한다면:[/b] v0.2.76에서 SkyrimDiag.ini의 [font=Courier New]UnhandledCrashHoldMs[/font](기본 5000)와 SkyrimDiagHelper.ini의 [font=Courier New]MaxForcedCloseCrashDumps[/font](기본 3), [font=Courier New]KeepSlowShutdownHangDumps[/font](기본 0)가 생겼습니다. 비어 있는(null) 함수 포인터를 부른 크래시는 v0.2.76부터 콜스택이 생기면서 버킷 키가 바뀌어, 그 전에 기록된 같은 크래시의 반복 횟수에 이어지지 않습니다. [b]v0.2.74 이하에서 업데이트한다면:[/b] v0.2.75부터 Helper가 crash_history.json 옆에 [font=Courier New]loaded_saves.json[/font](정상적으로 불러온 세이브)을 남깁니다. [b]v0.2.73 이하에서 업데이트한다면:[/b] 불러오던 세이브는 v0.2.74 플러그인부터 기록하고, v0.2.74부터 [font=Courier New]CrashHookMode[/font]를 엄격하게 읽습니다(오타나 범위 밖 값은 0이나 2가 아니라 기본값 1). [b]v0.2.71 이하에서 업데이트한다면:[/b] 처음 게임을 켤 때 덤프 폴더에 5GB 상한([font=Courier New]MaxTotalDumpGB[/font], v0.2.72부터)이 적용되어 오래된 덤프가 리포트와 함께 지워집니다. 남기고 싶은 덤프는 먼저 다른 폴더로 옮기거나, 새 SkyrimDiagHelper.ini에 [font=Courier New]MaxTotalDumpGB=0[/font](무제한)을 넣어 주세요. 수동 캡처 단축키는 v0.2.68부터 [font=Courier New]Ctrl+Shift+Backspace[/font]입니다. MO2에서는 새 모드로 설치하고 이전 버전 모드를 끄거나, 이전 모드의 파일을 완전히 교체해 주세요. 구버전 viewer/runtime 폴더를 섞지 마세요.
 Skyrim 1.5.97에서 v0.2.62와 v0.2.63은 게임을 켜자마자 SkyrimDiag.dll 때문에 CTD가 납니다. v0.2.64부터 고쳐졌습니다.
 Skyrim 1.7.104에서는 먼저 SKSE 2.3.1과 Address Library v13(All in One)으로 업데이트하세요. v0.2.61 이하는 1.7.104에서 로드되지 않고 SKSE가 SkyrimDiag.dll 오류 창을 띄웁니다. v0.2.62부터 고쳐졌습니다.
 
@@ -398,7 +384,7 @@ Wine/Proton에서도 캡처와 텍스트 리포트는 동작하지만, WinUI 뷰
 
 [b]자동 캡처[/b]
 [list]
-[*][b]CTD:[/b] 포착된 치명적 크래시는 보통 crash dump와 보고서를 생성합니다. 강한 결함 뒤 프로세스 종료 코드가 0이면 기본적으로 정상 종료로 필터링하고 clean-exit 증거 메타데이터를 대신 남깁니다. 다만 플러그인이 그 예외가 처리되지 않은 것(프로세스의 최상위 예외 필터까지 간 것)을 본 경우에는 크래시로 남기고, 그 뒤 게임이 1분 넘게 돌았으면 덤프만 남깁니다.
+[*][b]CTD:[/b] 포착된 치명적 크래시는 보통 crash dump와 보고서를 생성합니다. 강한 결함 뒤 프로세스 종료 코드가 0이면 기본적으로 정상 종료로 필터링하고 clean-exit 증거 메타데이터를 대신 남깁니다. 다만 플러그인이 그 예외가 처리되지 않은 것(프로세스의 최상위 예외 필터까지 간 것)을 본 경우에는 크래시로 남기고, 그 뒤 게임이 1분 넘게 돌았으면 덤프만 남깁니다. v0.2.83부터는 게임이 아직 처리할 수 있는 예외(새 위치의 접근 위반 등)에서 Helper가 게임이 계속 도는지 먼저 확인하고, 계속 돌면 덤프를 쓰지 않습니다. 처리되지 않은 채 최상위 예외 필터에 닿은 예외는 바로 덤프를 씁니다.
 [*][b]프리징 / 무한 로딩:[/b] 설정한 임계 시간이 지나면 hang dump를 자동으로 생성합니다.
 [/list]
 
@@ -418,62 +404,32 @@ Wine/Proton에서도 캡처와 텍스트 리포트는 동작하지만, WinUI 뷰
 SkyrimDiagDumpToolWinUI.exe "경로\dump.dmp"
 [/code]
 
-뷰어에서는 보통 이런 정보를 볼 수 있습니다.
+뷰어는 세 페이지로 되어 있습니다.
 [list]
-[*]요약
-[*]행동 우선 후보
-[*]근거 목록
-[*]이벤트 타임라인
-[*]리소스 로그
-[*]대기 체인(WCT)
+[*][b]최근 기록:[/b] 최근 덤프 목록과 덤프를 찾는 폴더
+[*][b]분석 결과:[/b] 원인 후보와 확신도, [b]지금 해 볼 일[/b](1단계 · 먼저 확인해 보기, 2단계 · AI 채팅·에이전트 또는 커뮤니티에 물어보기와 [b]질문용 상세 진단 데이터 복사[/b] 버튼. 내 PC 경로를 가린 리포트 전문이 복사됩니다). [b]자세한 분석 정보 보기[/b]를 펼치면 핵심 단서, 함께 살펴볼 다른 후보, 추가로 확인해 볼 점이 나옵니다
+[*][b]원시 데이터:[/b] 리포트, WCT, 근거, 콜스택, 리소스, 블랙박스 이벤트와 [b]요약 복사[/b], [b]짧은 공유문[/b] 버튼
 [/list]
 
-[b][size=4]v0.2.80 새 기능[/size][/b]
-Crash Logger가 있으면, 덤프가 게임을 끝낸 크래시가 아니라 그보다 앞서 게임이 처리하던 예외를 찍은 경우를 알아보고, 그 크래시의 덤프를 따로 남길 수 있습니다. 덤프마다 그 세션의 Helper 로그 사본도 남습니다.[list]
-[*][b]앞선 예외를 찍은 덤프:[/b] 11/23의 덤프에는 TheNewGentleman.dll 안의 접근 위반이 찍혔습니다. 게임이 평소에 처리하는 예외로, 같은 날 다른 실행에서도 다섯 번 처리됐습니다. 게임을 끝낸 크래시는 약 4초 뒤 다른 스레드에서 난 SkyrimSE.exe+0x783642였고 Crash Logger 로그에만 남았는데, v0.2.79는 The New Gentleman을 가능성 중간으로 짚었습니다. Helper가 방금 찍은 예외를 게임이 처리했는지 확인하는 몇 초 동안 다른 크래시를 기록하지 못하는 알려진 한계 때문입니다. 이제 같은 게임 프로세스의 짝지어진 Crash Logger 로그가 덤프보다 30초 안쪽으로 늦게, 다른 스레드의 다른 위치에서 처리되지 않은 예외를 기록했으면, 빠른 답이 이 덤프는 그보다 앞서 게임이 처리하던 예외를 찍었다고 말하고 Crash Logger 로그의 크래시를 앞세웁니다(가능성 낮음). 덤프에 찍힌 모듈은 원인으로 보지 말라고 합니다. 보관 덤프 51개를 다시 분석하니 바뀐 것은 이 덤프 하나뿐이었습니다
-[*][b]게임을 끝낸 크래시의 보조 덤프:[/b] Helper가 앞선 예외를 확인하는 동안 다른 예외가 처리되지 않은 채 최상위 예외 필터에 닿으면 플러그인이 그 예외를 따로 적어 두고, Helper가 앞선 예외의 덤프를 쓴 뒤라면 그 예외의 덤프 [font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font](이름에 시각이 들어감)와 같은 이름의 기록([font=Courier New].json[/font])을 남깁니다. 앞선 예외의 리포트는 빠른 답부터 그 덤프를 가리킵니다("이 덤프는 게임을 끝낸 크래시가 아니라, 그보다 약 N초 앞서 다른(또는 같은) 스레드에서 나서 게임이 처리하던 예외를 찍었습니다. 게임을 끝낸 크래시(위치)의 덤프는 SkyrimDiag_SecondFault_*.dmp에 따로 남았습니다."). 다음 조치는 그 덤프를 뷰어로 여는 것입니다. 보조 덤프는 뷰어 목록에 보이고 열면 분석되며, 빠른 답의 첫 문장(예: "게임이 튕겼습니다(CTD).") 바로 다음에(그 문장으로 시작하지 않는 답에서는 맨 앞) 보조 덤프라는 것을 밝힙니다. 저절로 뷰어를 띄우거나 미리 분석하지 않고, 크래시 이력에도 넣지 않습니다. 보조 덤프를 쓰는 동안(약 1.5초) 게임이 멈춰, 앞선 예외의 판정과 게임 종료가 그만큼 늦어질 수 있습니다
-[*][b]보조 덤프가 없을 때:[/b] 앞선 예외를 지키는 것이 먼저라, 앞선 예외의 덤프를 쓸 수 없었거나 확인이 먼저인 경로(같은 주소에서 반복되는 처리된 예외 등)에서는 기록만 남고, 리포트는 근거와 권장의 끝에 그 내용을 적습니다
-[*][b]덤프 옆 Helper 로그:[/b] 게임을 하루에 여러 번 다시 켜면 크래시 세션의 SkyrimDiagHelper.log가 회전으로 지워졌습니다. 이제 Helper가 끝날 때 그 세션에서 쓴 덤프마다 덤프 이름을 딴 [font=Courier New]*_HelperLog.txt[/font]가 옆에 생깁니다. 그 세션 로그의 끝부분(최대 2 MiB)이고, 덤프가 지워질 때 함께 지워집니다. 이전 세션 로그의 기본 보관 개수([font=Courier New]MaxHelperSessionLogs[/font])도 5개에서 20개로 늘었습니다
-[*][b]새 설정:[/b] [font=Courier New]MaxSecondFaultDumps[/font](기본 3, 0에서 20 사이). 보조 덤프는 이 개수로만 세어 다른 덤프의 보존 자리를 차지하지 않고, [font=Courier New]MaxTotalDumpGB[/font]를 넘으면 가장 먼저 지웁니다. 0이면 보조 덤프를 쓰지 않고(이미 있는 것도 지움) 덤프 없는 기록을 최근 3개까지 남깁니다
-[*][b]한계:[/b] 둘 다 [b]Crash Logger가 있어야[/b] 합니다. 없으면 v0.2.79처럼 덤프의 예외로 판단하고, 보조 덤프도 기록도 남지 않습니다. 보조 덤프는 그 예외가 Tullius의 최상위 예외 필터를 거칠 때만 생깁니다. 스택 오버플로, C++ 예외, 중단점, 다른 플러그인이 필터 자리를 가져간 경우에는 생기지 않습니다(v0.2.79와 같음). 보조 덤프는 플러그인과 Helper가 둘 다 v0.2.80이어야 생깁니다
+[b][size=4]v0.2.83 새 기능[/size][/b]
+v0.2.81과 v0.2.82는 RC(GitHub 프리릴리즈)로만 냈기 때문에, 이 릴리즈에 그 변경이 모두 들어 있습니다. 전체 노트: [url=https://github.com/servaltullius/Tullius_ctd_loger/releases/tag/v0.2.83]GitHub의 v0.2.83[/url].[list]
+[*][b]게임이 스스로 처리하는 예외에서는 덤프를 쓰지 않음:[/b] 지금까지 Helper는 접근 위반이 들어오면 게임이 처리하는지 보기 전에 덤프부터 썼고, 그동안 게임 전체가 멈췄습니다(실측 1.4~1.7초). 새 위치마다 처음 두 번은 이렇게 멈췄습니다. 이제 먼저 확인하고, 게임이 계속 돌면 덤프 없이 넘어갑니다. 처리되지 않은 진짜 크래시는 그 스레드를 붙잡아 둔 채 덤프를 씁니다. 새 설정 [font=Courier New]CheckRecoveryBeforeCrashDump[/font](기본 1, 0이면 예전처럼 덤프 먼저)
+[*][b]Crash Logger 자동 프리징 덤프:[/b] Crash Logger 1.28.0 이상은 메인 스레드가 45초 멈추면 모든 스레드를 덤프하고([font=Courier New]freezedump-*.log[/font]), 게임 시작 직후의 데이터 로딩 중에도 씁니다. 그때 Crash Logger가 자기 스레드에서 일으키는 예외를 크래시로 받아, 시작할 때 Crash Logger가 이 덤프를 쓸 때마다(개발 환경에서는 매번) 임시 덤프를 썼다 지웠고 실제 프리징 때는 "게임이 튕겼습니다(CTD)" 덤프가 따로 남았습니다. 이제 이 예외는 잡지 않습니다. Crash Logger가 자기 스레드의 오류를 처리하다 멈춰 게임을 끝내면(1.29.0에서 본 [font=Courier New]CRASH LOGGER TIMEOUT[/font]) 대개 그렇다고 알리는 리포트를 남기고 Crash Logger 업데이트를 안내합니다(시험으로만 확인)
+[*][b]처음 보는 사람 기준의 분석 화면:[/b] 위의 뷰어 세 페이지를 보세요. 후보 목록, 근거, 콜스택, 리포트 전문은 원시 데이터로 옮겼습니다
+[*][b]빠른 답이 모드를 끄라고 하지 않음:[/b] 같은 모드가 반복해서 나오는지 보고, 직접 추가한 모드면 버전과 선행 모드를 점검하고, 모드팩 기본 모드면 끄지 말고 리포트를 공유하라고 안내합니다. 판정, 후보, 등급은 그대로입니다
+[*][b]스택 오버플로를 먼저 기록:[/b] 업스케일러 모드에 딸린 프레임 생성 DLL([font=Courier New]nvngx_dlssg.dll[/font]) 같은 다른 예외 처리기보다 먼저 스택 오버플로를 기록합니다. 전에는 덤프도 Crash Logger 로그도 남지 않았고, 이제 덤프는 남지만 이 경우 Crash Logger 로그는 여전히 남지 않습니다
+[*][b]원인 지목:[/b] 다른 예외를 처리하던 중 난 크래시는 처리 중이던 예외의 모듈을 먼저 의심하고, 게임 본체 크래시는 지나가기만 한 훅 모드보다 당시 다루던 플러그인을 앞세우며, 게임이 꺼지는 도중의 오류는 모드를 지목하지 않습니다. 게임 1.6.1170의 알려진 크래시 패턴 2개를 더했고, 훅 프레임워크가 시작한 대기에 멈춘 프리징은 그 모드를 짚습니다(가능성 중간)
+[*][b]그 밖에:[/b] 확인 중에 난 2차 크래시는 Crash Logger가 없어도 보조 덤프로 남습니다. Helper 로그에 덤프마다 시작 시각과 걸린 시간을 남기고, 크래시 스레드가 빠진 덤프는 리포트가 알려 줍니다. 게임 중 화면 설정 변경이 프리징 리포트에 나옵니다. 뷰어는 이전 분석을 알아서 다시 분석하고 보조 덤프와 그 세션의 Helper 로그를 열 수 있습니다
 [/list]
 
-[b][size=4]이전 변경: v0.2.79[/size][/b]
-게임 폴더에 놓인 Windows 이름의 모드 DLL을 올라온 위치로 판정, 뷰어 요약에 버튼과 글 선택, 플러그인 설정을 DLL 옆에서 읽기, 긴 출력 경로에서도 오래된 덤프 정리.[list]
-[*][b]Windows 이름을 쓰는 모드 DLL:[/b] OptiScaler의 winmm.dll처럼 게임 폴더에 놓여 Windows DLL 이름을 쓰는 모드 DLL은 System32의 같은 이름 DLL과 함께 올라옵니다. 분석기는 이를 이름만 보고 시스템 DLL로 걸러, Crash Logger가 그 DLL 안에서 튕겼다고 적어도 다른 모드와 "신호가 갈린다"고 했습니다. 이제 실제로 올라온 위치를 보고 모드 DLL로 봅니다. 보관 덤프 46개를 다시 분석하니 winmm.dll 크래시 두 개만 바뀌었습니다. 하나는 winmm.dll을 크래시 위치로 짚고(가능성 중간) Crash Logger가 함께 적은 근처 DLL도 비교하라고 하고, 시스템 DLL에서 난 것으로 보고된 다른 하나는 winmm.dll을 "가능성 높음" 의심 모드 대신 Crash Logger 프레임을 근거로 한 "가능성 중간" 후보로 짚습니다
-[*][b]게임 폴더의 DirectX 이름 DLL:[/b] ENB, ReShade, DXVK의 d3d11.dll, dxgi.dll, d3d9.dll, d3d12.dll은 후보 판정에서는 전부터 경로를 봤습니다. 이제 프리징의 "GPU 대기" 판정과 빠른 답도 이들을 모드로 봅니다. 그래픽 드라이버 프레임 없이 이런 DLL 안에서 멈춘 프리징은 GPU 대기 대신 그 DLL을 짚을 수 있습니다(실제 덤프로는 아직 못 봄)
-[*][b]뷰어:[/b] 요약의 글을 선택해 복사할 수 있습니다. 요약 위에 [b]Crash Logger 로그 열기[/b](짝지어진 Crash Logger 로그를 찾았을 때 나타나고, .log 파일만 엶)와 [b]리포트 폴더 열기[/b] 버튼이, 원시 데이터 탭에 [b]WCT 복사[/b], [b]리포트 복사[/b] 버튼이 있습니다. 상태 표시가 창 아래쪽 상태 바로 옮겨 어느 탭에서든 보입니다. 최근 덤프 목록은 30개까지 보이고(전에는 12개), 아직 분석하지 않은 덤프를 고르면 최대 1.5초 기다리지 않고 바로 분석을 시작합니다
-[*][b]플러그인 설정:[/b] SkyrimDiag.ini를 SkyrimDiag.dll 옆에서 읽습니다. UTF-8(BOM 포함)로 저장한 파일, 한글 경로, MO2의 긴 경로에서도 읽고, 읽었는지 기본값을 쓰는지를 SkyrimDiag.log에 남깁니다
-[*][b]긴 출력 경로:[/b] MO2나 게임 폴더를 깊은 곳에 둬서 출력 폴더 경로가 대략 200자를 넘으면, 보존 한도([font=Courier New]MaxCrashDumps[/font], [font=Courier New]MaxHangDumps[/font] 등)를 넘어도 오래된 덤프를 지우지 못했습니다. 이제 경로 길이와 상관없이 덤프와 부속 파일을 함께 지웁니다
-[*][b]사전 점검:[/b] SkyrimDiag_Preflight.json에 [font=Courier New]BINARY_VERSION_CONSISTENCY[/font](플러그인, 분석기, 뷰어용 분석 DLL의 버전이 Helper와 같은지)와 [font=Courier New]ADDRESS_LIBRARY_PRESENT[/font](실행 중인 게임 버전의 Address Library가 있는지)가 생겨, 버전이 섞인 설치를 알아챌 수 있습니다
-[*][b]수정:[/b] Helper 둘이 연달아 끝내지 못한 크래시는 게임이 정상 종료(종료 코드 0)하면 크래시로 기록하지 않습니다. Alt+F4와 함께 켜진 종료 플래그도 종료로 봅니다(그 뒤 크래시에 10초 제한 없음). 비정규 주소 접근(#GP)에서 쓰기만 하는 명령은 예외 명령어 줄에 쓰기로 적고, rep movs/stos와 AVX/AVX2 메모리 명령을 해석합니다. 대기 체인에 순환이 있으면 수동 캡처도 프리징으로 봅니다. 크래시 오브젝트 메모리를 읽을 때 게임의 가드 페이지를 건드리지 않습니다
-[/list]
-
-[b][size=4]이전 변경: v0.2.78[/size][/b]
-qqq나 메뉴의 종료가 오래 걸려도 프리징으로 남기지 않기, 종료 플래그 뒤의 크래시는 몇 초가 지났든 강제 종료 중 오류로.[list]
-[*][b]느린 종료:[/b] 툴챈 제보에서 qqq로 끌 때마다 "로딩 화면에서 게임이 멈췄습니다(무한 로딩). 의심되는 모드: usvfs_x64.dll — 가능성 중간"이라는 프리징 캡처가 남았습니다. 게임이 꺼지는 데 2분 넘게 걸린 경우였습니다. 이제 Helper가 게임의 종료 플래그(콘솔 qqq, 메뉴의 종료, 강제 종료)를 보면, 그 뒤의 프리징은 메뉴나 로딩 화면과 상관없이 느린 종료 후보로 보류합니다. 게임이 정상 종료(종료 코드 0)로 끝나면 그 덤프를 지우고 뷰어도 띄우지 않습니다([font=Courier New]KeepSlowShutdownHangDumps=1[/font]이면 남김). 작업 관리자로 끈 경우처럼 다른 종료 코드로 끝나면 지금처럼 덤프를 남기고 분석합니다
-[*][b]리포트의 느린 종료:[/b] 그런 덤프를 v0.2.78로 분석하면 느린 종료로 분류합니다. 빠른 답은 게임 종료를 고른 뒤 꺼지는 데 오래 걸린 것이고 플레이 중 멈춘 프리징이 아니라고 말하며, 의심 모드를 짚지 않고 크래시 이력에도 넣지 않습니다. 뷰어에는 "느린 종료 — 플레이 중 프리징 아님"으로 나옵니다. 블랙박스에 종료 플래그 기록이 남아 있어야 합니다
-[*][b]종료 플래그 뒤의 크래시:[/b] 종료 플래그가 켜진 뒤의 크래시는 몇 초가 지났든 강제 종료 중 오류입니다(CTD 아님, 크래시 이력에 넣지 않음, 뷰어 자동 실행 없음). 지금까지는 종료 요청 뒤 10초 안이어야 해서, 오래 걸리는 종료 끝에 난 크래시는 CTD로 나왔습니다. Alt+F4, 창의 X 버튼, 다른 프로그램의 닫기 요청은 게임이 무시했을 수 있어서 지금처럼 10초 안만 봅니다
-[*]뷰어는 v0.2.77이 분석해 둔 덤프를 열 때 한 번 다시 분석합니다
-[/list]
-
-[b][size=4]이전 변경: v0.2.77[/size][/b]
-모드 DLL 안의 크래시를 Crash Logger가 있어도 같은 답으로, 포인터 자리의 FormID에 폼 이름, Papyrus 스크립트를 읽다 난 크래시에서 엉뚱한 모드를 짚지 않기.[list]
-[*][b]Crash Logger가 답을 약하게 만들지 않음:[/b] 모드 DLL 안에서 튕겼고 콜스택도 그 DLL을 가리키는 크래시는 Crash Logger 로그가 없으면 가능성 중간, 있으면 가능성 낮음이었습니다. 권장 동반 모드를 쓰는 사람이 더 약한 답을 받은 셈입니다. 이제 둘 다 중간입니다. Crash Logger의 프레임은 예외가 난 위치를 한 번 더 말할 뿐이라 가능성을 높이지도 낮추지도 않습니다. 결론, 빠른 답, 근거, 권장 사항이 모두 같은 설명을 합니다
-[*][b]포인터 자리의 FormID:[/b] 모드가 폼을 가리키는 포인터 자리에 FormID를 넣어 쓰면 크래시 레지스터에 0x12EB6 같은 작은 값이 남습니다. Helper가 크래시 레지스터 값을 게임의 폼 표에서 찾아 그 폼을 덤프에 넣고, 리포트가 이름을 붙입니다. 예: [font=Courier New]rax=0x12EB6 -> bad_pointer (rax 값은 이 폼의 FormID: TESObjectARMO "철 방패" (FormID 0x00012EB6, Skyrim.esm))[/font]. 빠른 답은 폼의 번호(FormID)를 포인터처럼 쓰다가 튕긴 것으로 보인다고 말합니다. 11/15와 11/16의 크래시 두 건(OSLAroused.dll, 레지스터 0x12EB6)이 계기였습니다
-[*][b]Papyrus 스크립트를 읽다 난 크래시:[/b] 크래시 스레드의 콜스택이 스레드 시작점까지 게임과 Windows 코드뿐이면, 스택 메모리에 남은 예전 모드 주소를 훑는 스택 스캔을 하지 않습니다. 11/17 그 스캔이 4096바이트가 넘는 설명 문자열이 든 스크립트(.pex) 때문에 난 크래시에서 Animation Queue Fix를 짚었습니다. 크래시 근처에 게임의 Papyrus 스크립트 로더가 있으면 빠른 답이 스크립트(.pex)를 읽던 중으로 보인다고 말하고, 최근에 추가하거나 업데이트한 모드와 새로 컴파일한 스크립트부터 하나씩 끄거나 되돌려 보라고 안내합니다
-[*][b]포인터를 덮어쓴 글자:[/b] 주소가 있어야 할 레지스터에 출력 가능한 글자(ASCII 8자 또는 UTF-16 4자)가 들어 있으면 리포트가 그 글자를 보여 줍니다([font=Courier New](rax 값은 글자 "lls are ")[/font]). 그 글자로 모드 폴더를 검색하자 문제 스크립트가 바로 나왔습니다
-[*][b]약한 단서는 약하다고:[/b] 스택 스캔만으로 생긴 후보는 게임이 튕길 때 메모리 근처에서 보였을 뿐이라고 적습니다
-[*]뷰어는 v0.2.76이 분석해 둔 덤프를 열 때 한 번 다시 분석합니다
-[/list]
+[b][size=4]이전 변경: v0.2.80 (GitHub 전용)[/size][/b]
+Crash Logger가 있으면, 덤프가 게임을 끝낸 크래시가 아니라 그보다 앞서 게임이 처리하던 예외를 찍은 경우를 알아보고, 그 크래시의 덤프를 따로 남길 수 있습니다([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font]와 같은 이름의 [font=Courier New].json[/font] 기록. v0.2.83부터는 Crash Logger가 없어도 남음). 앞선 예외의 리포트는 빠른 답부터 그 덤프를 가리키니 그 덤프를 뷰어로 열어 보세요. 덤프마다 그 세션의 Helper 로그 사본([font=Courier New]*_HelperLog.txt[/font])도 옆에 남습니다. 새 설정 [font=Courier New]MaxSecondFaultDumps[/font](기본 3, 0~20, 0이면 쓰지 않음). 자세한 내용은 [url=https://github.com/servaltullius/Tullius_ctd_loger/releases/tag/v0.2.80]v0.2.80 릴리즈 노트[/url]에 있습니다.
 
 [b][size=4]이전 버전[/size][/b]
-v0.2.76 이하의 변경은 [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/main/CHANGELOG.md]CHANGELOG[/url]와 [url=https://github.com/servaltullius/Tullius_ctd_loger/releases]GitHub 릴리즈[/url]에 있습니다.
+v0.2.79 이하의 변경은 [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/main/CHANGELOG.md]CHANGELOG[/url]와 [url=https://github.com/servaltullius/Tullius_ctd_loger/releases]GitHub 릴리즈[/url]에 있습니다.
 
-[i]실사용 확인:[/i] 릴리즈마다 한 MO2 환경(게임 1.6.1170, SKSE 2.2.8, Crash Logger 1.27)에서 플레이해 본 뒤 냅니다.
-v0.2.78은 이 릴리즈와 코드가 같은 RC 패키지를 같은 MO2 환경(Crash Logger 켬, Engine Fixes의 빠른 종료 켬, 11/18)에서 플레이했습니다. 플러그인이 v0.2.78.0 버전 줄을 남겼고, 메뉴의 종료로 끈 두 세션은 Helper 로그에 "The game was asked to quit" 줄을 남기고 캡처 없이 정상 종료했으며, Alt+F4로 끈 세션은 그 줄 없이 닫기 요청으로 기록됐습니다(의도한 대로). 그 세션들에서 덤프는 하나도 남지 않았습니다. 빠른 종료를 쓰면 게임이 1초 안에 꺼져 이 PC에서는 느린 종료를 재현하지 못했습니다. 아직 실사용에서 보지 못한 것: 보류됐다가 지워지는 느린 종료, 종료 플래그 뒤 10초가 지나 난 크래시(둘 다 테스트로 확인), 1.5.97과 1.7.x.
-v0.2.79는 이 릴리즈와 코드가 같은 rc3 패키지로 같은 MO2 환경에서 일곱 번 플레이했습니다(11/22). 모두 사전 점검 경고 없이 정상 종료했고, 플러그인은 SkyrimDiag.ini를 읽었다는 줄과 v0.2.79.0을 남겼으며, 데이터 로드까지 1분 49초 걸린 시작에서도 프리징 캡처가 생기지 않았습니다. rc3 뷰어로 11/19의 크래시 덤프를 열었고, Crash Logger 로그 열기가 짝지어진 로그를 열었습니다. 실사용에서 아직 못 본 것: Helper가 놓아준 크래시 뒤의 종료, 긴 출력 경로의 보존 정리, 게임 폴더 winmm.dll이나 d3d11.dll에서 난 새 크래시(재분석으로만 확인), 새 명령어 해석, Alt+F4와 함께 켜진 종료 플래그 기록, 1.5.97과 1.7.x.
-v0.2.80은 공개된 rc1·rc2·rc3 패키지를 같은 MO2 환경(Crash Logger 1.27, 개발용 크래시 테스터 플러그인)에서 플레이했습니다(11/24부터 11/27까지). 이 릴리즈의 코드는 rc3과 같습니다. rc3에서 Helper가 첫 덤프를 마친 2초 뒤 두 번째 접근 위반을 다른 스레드에서, 또 같은 스레드에서 낸 두 번 모두 보조 덤프와 기록이 생겼고, Crash Logger 로그도 두 번째 예외를 기록했습니다. 첫 덤프의 리포트는 빠른 답부터 보조 덤프를 가리켰고(약 4초, 어느 스레드인지), 뷰어로 연 보조 덤프는 빠른 답의 첫 문장 바로 다음에 보조 덤프라고 밝혔습니다. 처리되지 않은 C++ 예외, 그리고 처리된 접근 위반 두 번 뒤의 처리되지 않은 접근 위반은 덤프를 하나씩 남겼고 보조 덤프는 없었습니다. 스택 오버플로는 덤프도 Crash Logger 로그도 남기지 않았습니다. 업스케일러 모드에 딸린 프레임 생성 DLL([font=Courier New]nvngx_dlssg.dll[/font])이 Tullius보다 앞자리에 예외 처리기를 등록하는데, 그 처리기가 먼저 스택을 다 쓴 것으로 보입니다(추정, 이 버전에서 바꾸지 않음). rc1에서는 크래시 5건과 수동 캡처 1건 모두 덤프 옆에 Helper 로그 사본이 생겼고, 회전으로 원래 세션 로그가 지워진 크래시에서도 남았습니다. 실사용에서 아직 못 본 것: 이 버전의 스택 오버플로 기록, 시험 플러그인이 아닌 실제 플레이에서 생긴 보조 덤프와 앞선 예외를 찍은 덤프(실제 사례는 다시 분석한 11/23 덤프뿐), 덤프 없이 남은 기록, [font=Courier New]MaxSecondFaultDumps[/font]에 따른 정리와 0으로 둔 경우, 플러그인과 Helper의 버전이 섞인 경우, Crash Logger 로그가 두 번째 예외가 아닌 다른 크래시를 기록한 경우, 프리징 덤프 옆의 Helper 로그 사본, 크기 한도로 나뉜 세션 로그 이어 붙이기, 위 v0.2.79의 목록.
+[i]실사용 확인:[/i] 릴리즈마다 한 MO2 환경(게임 1.6.1170, SKSE 2.2.8, Crash Logger 켬)에서 플레이해 본 뒤 냅니다.
+v0.2.83은 rc1~rc8과, 그와 코드가 같은 시험 빌드를 12월 6일부터 10일까지 그 환경에서 플레이했습니다. 이 릴리즈의 코드는 rc8과 같습니다. 실제 플레이에서 게임이 처리한 접근 위반은 덤프 없이 넘어갔고, rc2 코드의 시험 빌드에서 난 실제 크래시는 덤프와 리포트가 남았습니다. 12월 8일부터 Crash Logger 1.29를 쓰는데, 실행마다 자동 프리징 덤프를 썼고 v0.2.83-rc7에서는 그때마다 크래시 이벤트와 임시 덤프가 남았지만 rc8에서는 하나도 남지 않았습니다(Crash Logger 1.29.1로 12번 실행). 실사용에서 아직 못 본 것: rc6 코드 정리 뒤의 코드로 게임이나 모드가 낸 새 크래시, Crash Logger가 게임을 끝낸 뒤의 리포트(시험으로만 확인, 1.29.1에서는 그런 종료가 없었음), 크래시 테스터가 아닌 실제 플레이의 보조 덤프, 실제로 화면 설정이 바뀐 경우의 기록, DPI 100~150%와 좁은 창에서의 최종 뷰어 화면. 전체 목록은 릴리즈 노트에 있습니다.
 
 [b][size=4]MO2에서 뷰어 찾기[/size][/b]
 MO2에서 모드를 우클릭 → [b]탐색기에서 열기[/b]
@@ -492,7 +448,7 @@ SKSE\Plugins\SkyrimDiagWinUI\SkyrimDiagDumpToolWinUI.exe
 CTD                    *_Crash_*.dmp          자동
 프리징 / 무한 로딩     *_Hang_*.dmp           자동 (임계값 기반)
 수동 스냅샷            *_Manual_*.dmp         Ctrl+Shift+Backspace
-보조 덤프              *_SecondFault_*.dmp    자동 (Crash Logger 있을 때)
+보조 덤프              *_SecondFault_*.dmp    자동 (두 번째 크래시)
 [/code]
 
 [b][size=4]출력 위치[/size][/b]
@@ -515,6 +471,10 @@ EnableAdaptiveLoadingThreshold=1
 ; 뷰어 자동 열기
 AutoOpenViewerOnCrash=1
 AutoOpenCrashOnlyIfProcessExited=1
+
+; 첫 덤프를 쓰기 전에 게임이 그 예외를 처리하는지 먼저 확인
+; (0 = v0.2.83 전처럼 덤프 먼저)
+CheckRecoveryBeforeCrashDump=1
 
 ; 덤프: 게임 코드와 스택이 가리키는 코드만
 ; (DumpAllModuleCode=1: 모든 모듈 코드, 덤프당 0.5~0.9GB)
@@ -559,12 +519,13 @@ SkyrimDiagDumpToolWinUI.exe --lang ko
 A: 저장/코세이브 과정의 예외가 내부에서 처리되면 게임이 계속될 수 있습니다.
 이 경우 표시된 후보는 [b]확정 원인[/b]이 아니라 [b]위험 신호[/b]로 보는 게 맞습니다.
 팝업을 줄이고 싶다면 [font=Courier New]AutoOpenCrashOnlyIfProcessExited=1[/font] 또는 [font=Courier New]AutoOpenViewerOnCrash=0[/font]을 사용하세요.
+v0.2.83부터는 Helper가 게임이 그 예외를 처리했는지 먼저 확인하고, 처리했으면 덤프를 쓰지 않으므로 이런 일은 드물 것입니다.
 
 [b]Q: Alt+F4로 껐더니 오류가 기록됐는데 뷰어가 뜨지 않았어요.[/b]
 A: v0.2.70부터 의도한 동작입니다. 게임을 끄는 중에 난 오류는 플레이 중 CTD가 아니라 강제 종료 중 오류이고, 세이브에는 보통 영향이 없습니다. 게임이 종료 플래그를 기록했으면(메뉴의 종료, 콘솔 qqq, 또는 게임이 받아들여 종료로 이어진 Alt+F4나 창의 X 버튼) 그 뒤의 오류는 종료가 얼마나 오래 걸렸든 강제 종료 중 오류입니다. 종료 플래그 기록 없이 닫기 요청만 있었으면(Alt+F4, X 버튼, 다른 프로그램의 닫기 요청을 게임이 받아들이지 않은 경우) 그 요청 뒤 10초 안의 오류만 강제 종료 중 오류로 봅니다. 덤프와 리포트는 출력 폴더에 그대로 남습니다. CTD로 다시 보고하게 하려면 [font=Courier New]SkyrimDiag.ini[/font]에서 [font=Courier New]EnableCloseRequestLog=0[/font]으로 설정하세요. 이 설정은 종료 플래그 기록도 끄므로, 느린 종료도 알아보지 못하게 됩니다.
 
 [b]Q: 리포트가 이 덤프는 게임을 끝낸 크래시가 아니라 앞선 예외를 찍었다고 해요.[/b]
-A: v0.2.80에서 생긴 안내이고 Crash Logger가 있어야 나옵니다. Helper가 방금 찍은 예외를 게임이 처리했는지 확인하는 몇 초 동안 다른 크래시가 게임을 끝낼 수 있습니다. 덤프 옆에 보조 덤프([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font])가 남았으면 그 덤프를 뷰어로 열어 보세요. 살펴볼 크래시는 대개 그쪽이고, 리포트가 Crash Logger 로그의 다른 크래시도 짚으면 둘 다 보세요. 없으면 리포트가 Crash Logger 로그의 크래시를 짚으니 그 로그를 확인하세요. 첫 덤프에 찍힌 모듈은 원인으로 보지 마세요.
+A: Helper가 앞선 예외를 게임이 처리했는지 확인하는 동안 다른 크래시가 게임을 끝낼 수 있습니다. 그 크래시의 보조 덤프는 v0.2.83부터 Crash Logger가 있든 없든 남고, Crash Logger 로그의 크래시를 짚는 것은 Crash Logger가 있어야 됩니다. 덤프 옆에 보조 덤프([font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font])가 남았으면 그 덤프를 뷰어로 열어 보세요. 살펴볼 크래시는 대개 그쪽이고, 리포트가 Crash Logger 로그의 다른 크래시도 짚으면 둘 다 보세요. 없으면 리포트가 Crash Logger 로그의 크래시를 짚으니 그 로그를 확인하세요. 첫 덤프에 찍힌 모듈은 원인으로 보지 마세요.
 
 [b]Q: dump 파일은 어디 있나요?[/b]
 A: [font=Courier New]OutputDir=[/font]를 비워 두면 새 dump는 MO2 [font=Courier New]overwrite\SKSE\Plugins\Tullius Ctd Logs\[/font] 아래에 생성됩니다.
@@ -572,7 +533,13 @@ A: [font=Courier New]OutputDir=[/font]를 비워 두면 새 dump는 MO2 [font=Co
 직접 지정할 때는 따옴표 없이 경로 문자열만 적으면 되고, 절대경로/상대경로 모두 가능합니다. 상대경로는 헬퍼 폴더 기준입니다.
 
 [b]Q: CrashLoggerSSE가 꼭 필요한가요?[/b]
-A: 필수는 아닙니다. 다만 설치하면 더 풍부한 진단이 가능합니다. v0.2.80부터 덤프가 앞선 예외를 찍었는지 알아보기와 게임을 끝낸 크래시의 보조 덤프는 Crash Logger가 있어야 동작합니다.
+A: 필수는 아닙니다. 다만 설치하면 더 풍부한 진단이 가능합니다. 덤프가 Crash Logger가 기록한 크래시가 아니라 앞선 예외를 찍었는지 알아보는 기능은 Crash Logger가 있어야 동작하고, 두 번째 크래시의 보조 덤프는 v0.2.83부터 Crash Logger가 없어도 남습니다.
+
+[b]Q: 게임을 켤 때마다 Crash Logger가 freezedump-*.log를 남기거나, Crash Logger 오류 뒤 2분쯤 지나 게임이 꺼졌어요.[/b]
+A: Crash Logger 1.28.0 이상은 메인 스레드가 45초 멈추면 자동 프리징 덤프를 쓰고, 로딩 화면으로 잡히지 않는 게임 시작 직후의 데이터 로딩 중에도 씁니다. Crash Logger 자체의 동작입니다. Crash Logger 1.29.0은 이 덤프를 쓰다 자기 스레드의 오류를 처리하며 멈춰 120초 뒤 게임을 끝내는 일이 있었습니다(그 시각 crash 로그의 [font=Courier New]CRASH LOGGER TIMEOUT[/font]). 1.29.1이 비슷한 증상의 버그를 고쳤고, 우리 시험에서 1.29.1로 27번 실행하는 동안 그런 종료는 없었습니다. Crash Logger를 1.29.1 이상으로 올려 주세요. 프리징 덤프가 필요 없다면 [font=Courier New]CrashLogger.ini[/font]에서 [font=Courier New]Enable Freeze Detection[/font]을 끄거나 [font=Courier New]Freeze Threshold Seconds[/font]를 늘리세요. v0.2.83부터 Tullius는 이 프리징 덤프 중의 예외를 크래시로 잡지 않고, Crash Logger가 이렇게 게임을 끝내면 대개 리포트가 Crash Logger 자체 오류라고 알려 줍니다. 그 시각의 Crash Logger 로그도 함께 공유해 주세요.
+
+[b]Q: 이 모드를 설치하면 Open Shaders가 꺼져요.[/b]
+A: Open Shaders 2.24.0 이상은 [font=Courier New]SkyrimDiag.dll[/font]이 있으면 플레이 중 진단 덤프를 쓰느라 1초 넘게 멈출 수 있다는 이유로 자기 기능을 끕니다. v0.2.83은 게임이 스스로 처리하는 예외에서 덤프를 쓰지 않으며, 그 멈춤의 원인은 이것이었던 것으로 보입니다(확인되지 않음). Open Shaders는 파일이 있는지만 보므로 이 모드의 설정으로는 풀리지 않습니다. 0.2.83 이상은 허용해 달라고 Open Shaders 쪽에 요청해 두었고([url=https://github.com/alandtse/open-shaders/issues/1427]open-shaders#1427[/url]) 아직 답이 없습니다.
 
 [b]Q: 프리징 분석도 자동으로 되나요?[/b]
 A: 됩니다. 게임 메인 스레드가 무엇을 기다렸는지(GPU, 드라이버, 오류 창, 엔진, 플러그인에 갇힌 게임 스레드)를 알려 주고, WCT, blackbox, 로딩 문맥도 함께 씁니다.
@@ -606,6 +573,7 @@ A: v0.2.62와 v0.2.63의 1.5.97 버그입니다. v0.2.64를 zip 전체로 설치
 [*][font=Courier New]SkyrimDiag_SecondFault_*.dmp[/font]와 그 [font=Courier New].json[/font] (있다면)
 [*]CrashLogger 로그 (있다면)
 [/list]
+간단한 질문이라면 뷰어의 [b]질문용 상세 진단 데이터 복사[/b]로 복사한 글만으로도 충분한 경우가 많습니다. 내 PC 경로는 가려지지만 공유 전에 한 번 확인해 주세요.
 
 [b][size=4]라이선스[/size][/b]
 GPL-3.0-or-later. 소스: [url=https://github.com/servaltullius/Tullius_ctd_loger]GitHub[/url]. 플러그인은 [url=https://github.com/alandtse/CommonLibSSE-NG]CommonLibSSE-NG[/url](GPL-3.0-or-later, 모딩 예외 포함)를 사용합니다.
