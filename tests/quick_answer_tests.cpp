@@ -34,6 +34,7 @@
 #include "SignatureDatabase.h"
 #include "SkyrimDiagSaveLoad.h"
 #include "SkyrimDiagShared.h"
+#include "TroubleshootingGuide.h"
 #include "Utf.h"
 
 namespace {
@@ -1499,10 +1500,12 @@ void TestScriptLoaderCrashOutput()
     Require(qa.headline == (en ? L"The game crashed to desktop (CTD). " + sig->headline + L" The tool could not name a mod."
                                : L"게임이 튕겼습니다(CTD). " + sig->headline + L" 원인 모드는 특정하지 못했습니다."),
       "what the game was doing, and that no mod is named");
-    Require(qa.action == (en ? L"Disable, or roll back to the previous files, the mods you added or updated recently and "
-                               L"any script (.pex) compiled anew, one at a time."
-                             : L"최근에 추가하거나 업데이트한 모드와 새로 컴파일한 스크립트(.pex)부터 하나씩 끄거나 이전 파일로 "
-                               L"되돌려 보세요."),
+    Require(qa.action == (en ? L"If you recently added or updated mods or compiled scripts (.pex) yourself, check those "
+                               L"changes first (rolling back to the previous files is fine); if you are using an "
+                               L"unmodified modlist, avoid disabling mods blindly and share this report for help."
+                             : L"최근에 직접 추가하거나 업데이트한 모드와 새로 컴파일한 스크립트(.pex)가 있다면 그 변경부터 "
+                               L"점검하고(이전 파일로 되돌려 봐도 됩니다), 모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 "
+                               L"공유해 보세요."),
       "its first recommendation, without the tag");
     Require(qa.why_not_certain == sig->why_not_certain && !qa.why_not_certain.empty(), "its own doubt line");
     Require(qa.how_it_crashed == DescribeFaultInstructionPlain(decoded, en) && Contains(qa.how_it_crashed, L"lls are "),
@@ -3866,6 +3869,52 @@ void TestCrashLoggerFreezeDumpFaultAnswer()
 
 namespace {
 
+void TestTroubleshootingStepsDoNotDisableCandidates()
+{
+  using skydiag::dump_tool::TroubleshootingGuideDatabase;
+  using skydiag::dump_tool::TroubleshootingMatchInput;
+  struct Fixture
+  {
+    TroubleshootingMatchInput input;
+    std::wstring_view titleEn;
+    std::wstring_view titleKo;
+    const char* id;
+  };
+  const Fixture fixtures[] = {
+    { { .exc_code = 0xC0000005u }, L"Access Violation", L"접근 위반", "ACCESS_VIOLATION" },
+    { { .is_hang = true }, L"Freeze / Infinite Loading", L"프리징 / 무한 로딩", "FREEZE_HANG" },
+    { { .exc_code = 0xC0000005u, .is_loading = true }, L"Crash During Loading", L"로딩 중 크래시", "LOADING_CRASH" },
+    { { .exc_code = 0xC0000005u, .signature_id = "D6DDDA_1597_AV" }, L"D6DDDA", L"D6DDDA", "D6DDDA_1597_AV" },
+  };
+  const std::wstring_view oldInstructions[] = {
+    L"Disable", L"disable", L"비활성화하세요", L"비활성화해", L"비활성화 후", L"하나씩 끄", L"하나씩 꺼",
+  };
+  TroubleshootingGuideDatabase db;
+  Require(db.LoadFromJson(std::filesystem::path(__FILE__).parent_path().parent_path() / "dump_tool" / "data" /
+                          "troubleshooting_guides.json"),
+    "the bundled troubleshooting guides load");
+
+  std::size_t violations = 0;
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    for (const auto& fixture : fixtures) {
+      const auto guide = db.Match(fixture.input, lang);
+      if (!guide) {
+        throw std::runtime_error(fixture.id);
+      }
+      Require(!guide->steps.empty() && guide->title.starts_with(en ? fixture.titleEn : fixture.titleKo),
+        fixture.id);
+      for (const auto& step : guide->steps) {
+        if (std::ranges::any_of(oldInstructions, [&step](auto phrase) { return Contains(step, phrase); })) {
+          std::fprintf(stderr, "%s (%s): %s\n", fixture.id, en ? "en" : "ko", WideToUtf8(step).c_str());
+          ++violations;
+        }
+      }
+    }
+  }
+  Require(violations == 0, "troubleshooting steps must not tell players to disable candidate mods");
+}
+
 void TestRecommendationsDoNotDisableCandidates()
 {
   using skydiag::dump_tool::internal::BuildRecommendations;
@@ -4012,6 +4061,7 @@ int main()
   try {
     TestRecommendationsKeepDiagnosticActions();
     TestRecommendationsDoNotDisableCandidates();
+    TestTroubleshootingStepsDoNotDisableCandidates();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
     TestCrashLoggerFreezeDumpFaultAnswer();
