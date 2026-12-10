@@ -351,7 +351,7 @@ def test_recommendation_classes_decide_the_sections() -> None:
         "immediate: Look at the load order.\n"
         "verify: Read the linked article first.\n"
         "recapture: ExceptionCode=0xC0000005.\n"
-        "next: Update or isolate Foo.dll first\n"
+        "next: Check whether Foo.dll shows up again and its version and requirements first\n"
     ), actual
 
     # Without recommendation_classes (older analyzers) the text tags decide.
@@ -368,6 +368,56 @@ def test_recommendation_classes_decide_the_sections() -> None:
         "verify: ExceptionCode=0xC0000005.\n"
         "next: Disable Foo.dll and retest.\n"
     ), actual
+
+
+def test_candidate_next_actions_do_not_recommend_disabling_mods() -> None:
+    fixture = "recommendation_classes_summary.json"
+
+    def as_synchronization_stall(summary: dict) -> None:
+        summary["analysis"].update(is_crash_like=False, is_hang_like=True)
+        summary["recommendations"][0] = "[Synchronization stall] Check whether the freeze repeats."
+        summary["recommendation_classes"][0]["kind"] = "synchronization_stall"
+        summary["actionable_candidates"][0].update(
+            status_id="related",
+            cross_validated=False,
+            standalone_callstack=False,
+            family_count=1,
+            supporting_families=["hang_thread_group"],
+        )
+
+    forbidden = ("isolate", "격리", "disable", "비활성화")
+    violations = []
+    for mode in ("community", "clipboard", "community-ko", "clipboard-ko"):
+        label = "다음 조치: " if mode.endswith("-ko") else "Next action: "
+        for case, actual in (
+            ("cross_validated", _run_harness(fixture, mode)),
+            ("hang_thread_group", _run_harness_on_modified(fixture, as_synchronization_stall, mode)),
+        ):
+            next_actions = [line for line in actual.splitlines() if line.startswith((label, f"🛠️ {label}"))]
+            assert len(next_actions) == 1 and "Foo.dll" in next_actions[0], actual
+            if any(word in next_actions[0].casefold() for word in forbidden):
+                violations.append(f"{case} ({mode}): {next_actions[0]}")
+
+    assert not violations, "\n".join(violations)
+
+
+def test_troubleshooting_steps_fit_the_viewer_plain_checks() -> None:
+    # Match PopulatePlainChecks in dump_tool_winui/MainWindowViewModel.Recommendations.cs.
+    max_step_length = 180
+    guide_path = REPO_ROOT / "dump_tool" / "data" / "troubleshooting_guides.json"
+    guides = json.loads(guide_path.read_text(encoding="utf-8"))["guides"]
+    too_long = []
+    for guide in guides:
+        for field, steps in guide.items():
+            if not field.startswith("steps_"):
+                continue
+            for index, step in enumerate(steps, start=1):
+                # C# string.Length counts UTF-16 code units.
+                length = len(step.encode("utf-16-le")) // 2
+                if length > max_step_length:
+                    too_long.append(f"{guide['id']} {field} step {index}: {length} > {max_step_length}")
+
+    assert not too_long, "\n".join(too_long)
 
 
 def test_forced_close_is_not_shared_as_a_ctd() -> None:
@@ -791,6 +841,8 @@ if __name__ == "__main__":
     test_crash_scan_keeps_the_original_primary_suspect()
     test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod()
     test_recommendation_classes_decide_the_sections()
+    test_candidate_next_actions_do_not_recommend_disabling_mods()
+    test_troubleshooting_steps_fit_the_viewer_plain_checks()
     test_forced_close_is_not_shared_as_a_ctd()
     test_slow_shutdown_is_not_shared_as_a_freeze()
     test_ambiguous_crash_logger_log_names_no_mod()
