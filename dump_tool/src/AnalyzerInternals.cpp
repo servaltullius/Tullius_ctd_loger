@@ -189,7 +189,7 @@ std::wstring FormatEventDetail(std::uint16_t type, std::uint64_t a, std::uint64_
 
     case EventType::kModuleLoad:
     case EventType::kModuleUnload: {
-      const auto label = DecodePackedShortText(b, c, d);
+      const auto label = DecodePackedShortText(b, c, d, /*isUtf8=*/true);
       if (!label.empty()) {
         return label;
       }
@@ -215,7 +215,7 @@ std::wstring FormatEventDetail(std::uint16_t type, std::uint64_t a, std::uint64_
       wchar_t codeBuf[16];
       std::swprintf(codeBuf, sizeof(codeBuf) / sizeof(codeBuf[0]), L"%08X", static_cast<unsigned>(a & 0xFFFFFFFFu));
       s += codeBuf;
-      const auto label = DecodePackedShortText(b, c, d);
+      const auto label = DecodePackedShortText(b, c, d, /*isUtf8=*/true);
       if (!label.empty()) {
         s += L" module=" + label;
       }

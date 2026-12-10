@@ -64,7 +64,7 @@ SYSTEM_MODULES = {
     "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll",
     "user32.dll", "gdi32.dll", "combase.dll", "ole32.dll",
     "ws2_32.dll", "win32u.dll", "advapi32.dll", "rpcrt4.dll", "sechost.dll",
-    "d3d11.dll", "d3d12.dll", "dxgi.dll", "d3d9.dll",
+    "d3d11.dll", "d3d12.dll", "d3d12core.dll", "dxgi.dll", "d3d9.dll",
     "opengl32.dll", "d3dcompiler_47.dll", "dxcore.dll",
     "dbghelp.dll", "dbgcore.dll",
     "clr.dll", "clrjit.dll", "coreclr.dll", "mscoree.dll", "mscoreei.dll",

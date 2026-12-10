@@ -38,14 +38,15 @@ inline bool IsCrashLoggerModuleName(std::wstring_view filename)
   return lower == L"crashlogger.dll" || lower == L"crashloggersse.dll";
 }
 
-inline std::wstring DecodePackedShortText(std::uint64_t b, std::uint64_t c, std::uint64_t d)
+inline std::wstring DecodePackedShortText(std::uint64_t b, std::uint64_t c, std::uint64_t d, bool isUtf8 = false)
 {
   char bytes[24]{};
   std::memcpy(bytes, &b, sizeof(b));
   std::memcpy(bytes + sizeof(b), &c, sizeof(c));
   std::memcpy(bytes + sizeof(b) + sizeof(c), &d, sizeof(d));
   bytes[23] = '\0';
-  return WidenBytes(bytes);
+  // Older writers could leave a partial UTF-8 character at the end.
+  return isUtf8 ? Utf8ToWide(bytes) : WidenBytes(bytes);
 }
 
 inline bool IsActionableModuleName(std::wstring_view moduleName)

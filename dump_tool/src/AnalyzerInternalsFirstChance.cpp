@@ -52,7 +52,7 @@ FirstChanceSummary BuildFirstChanceSummary(
       ++summary.loading_window_count;
     }
 
-    const auto moduleName = DecodePackedShortText(event.b, event.c, event.d);
+    const auto moduleName = DecodePackedShortText(event.b, event.c, event.d, /*isUtf8=*/true);
     ++signatureHits[FirstChanceSignature(event, moduleName)];
     if (IsActionableModuleName(moduleName)) {
       ++moduleHits[moduleName];

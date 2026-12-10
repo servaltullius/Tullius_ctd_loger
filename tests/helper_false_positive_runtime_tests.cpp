@@ -11,6 +11,7 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -3518,20 +3519,22 @@ void TestUnhandledSignal_RepeatedFaultIsDumpedAtOnce()
       Sleep(100);
     }
   });
-  const ULONGLONG startTick = GetTickCount64();
   const bool handled = HandleCrashEventTickForState(cfg, proc, outBase, &state);
-  const ULONGLONG elapsedMs = GetTickCount64() - startTick;
   stopHeartbeat.store(true);
   heartbeatThread.join();
 
   Require(handled, "The unhandled repeated fault is handled");
   Require(state.crashCaptured.latched, "It is latched as a crash although the heartbeat kept advancing");
   Require(HasDumpFile(outBase) && FileExists(state.capturedCrashDumpPath), "The crash dump is written");
-  Require(elapsedMs < 4000u, "The dump is not preceded by the 6 s recovery check");
   Require(IsSignaled(proc.dumpSettledEvent), "The plugin is told that the dump is written");
   Require(state.crashCaptured.unhandledSignalCrashSeq == 6u, "The signal is noted for this crash generation");
   Require((shared->header.state_flags & skydiag::kState_Frozen) != 0u, "A kept crash stays frozen");
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+  const std::regex attemptStarted(
+    R"(Crash dump attempt 1 started at [0-9:.]+ \(([0-9]+) ms after the crash event\)\.)");
+  std::smatch attemptTiming;
+  Require(std::regex_search(log, attemptTiming, attemptStarted), "The start of the first dump attempt is logged");
+  Require(std::stoull(attemptTiming[1].str()) < 4000u, "The dump is not preceded by the 6 s recovery check");
   AssertContains(
     log,
     "checking whether the game recovers before writing a crash dump",

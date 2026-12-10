@@ -358,6 +358,8 @@ internal static class Program
             await CheckCrashLoggerLogPathResolution(root);
             await CheckCrashLoggerLogPathExtensions(root);
             await CheckSecondFaultAndHelperLogResolution(root);
+            await CheckLateHelperLogWatch(root);
+            await CheckCrashShareWithHangBucket(root);
             await CheckDumpIdentityReuseAndSharedRead(root);
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
             await CheckProcessExitPresentation(root);
@@ -1208,6 +1210,69 @@ internal static class Program
             }
             Require(!community.Contains("CTD Report") && !clipboard.Contains("Inferred mod"),
                 "sharing names no in-play crash or suspected mod");
+        }
+    }
+
+    private static async Task CheckLateHelperLogWatch(string root)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(root, "late-helper-log")).FullName;
+        var dump = Path.Combine(dir, "capture.dmp");
+        var expected = Path.Combine(dir, "capture_HelperLog.txt");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var watch = MainWindowViewModel.WaitForSiblingHelperLogAsync(dump, timeout.Token);
+        var otherLog = Path.Combine(dir, "other_HelperLog.txt");
+        await File.WriteAllTextAsync(otherLog, "Helper session");
+        await Task.WhenAny(watch, Task.Delay(500));
+        Require(!watch.IsCompleted, "watch waits for the selected dump's log");
+        File.Move(otherLog, expected);
+        Require(await watch == expected, "watch finds a late log renamed into place");
+        Require(await MainWindowViewModel.WaitForSiblingHelperLogAsync(dump, timeout.Token) == expected,
+            "watch rechecks a log that already exists");
+
+        File.Delete(expected);
+        watch = MainWindowViewModel.WaitForSiblingHelperLogAsync(dump, timeout.Token);
+        await File.WriteAllTextAsync(expected, "Helper session");
+        Require(await watch == expected, "watch finds a late log written directly");
+
+        using var changedDump = new CancellationTokenSource();
+        var staleWatch = MainWindowViewModel.WaitForSiblingHelperLogAsync(Path.Combine(dir, "previous.dmp"), changedDump.Token);
+        changedDump.Cancel();
+        try
+        {
+            await staleWatch.WaitAsync(timeout.Token);
+            Require(false, "the previous watch must be canceled");
+        }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == changedDump.Token)
+        {
+            Require(staleWatch.IsCanceled, "the previous watch ends after cancellation");
+        }
+    }
+
+    private static async Task CheckCrashShareWithHangBucket(string root)
+    {
+        const string bucket = "HANG1-0123456789abcdef";
+        var summaryPath = Path.Combine(root, "crash-share.json");
+        await File.WriteAllTextAsync(summaryPath, $$"""
+            {
+              "analysis": { "is_hang_like": true },
+              "crash_bucket_key": "{{bucket}}",
+              "quick_answer": { "kind": "crash", "case": "second_fault", "headline": "A crash ended the game." }
+            }
+            """);
+        var summary = AnalysisSummary.LoadFromSummaryFile(summaryPath);
+        Require(summary.IsHangLike && summary.QuickAnswer?.Kind == "crash" && summary.CrashBucketKey == bucket,
+            "the fixture has a crash quick answer and a freeze bucket");
+        foreach (var korean in new[] { false, true })
+        {
+            var vm = new MainWindowViewModel(isKorean: korean);
+            vm.PopulateSummary(summary);
+            var share = vm.BuildCommunityShareText()!;
+            Require(share.StartsWith(korean ? "🔴 Skyrim CTD 리포트" : "🔴 Skyrim CTD Report", StringComparison.Ordinal) &&
+                    share.Contains(korean ? "🔍 유형: CTD" : "🔍 Type: CTD", StringComparison.Ordinal) &&
+                    !share.Contains(bucket, StringComparison.Ordinal),
+                "the short share text uses CTD for the heading and type");
+            Require(vm.BuildSummaryClipboardText()!.Contains(bucket, StringComparison.Ordinal),
+                "the detailed clipboard summary retains the bucket");
         }
     }
 
