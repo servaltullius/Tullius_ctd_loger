@@ -49,6 +49,9 @@ env:
 
 jobs:
   upload:
+    # The caller passes the secret by name, and this job receives the value from the nexus environment.
+    # https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow
+    environment: nexus
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
