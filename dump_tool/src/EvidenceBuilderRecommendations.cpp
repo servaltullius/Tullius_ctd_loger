@@ -17,8 +17,31 @@
 namespace skydiag::dump_tool::internal {
 namespace {
 
-constexpr auto kRetestRecentSksePluginsEn = L"[Check] Disable recently added/updated SKSE plugin DLLs one by one and retest.";
-constexpr auto kRetestRecentSksePluginsKo = L"[점검] 최근 추가/업데이트한 SKSE 플러그인(DLL)부터 하나씩 제외하며 재현 여부 확인";
+constexpr auto kCheckRecentSksePluginsEn =
+  L"[Check] Look at any SKSE plugin DLLs you added or updated yourself first. If you are using an unmodified modlist, "
+  L"avoid disabling mods blindly and share this report for help.";
+constexpr auto kCheckRecentSksePluginsKo =
+  L"[점검] 직접 추가하거나 업데이트한 SKSE 플러그인(DLL)이 있다면 그 변경부터 점검하세요. "
+  L"모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요.";
+
+constexpr auto kShareModlistReportEn =
+  L" If you are using a modlist, avoid disabling the mod blindly and share this report when asking for help.";
+constexpr auto kShareModlistReportKo =
+  L" 모드팩을 쓰는 중이라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.";
+
+constexpr auto kShareBundledModReportEn =
+  L"If it came with a modlist, avoid disabling it blindly and share this report when asking for help.";
+constexpr auto kShareBundledModReportKo =
+  L"모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.";
+
+std::wstring CheckSuspectAgain(const std::wstring& name, bool en)
+{
+  return en
+    ? (L"First check whether " + name + L" shows up again if this repeats, and if you added it yourself, verify its "
+        L"version and requirements. " + kShareBundledModReportEn)
+    : (name + L"이(가) 같은 상황에서 반복해서 나오는지 먼저 확인하고, 직접 추가한 모드라면 버전·선행 모드를 "
+        L"점검하세요. " + kShareBundledModReportKo);
+}
 
 constexpr auto kKeepCleanExitEvidenceEn = L"[Clean exit] Keep the dump, clean-exit evidence sidecar, and helper log together when reporting filter behavior.";
 constexpr auto kKeepCleanExitEvidenceKo = L"[정상 종료] 필터 동작을 제보할 때 덤프, 정상 종료 증거 사이드카, 헬퍼 로그를 함께 보관하세요.";
@@ -125,26 +148,23 @@ void AddActionableCandidateRecommendations(
     // Only a candidate the stack also supports may say "both"; a frame alone
     // is the reference clue the candidate list already calls it.
     const bool hasStackFamily = CandidateHasFamily(*topCandidate, "actionable_stack");
-    const std::wstring nextEn = nearby
-      ? std::wstring(L"Compare nearby Crash Logger probable DLLs before isolating this mod.")
-      : std::wstring(L"Crash Logger names no other DLL nearby, so disable or update this mod and see whether the crash still happens.");
-    const std::wstring nextKo = nearby
-      ? std::wstring(L"이 모드를 바로 빼기 전에 Crash Logger가 함께 지목한 근처 DLL도 비교하세요.")
-      : std::wstring(L"Crash Logger가 함께 지목한 다른 DLL은 없으니, 이 모드를 끄거나 업데이트해 재현 여부를 확인하세요.");
+    const auto next = nearby
+      ? std::wstring(en ? L"Compare nearby Crash Logger probable DLLs too."
+                        : L"Crash Logger가 함께 지목한 근처 DLL도 비교하세요.")
+      : ((en ? L"Crash Logger names no other DLL nearby. " : L"Crash Logger가 함께 지목한 다른 DLL은 없습니다. ") +
+          CheckSuspectAgain(candidateName, en));
     r.recommendations.push_back(en
       ? (hasStackFamily
           ? (L"[Actionable candidate] " + frameSupport + L" and the same-dump stack both land in " + dllCandidateName +
-              L", but this is still only the current fault-location cluster. " + nextEn)
+              L", but this is still only the current fault-location cluster. " + next)
           : (L"[Actionable candidate] " + frameSupport + L" lands in " + dllCandidateName +
-              L", but this is still only the current fault location. " + nextEn))
+              L", but this is still only the current fault location. " + next))
       : (hasStackFamily
           ? (L"[행동 우선 후보] " + frameSupport + L"과 같은 덤프의 스택이 모두 " + dllCandidateName +
-              L"을(를) 가리키지만, 둘 다 예외가 난 위치를 보여 줄 뿐입니다. " + nextKo)
+              L"을(를) 가리키지만, 둘 다 예외가 난 위치를 보여 줄 뿐입니다. " + next)
           : (L"[행동 우선 후보] " + frameSupport + L"이 " + dllCandidateName +
-              L"을(를) 가리키지만, 예외가 난 위치를 보여 줄 뿐입니다. " + nextKo)));
-    // A Low candidate (a lone frame, or a weak stack) is the isolated clue; a
-    // Medium one (a strong stack too) has the step above first: disable or
-    // update it.
+              L"을(를) 가리키지만, 예외가 난 위치를 보여 줄 뿐입니다. " + next)));
+    // A Low candidate gets recapture guidance if the fault-location clue stays isolated.
     if (topCandidate->confidence_level == i18n::ConfidenceLevel::kLow) {
       r.recommendations.push_back(en
         ? L"[Actionable candidate] If this clue stays isolated, prefer another capture or a richer recapture profile before escalating to FullMemory (DumpMode=2)."
@@ -156,14 +176,18 @@ void AddActionableCandidateRecommendations(
     r.recommendations.push_back(hasFrameFamily
       ? (en
           ? (L"[Actionable candidate] " + frameSupport + L" and another signal agree on " + dllCandidateName +
-              L". Use DLL guidance first: update/reinstall or isolate it before broader EXE/system triage.")
+              L". If the crash repeats, check whether it shows up again. If you added it yourself, check its version and "
+              L"requirements before broader EXE/system triage.")
           : (L"[행동 우선 후보] " + frameSupport + L"과 다른 신호가 " + dllCandidateName +
-              L" 쪽으로 합의합니다. 게임 본체·시스템 DLL을 넓게 점검하기 전에 이 DLL을 먼저 업데이트/재설치하거나 빼고 시험하세요."))
+              L" 쪽으로 합의합니다. 같은 크래시에서 다시 나오는지 먼저 확인하고, 직접 추가한 모드라면 "
+              L"게임 본체·시스템 DLL을 넓게 점검하기 전에 버전·선행 모드를 확인하세요."))
       : (en
           ? (L"[Actionable candidate] Cross-validated signals point to " + candidateName +
-              L". Update/reinstall or isolate it before broader DLL triage.")
+              L". If the crash repeats, check whether it shows up again. If you added it yourself, check its version and "
+              L"requirements before broader DLL triage.")
           : (L"[행동 우선 후보] 교차검증 신호가 " + candidateName +
-              L" 쪽으로 모입니다. 광범위한 DLL 점검 전에 이 후보를 먼저 업데이트/격리하세요.")));
+              L" 쪽으로 모입니다. 같은 크래시에서 다시 나오는지 먼저 확인하고, 직접 추가한 모드라면 "
+              L"광범위한 DLL 점검 전에 버전·선행 모드를 확인하세요.")));
     if (CandidateHasFamily(*topCandidate, "first_chance_context")) {
       const auto firstChanceDetail = DescribeFirstChanceContext(r.first_chance_summary, en);
       if (!firstChanceDetail.empty()) {
@@ -173,20 +197,21 @@ void AddActionableCandidateRecommendations(
       }
     }
     r.recommendations.push_back(en
-      ? (L"[Actionable candidate] If the crash repeats, disable " + candidateName +
-          L" (or the providing mod/DLL) and retest.")
-      : (L"[행동 우선 후보] 동일 문제가 반복되면 " + candidateName +
-          L" 또는 해당 모드/DLL을 비활성화하고 다시 테스트하세요."));
+      ? (L"[Actionable candidate] If " + candidateName +
+          L" came with a modlist, avoid disabling it blindly and share this report when asking for help.")
+      : (L"[행동 우선 후보] " + candidateName + L"이(가) 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요."));
   } else if (topCandidate->status_id == "related") {
     r.recommendations.push_back(hasHangThreadGroupFamily
       ? (en
           ? (L"[Synchronization stall] The game main thread and a stable worker group repeatedly retain " + candidateName +
-              L" near their active stacks. Update or isolate this DLL first" +
-              (wctCycle ? L"; WCT also reported threads waiting in a cycle." : L"; no OS lock cycle was proven."))
+              L" near their active stacks. Check whether it appears in the same freeze again. If you added it yourself, "
+              L"check its version and requirements." + kShareModlistReportEn +
+              (wctCycle ? L" WCT also reported threads waiting in a cycle." : L" No OS lock cycle was proven."))
           : (L"[동기화 정지] 게임 메인 스레드와 정지된 워커 그룹의 현재 스택 상단에 " + candidateName +
-              L"이(가) 반복됩니다. 이 DLL의 업데이트/격리를 먼저 확인하세요. " +
-              (wctCycle ? L"WCT도 서로를 기다리는 스레드 사이클을 보고했습니다."
-                        : L"OS 잠금 사이클이 입증된 것은 아닙니다.")))
+              L"이(가) 반복됩니다. 같은 프리징에서도 다시 나오는지 먼저 확인하고, 직접 추가한 모드라면 버전·선행 모드를 "
+              L"점검하세요." + kShareModlistReportKo +
+              (wctCycle ? L" WCT도 서로를 기다리는 스레드 사이클을 보고했습니다."
+                        : L" OS 잠금 사이클이 입증된 것은 아닙니다.")))
       : hasStandaloneCallstackFamily
       ? (en
           ? (L"[Actionable candidate] Tullius callstack first points to DLL candidate " + dllCandidateName +
@@ -297,8 +322,7 @@ void AddModalDialogWaitRecommendations(AnalysisResult& r, bool en)
     plugin = en ? L"The plugin" : L"해당 플러그인";
   }
   const std::wstring gameVersion = r.game_version.empty() ? std::wstring{} : (L" (" + WidenBytes(r.game_version) + L")");
-  // A missing Address Library file is fixed by installing it, so that line
-  // leads (and is the next action), not "update or disable the mod".
+  // Installing the missing Address Library file is the first recommendation and next action.
   const bool addressLibraryMissing = modal.address_library_issue == "address_library_missing";
   if (addressLibraryMissing) {
     r.recommendations.push_back(en
@@ -311,14 +335,25 @@ void AddModalDialogWaitRecommendations(AnalysisResult& r, bool en)
   // Otherwise the mod the dialog names comes first, as in the quick answer
   // (and so it is the next action).
   if (!named.empty() && !addressLibraryMissing) {
-    r.recommendations.push_back(modal.named_module_version_issue
-      ? (en ? (L"[Modal dialog] Update " + named +
-                L" to a version made for your game version, or disable it (see what the error window says).")
-            : (L"[Modal 대화상자] " + named + L"을(를) 지금 게임 버전에 맞는 버전으로 업데이트하거나 끄세요(오류 창에 적힌 내용 참고)."))
-      : (en ? (L"[Modal dialog] The error window names " + named +
-                L". Follow what the window says, or update or disable that mod.")
-            : (L"[Modal 대화상자] 오류 창에 " + named +
-                L"이(가) 적혀 있습니다. 창에 적힌 내용을 따르거나, 그 모드를 업데이트하거나 끄세요.")));
+    const bool hasModOpener = !modal.caller_module_filename.empty() &&
+      (modal.caller_kind == "plugin" || modal.caller_kind == "hook_framework");
+    if (!hasModOpener && r.quick_answer.case_id == "modal_dialog" &&
+        r.quick_answer.suspect_file == modal.named_module_filename) {
+      // The viewer can recognize the same action and keep it out of More Checks.
+      r.recommendations.push_back(en
+        ? L"[Modal dialog] The error window names " + named + L". " + r.quick_answer.action
+        : L"[Modal 대화상자] 오류 창에 " + named + L"이(가) 적혀 있습니다. " + r.quick_answer.action);
+    } else {
+      r.recommendations.push_back(modal.named_module_version_issue
+        ? (en ? (L"[Modal dialog] Update " + named +
+                  L" to a version made for your game version (see the error window)." + kShareModlistReportEn)
+              : (L"[Modal 대화상자] " + named + L"을(를) 지금 게임 버전에 맞는 버전으로 업데이트하세요(오류 창 참고)." +
+                  kShareModlistReportKo))
+        : (en ? (L"[Modal dialog] The error window names " + named +
+                  L". Read its message and check the mod's version and requirements." + kShareModlistReportEn)
+              : (L"[Modal 대화상자] 오류 창에 " + named +
+                  L"이(가) 적혀 있습니다. 창 내용을 읽고 그 모드의 버전과 선행 모드를 점검하세요." + kShareModlistReportKo)));
+    }
   }
   r.recommendations.push_back(en
     ? L"[Modal dialog] The game is waiting for a dialog to be closed. Alt-Tab or check the taskbar for an error window hidden behind the game, then read its message."
@@ -338,11 +373,11 @@ void AddModalDialogWaitRecommendations(AnalysisResult& r, bool en)
       ? (L"[Modal dialog] " + plugin + L" could not use the Address Library of this game" + gameVersion +
           L": the format or an address it needs is missing. Usually the plugin was built for another game version; "
           L"an outdated or damaged Address Library file gives the same message. Check that Address Library for this "
-          L"game version is current, then install the file of that mod made for this game version, or disable it.")
+          L"game version is current, then install the file of that mod made for this game version." + kShareModlistReportEn)
       : (L"[Modal 대화상자] " + plugin + L"이(가) 현재 게임" + gameVersion +
           L"의 Address Library를 쓰지 못했습니다(형식이 맞지 않거나 필요한 주소가 없음). 대개 플러그인이 다른 게임 버전용으로 "
           L"빌드된 경우지만, Address Library 파일이 오래되었거나 손상되어도 같은 메시지가 나옵니다. 이 게임 버전용 Address "
-          L"Library가 최신인지 먼저 확인하고, 그다음 이 게임 버전용 모드 파일로 바꾸거나 해당 모드를 비활성화하세요."));
+          L"Library가 최신인지 먼저 확인하고, 그다음 이 게임 버전용 모드 파일로 바꾸세요." + kShareModlistReportKo));
   } else if (addressLibraryMissing) {
     // Said first, above.
   } else if (modal.caller_kind == "plugin" && !caller.empty()) {
@@ -351,8 +386,10 @@ void AddModalDialogWaitRecommendations(AnalysisResult& r, bool en)
       : (L"[Modal 대화상자] " + caller + L"이(가) 대화상자를 열었습니다. 메시지(누락된 선행 모드, 버전 불일치, 설정 오류)를 따르거나 해당 모드 설명을 확인하세요."));
   } else if (modal.caller_kind == "skse_runtime") {
     r.recommendations.push_back(en
-      ? L"[Modal dialog] SKSE itself opened the dialog. This usually names a plugin that failed to load or does not match the game version; update or remove that plugin."
-      : L"[Modal 대화상자] SKSE 자체가 대화상자를 열었습니다. 보통 로드에 실패했거나 게임 버전과 맞지 않는 플러그인을 알리는 창이므로 해당 플러그인을 업데이트하거나 제거하세요.");
+      ? (std::wstring(L"[Modal dialog] SKSE itself opened the dialog. Read which plugin failed to load, and check its "
+          L"version and requirements. If it does not support your game version, update to a compatible file.") + kShareModlistReportEn)
+      : (std::wstring(L"[Modal 대화상자] SKSE 자체가 대화상자를 열었습니다. 로드에 실패한 플러그인의 버전과 선행 모드를 "
+          L"점검하고, 게임 버전이 맞지 않으면 호환되는 파일로 업데이트하세요.") + kShareModlistReportKo));
   }
   r.recommendations.push_back(en
     ? L"[Modal dialog] Do not isolate mods based on the stack modules of this dump; they only happened to be on the waiting main thread."
@@ -504,10 +541,10 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     const std::wstring owner = NameWithFile(race.target_mod_name, race.target_module);
     r.recommendations.push_back(en
       ? (L"[Known cause] A hook into " + owner + L" was installed while other game threads ran, and one of them "
-         L"ran it half-written. Update that mod, or disable it if the crash repeats, and report the timing race to "
+         L"ran it half-written. Update that mod and report the timing race to "
          L"its author with this report. The crash depends on timing, so a run without it does not mean it is fixed.")
       : (L"[알려진 원인] " + owner + L"(으)로 가는 후킹이 다른 게임 스레드가 도는 중에 설치되다가, 그중 한 스레드가 반쯤 "
-         L"써진 후킹을 실행했습니다. 이 모드를 업데이트하고, 크래시가 반복되면 끄세요. 작성자에게 이 리포트와 함께 설치 시점 "
+         L"써진 후킹을 실행했습니다. 이 모드를 업데이트하고 작성자에게 이 리포트와 함께 설치 시점 "
          L"경쟁 문제를 알려 주세요. 타이밍에 따라 나는 크래시라, 한 번 안 난다고 해결된 것은 아닙니다."));
   }
 
@@ -776,7 +813,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
 
   // A main thread waiting in the engine, the GPU or a driver only has the
   // stack plugins on its call path (ADR-0009): the summary says not to remove
-  // them, so they get no update/disable advice either. A lock owner named by
+  // them, so they get no mod-specific action either. A lock owner named by
   // WCT comes first in the summary; one WCT pass alone keeps the stack advice.
   const bool stackIsBystander = IsBystanderWait(r.main_thread_wait) && r.suspects_from_main_thread &&
     r.main_thread_lock_owner.tid == 0u;
@@ -789,9 +826,8 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     r.recommendations.push_back(en
       ? (L"[Top suspect] Reproduce after updating/reinstalling '" + r.inferred_mod_name + L"'.")
       : (L"[유력 후보] '" + r.inferred_mod_name + L"' 모드를 업데이트/재설치 후 재현 여부 확인"));
-    r.recommendations.push_back(en
-      ? (L"[Top suspect] If it repeats, disable the mod (or its SKSE plugin DLL) and retest: '" + r.inferred_mod_name + L"'.")
-      : (L"[유력 후보] 동일 크래시가 반복되면 '" + r.inferred_mod_name + L"' 모드(또는 해당 모드의 SKSE 플러그인 DLL)를 비활성화 후 재현 여부 확인"));
+    r.recommendations.push_back(
+      (en ? L"[Top suspect] " : L"[유력 후보] ") + CheckSuspectAgain(r.inferred_mod_name, en));
   }
 
   if (!hasActionableCandidates && allowTopSuspectActionRecommendations && !weakFaultLocationOnly &&
@@ -801,9 +837,8 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       r.recommendations.push_back(en
         ? (L"[Top suspect] actionable " + suspectBasis + L" candidate: reproduce after updating/reinstalling '" + s0.inferred_mod_name + L"'.")
         : (L"[유력 후보] 실행 우선 " + suspectBasis + L" 기반 후보: '" + s0.inferred_mod_name + L"' 모드 업데이트/재설치 후 재현 여부 확인"));
-      r.recommendations.push_back(en
-        ? (L"[Top suspect] If it repeats, disable the mod (or its SKSE plugin DLL) and retest: '" + s0.inferred_mod_name + L"'.")
-        : (L"[유력 후보] 동일 문제가 반복되면 '" + s0.inferred_mod_name + L"' 모드(또는 해당 모드의 SKSE 플러그인 DLL)를 비활성화 후 재현 여부 확인"));
+      r.recommendations.push_back(
+        (en ? L"[Top suspect] " : L"[유력 후보] ") + CheckSuspectAgain(s0.inferred_mod_name, en));
     } else if (!s0.module_filename.empty()) {
       r.recommendations.push_back(en
         ? (L"[Top suspect] actionable " + suspectBasis + L" candidate DLL: " + s0.module_filename + L" — check the providing mod first.")
@@ -850,8 +885,10 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       espDesc += L" [" + topRef.form_id + L"]";
     }
     r.recommendations.push_back(en
-      ? (L"[ESP/ESM] At crash time, an object from " + espDesc + L" was being processed. Try disabling this mod to check if the crash reproduces.")
-      : (L"[ESP/ESM] 크래시 시점에 " + espDesc + L" 모드의 오브젝트가 처리 중이었습니다. 해당 모드를 비활성화하여 재현 여부를 확인하세요."));
+      ? (L"[ESP/ESM] At crash time, an object from " + espDesc + L" was being processed. Check for conflicts, missing masters "
+          L"or patches first. Disabling a plugin mid-playthrough can break your load order or save. If this repeats, share this report for help.")
+      : (L"[ESP/ESM] 크래시 시점에 " + espDesc + L" 모드의 오브젝트가 처리 중이었습니다. 관련 충돌이나 선행 모드·패치 누락을 "
+          L"먼저 확인하세요. 플러그인을 함부로 끄면 모드 배열이나 세이브가 꼬일 수 있으니, 반복되면 이 리포트를 공유해 보세요."));
   }
 
   if (!r.resources.empty()) {
@@ -916,7 +953,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     r.recommendations.push_back(en
       ? L"[Check] The crash is in the game executable. That alone does not tell the cause: the engine may have tripped over plugin data (ESP/ESM, meshes) it was processing, or an Address Library/SKSE version mismatch or a DLL hook may be involved."
       : L"[점검] 크래시 위치가 게임 본체(EXE)입니다. 이것만으로는 원인을 가릴 수 없습니다. 엔진이 처리하던 플러그인 데이터(ESP/ESM·메시) 문제일 수도, Address Library/SKSE 버전 불일치나 DLL 훅 문제일 수도 있습니다.");
-    r.recommendations.push_back(en ? kRetestRecentSksePluginsEn : kRetestRecentSksePluginsKo);
+    r.recommendations.push_back(en ? kCheckRecentSksePluginsEn : kCheckRecentSksePluginsKo);
   } else if (allowTopSuspectActionRecommendations && hasModule && isSystem) {
     if (!ctx.externalSoftware.empty()) {
       // Not a mod: what the player can do is update it or turn it off.
@@ -935,7 +972,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
         ? L"[Check] When a Windows system DLL is shown, the real culprit is often another mod/DLL."
         : L"[점검] Windows 시스템 DLL로 표시될 때는 실제 원인이 다른 모드/DLL인 경우가 많습니다.");
     }
-    r.recommendations.push_back(en ? kRetestRecentSksePluginsEn : kRetestRecentSksePluginsKo);
+    r.recommendations.push_back(en ? kCheckRecentSksePluginsEn : kCheckRecentSksePluginsKo);
     r.recommendations.push_back(en
       ? L"[Check] Verify SKSE version, game runtime (AE/SE/VR), and Address Library all match."
       : L"[점검] SKSE 버전/게임 버전(AE/SE/VR)/Address Library 버전이 서로 맞는지 확인");
@@ -1046,15 +1083,16 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       r.recommendations.push_back(en
         ? (L"[Main thread] A value the game was calculating became NaN (not a number), and the engine looped on it "
             L"forever (" + EngineSpinLocation(r.engine_spin) +
-            L"). Check the mods you recently added or updated that change combat, animation, AI/pathing or how actors "
-            L"move, disabling them one at a time." +
+            L"). If you recently added or changed any combat, animation, AI/pathing or actor-movement mods yourself, "
+            L"check those changes first. If you are using an unmodified modlist, avoid disabling mods blindly and share "
+            L"this report for help." +
             (path.empty() ? std::wstring{}
                           : (L" The plugins on the stuck thread's stack (" + path +
                               L") were only on the call path; do not remove them on this evidence alone.")))
         : (L"[메인 스레드] 게임 계산 값이 숫자가 아닌 값(NaN)이 되어 엔진이 같은 계산을 끝없이 반복했습니다(" +
             EngineSpinLocation(r.engine_spin) +
-            L"). 최근에 추가하거나 업데이트한 모드 중 전투, 애니메이션, AI/길찾기, 캐릭터 움직임을 바꾸는 모드를 하나씩 꺼 보며 "
-            L"확인하세요." +
+            L"). 최근에 직접 추가하거나 바꾼 전투·애니메이션·AI/길찾기·캐릭터 움직임 관련 모드가 있다면 그 변경부터 점검하세요. "
+            L"모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요." +
             (path.empty() ? std::wstring{}
                           : (L" 멈춘 스레드 스택의 플러그인(" + path + L")은 호출 경로에 있었을 뿐이므로 이 근거만으로 빼지 마세요."))));
     } else if (stallExplained) {
@@ -1122,9 +1160,11 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       } else {
         r.recommendations.push_back(en
           ? (L"[Main thread] The main thread was waiting inside the game engine for another game thread, and that thread was inside " +
-              who + L" (top: " + wait.blocked_top + L"). Disable or update " + who + L" and reproduce the same situation.")
+              who + L" (top: " + wait.blocked_top + L"). Check whether the mod appears in the same freeze again. "
+              L"If you added it yourself, check its version and requirements." + kShareModlistReportEn)
           : (L"[메인 스레드] 메인 스레드는 게임 엔진 안에서 다른 게임 스레드를 기다리고 있었고, 그 스레드는 " + who +
-              L" 코드 안에 있었습니다(맨 위: " + wait.blocked_top + L"). " + who + L"을(를) 끄거나 업데이트한 뒤 같은 상황을 재현해 보세요."));
+              L" 코드 안에 있었습니다(맨 위: " + wait.blocked_top + L"). 같은 프리징에서 이 모드가 다시 나오는지 먼저 확인하고, "
+              L"직접 추가한 모드라면 버전·선행 모드를 점검하세요." + kShareModlistReportKo));
       }
     } else if (isHangLike && HasCallPathGameThread(wait)) {
       const auto& below = wait.blocked_path_modules;
