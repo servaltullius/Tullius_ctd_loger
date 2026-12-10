@@ -1184,9 +1184,9 @@ def check_release_gate_behaviour(failures: list[str]) -> None:
     # missing verify_release_zip.py, so reaching it means steps 1-5 passed.
     bash = _find_bash()
     if not bash or subprocess.run(
-        [bash, "-c", "command -v unzip && command -v sha256sum"], capture_output=True
+        [bash, "-c", "command -v sha256sum"], capture_output=True
     ).returncode != 0:
-        print("ci_wiring_tests: bash/unzip not found; release gate behaviour not checked")
+        print("ci_wiring_tests: bash/sha256sum not found; release gate behaviour not checked")
         return
     gate_text = _read(REPO_ROOT / "scripts" / "verify_release_gate.sh").replace("\r\n", "\n")
     filler = [f"SKSE/Plugins/Filler/{i:05d}.txt" for i in range(30000)]
