@@ -278,7 +278,9 @@ internal sealed partial class MainWindowViewModel
                 "cross_validated" when hasFrameFamily => T(
                     $"DLL guidance: check {candidateName} first",
                     $"DLL 점검 안내: {candidateName}부터 확인"),
-                "cross_validated" => T($"Update or isolate {candidateName} first", $"{candidateName} 업데이트/격리부터 확인"),
+                "cross_validated" => T(
+                    $"Check whether {candidateName} shows up again and its version and requirements first",
+                    $"{candidateName}이(가) 다시 나오는지와 버전·선행 모드부터 확인"),
                 "related" when hasFrameFamily && hasFirstChanceFamily => T(
                     $"DLL guidance: check {candidateName} and repeated first-chance path first",
                     $"DLL 점검 안내: {candidateName}와 반복 선행 예외 경로를 먼저 확인"),
@@ -289,8 +291,8 @@ internal sealed partial class MainWindowViewModel
                     $"DLL guidance: check {candidateName} and nearby resource providers first",
                     $"DLL 점검 안내: {candidateName}와 근처 리소스 제공 모드를 먼저 확인"),
                 "related" when hasHangThreadGroupFamily => T(
-                    $"Synchronization stall: update or isolate {candidateName} first",
-                    $"동기화 정지: {candidateName} 업데이트/격리를 먼저 확인"),
+                    $"Synchronization stall: check whether {candidateName} shows up in the same freeze again first",
+                    $"동기화 정지: 같은 프리징에서 {candidateName}이(가) 다시 나오는지 먼저 확인"),
                 "related" when primaryCandidate.StandaloneCallstack => T(
                     $"Tullius callstack: check {candidateName} before generic EXE/system triage",
                     $"Tullius 콜스택: 일반 EXE/시스템 점검보다 먼저 {candidateName} 확인"),
