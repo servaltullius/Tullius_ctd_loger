@@ -819,7 +819,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       : L"[유력 후보] 현재 스택 1순위 후보가 Windows 시스템 DLL입니다. 행 캡처에서는 대기/피해 위치인 경우가 많으므로 비-시스템 후보/리소스/충돌 단서를 우선 점검하세요.");
   }
 
-  if (weakFaultLocationOnly) {
+  if (weakFaultLocationOnly && !r.crash_logger_pairing_ambiguous) {
     std::vector<std::wstring> nearbyProbableDlls;
     const std::wstring faultLower = minidump::WideLower(r.fault_module_filename);
     for (const auto& module : r.crash_logger_top_modules) {
