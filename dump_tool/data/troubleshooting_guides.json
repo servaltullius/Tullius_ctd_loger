@@ -11,7 +11,7 @@
         "Check the actionable candidates and nearby callstack modules before selecting a mod",
         "If resource pressure is suspected, monitor VRAM and lower texture load as a controlled A/B test",
         "If the crash is location- or object-specific, scan recently changed NIF/DDS assets and their providers",
-        "Compare repeated dumps; if you recently added or changed visual or asset mods yourself, check those changes first. In an unmodified modlist, avoid disabling mods blindly and share this report"
+        "Compare repeated dumps; if you added or changed visual or asset mods yourself, check those first. In an unmodified modlist, avoid disabling mods blindly; share this report"
       ],
       "steps_ko": [
         "D6DDDA는 정확한 크래시 위치 일치로 보되 VRAM 부족의 증명으로 간주하지 마세요",
@@ -49,7 +49,7 @@
         "If deadlock: identify which DLLs hold the locks from the WCT thread chains",
         "No WCT cycle does not rule out a deadlock (WCT does not see every lock); check what the main thread was waiting for in the report",
         "Review the Events tab for what happened just before the freeze",
-        "If you recently added or changed mods that affect scripting/animation/physics yourself, check those changes first. In an unmodified modlist, avoid disabling mods blindly and share this report"
+        "If you added or changed scripting/animation/physics mods yourself, check those first. In an unmodified modlist, avoid disabling mods blindly; share this report"
       ],
       "steps_ko": [
         "WCT 탭에서 데드락 표시(isCycle=true)를 확인하세요",
@@ -87,7 +87,7 @@
         "Check the Resources tab for recently loaded .nif/.hkx/.tri files",
         "If a specific resource appears suspicious, identify its providing mod",
         "Check for asset conflicts in MO2 (multiple mods providing the same file)",
-        "If you recently added or changed animation/skeleton/body/physics/precaching mods yourself, check those changes first. In an unmodified modlist, avoid disabling mods blindly and share this report"
+        "If you added or changed animation/skeleton/body/physics/precaching mods yourself, check those first. In an unmodified modlist, avoid disabling mods blindly; share this report"
       ],
       "steps_ko": [
         "로딩 중 크래시는 보통 애니메이션/메쉬/텍스처/스켈레톤/스크립트 초기화와 관련됩니다",
