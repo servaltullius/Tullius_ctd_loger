@@ -697,6 +697,109 @@ void TestFreezeEngineLockDeadlock()
   }
 }
 
+void TestFreezeConfirmedEngineLockDeadlock()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    auto r = EngineLockDeadlockHang();
+    auto& deadlock = r.engine_lock_deadlock;
+    deadlock.kind = "confirmed_cycle";
+    deadlock.participants = { 5096, 18456 };
+    deadlock.bystanders = { { 777, 0x250000100, std::nullopt, "read" } };
+    skydiag::dump_tool::GameLockHolderFrame holder{ { L"SkyrimSE.exe", 0x18234A }, 12720, 0x6A };
+    auto& first = deadlock.cycle[0];
+    first.lock_rva.reset();
+    first.lock_address = 0x25000002C;
+    first.kind = "rw_read";
+    first.held_as = "read";
+    first.evidence = "read_scope";
+    first.holder_frame = holder;
+    auto& second = deadlock.cycle[1];
+    second.lock_rva.reset();
+    second.lock_address = 0x250000100;
+    second.kind = "rw_write";
+    second.held_as = "write";
+    second.evidence = "lock_word";
+
+    auto& writer = r.game_lock_waits[0];
+    writer.candidates[0].address = 0x142F3B8E8;
+    writer.wait_lock = { true, "LockForWrite", "RDI", first.lock_address, std::nullopt, "read", 0, 1,
+      { L"SkyrimSE.exe", 0x1820EF } };
+    writer.confirmed_candidates = { { L"RDI", std::nullopt, "rw_read", 18456, 1, true,
+      first.lock_address, "read_scope", holder } };
+
+    skydiag::dump_tool::DumpObject a{}, b{}, farther{};
+    a.address = 0x25000000C;
+    a.type_name = L"ReadObject";
+    b.address = 0x2500000F8;
+    b.type_name = L"WriteObject";
+    farther.address = 0x250000080;
+    farther.type_name = L"FartherObject";
+    r.freeze_thread_objects = { { 5096, { "engine_lock_deadlock" }, { farther, b, a } } };
+    BuildEvidenceAndSummary(r, lang);
+    const auto& text = r.summary_sentence;
+    Require(r.quick_answer.case_id == "engine_lock_deadlock" &&
+              Contains(r.quick_answer.why_not_certain, L"ID 12720+0x6a"),
+      "The quick answer explains the read ownership evidence");
+    Require(Contains(text, en
+        ? L"thread 5096 held 0x250000100 (WriteObject+0x8) for write and waited for 0x25000002c (ReadObject+0x20); "
+          L"thread 18456 held 0x25000002c for read and waited for 0x250000100."
+        : L"스레드 5096이 0x250000100(WriteObject+0x8)을 쓰기로 쥔 채 0x25000002c(ReadObject+0x20)를 기다렸고, "
+          L"스레드 18456이 0x25000002c를 읽기로 쥔 채 0x250000100을 기다렸습니다."),
+      "Each thread has its held lock and its wait, and object names appear only at first mention");
+    const std::wstring bystander = en
+      ? L"Thread 777 also waited for 0x250000100 but is outside the cycle, so it is not the cause."
+      : L"스레드 777도 0x250000100을 기다렸지만 순환 밖이라 원인이 아닙니다.";
+    Require(Contains(text, bystander), "The summary explains the bystander's role");
+    Require(Contains(text, bystander + (en
+        ? L" No mod is shown to have caused it; mods on those threads' stacks were only on the call path. (Confidence: "
+        : L" 어느 모드가 일으켰다는 근거는 없으며, 그 스레드들 스택의 모드는 호출 경로에 있었을 뿐입니다. (신뢰도: ")),
+      "The confirmed summary explains the call path before its confidence");
+
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
+    const auto& freeze = summary.at("freeze_analysis");
+    const auto& cycle = freeze.at("engine_lock_deadlock");
+    Require(cycle["kind"] == "confirmed_cycle" && cycle["threads"] == nlohmann::json::array({ 5096, 18456 }) &&
+              cycle["bystanders"][0]["tid"] == 777 && cycle["bystanders"][0]["wants"] == "read",
+      "Confirmed participants and bystanders in JSON");
+    const auto& edge = cycle["cycle"][0];
+    Require(edge["lock_address"] == "0x25000002c" && edge["held_as"] == "read" && edge["evidence"] == "read_scope" &&
+              !edge.contains("lock_rva") && edge["holder_frame"]["id"] == 12720 && edge["holder_frame"]["id_offset"] == "0x6a",
+      "The cycle includes the heap address and the scope proof");
+    const auto& wait = freeze.at("game_lock_waits")[0];
+    Require(wait["wait_lock"]["register"] == "RDI" && wait["wait_lock"]["function"] == "LockForWrite" &&
+              wait["wait_lock"]["caller"] == "SkyrimSE.exe+0x1820ef" && !wait["wait_lock"].contains("rva") &&
+              wait["candidate_locks"][0]["evidence"] == "stack_value" &&
+              wait["candidate_locks"][1]["evidence"] == "read_scope",
+      "Verified wait fields and the origin of each candidate");
+    const auto report = skydiag::dump_tool::BuildReportText(r, summary, false);
+    Require(report.find("kind=confirmed_cycle bystanders=777") != std::string::npos &&
+              report.find(":read_scope wait_lock=LockForWrite:0x25000002c:read") != std::string::npos,
+      "The report contains the verified wait and the bystander");
+  }
+}
+
+void TestConfirmedBystanderLockRva()
+{
+  auto r = EngineLockDeadlockHang();
+  auto& deadlock = r.engine_lock_deadlock;
+  deadlock.kind = "confirmed_cycle";
+  deadlock.participants = { 5096, 18456 };
+  for (auto& edge : deadlock.cycle) {
+    edge.lock_address = 0x140000000ull + *edge.lock_rva;
+    edge.kind = "rw_write";
+    edge.held_as = "write";
+    edge.evidence = "lock_word";
+  }
+  const auto& waited = deadlock.cycle.back();
+  deadlock.bystanders = { { 777, waited.lock_address, waited.lock_rva, "read" } };
+
+  const auto summary = skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
+  const auto& bystander = summary.at("freeze_analysis").at("engine_lock_deadlock").at("bystanders").at(0);
+  Require(bystander.contains("lock_rva") && bystander["lock_rva"] == "0x2eff8e0",
+    "A confirmed bystander waiting on an image lock has a hexadecimal lock_rva");
+}
+
 // The same loop at SkyrimSE.exe+0xd17465 on 1.6.1170 is a known AI pathing
 // freeze (crash_signatures.json): the quick answer names its fix, or, with the
 // fix already loaded, says to update it or tell its author.
@@ -4084,6 +4187,8 @@ int main()
     TestFreezeEngineCallPathNamesNoMod();
     TestFreezeEngineSpinNan();
     TestFreezeEngineLockDeadlock();
+    TestFreezeConfirmedEngineLockDeadlock();
+    TestConfirmedBystanderLockRva();
     TestFreezeKnownAiPathingFix();
     TestFreezeObjectClue();
     TestModalDialog();

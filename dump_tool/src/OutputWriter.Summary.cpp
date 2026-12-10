@@ -969,6 +969,18 @@ void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r
     // ADR-0021: game threads waiting in a delay under game code, with the
     // held engine locks they point at (only when the dump holds that memory).
     const auto hex = internal::HexLower;
+    const auto& deadlock = r.engine_lock_deadlock;
+    const bool confirmedCycle = deadlock.kind == "confirmed_cycle";
+    const auto holderFrameJson = [&](const GameLockHolderFrame& frame) {
+      nlohmann::json result{
+        { "frame", WideToUtf8(GameFrameText(frame.frame)) },
+        { "id_offset", hex(frame.id_offset) },
+      };
+      if (frame.id) {
+        result["id"] = *frame.id;
+      }
+      return result;
+    };
     constexpr std::size_t kSummaryLockFrames = 16;
     auto waits = nlohmann::json::array();
     for (const auto& wait : r.game_lock_waits) {
@@ -980,17 +992,33 @@ void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r
         frames.push_back(WideToUtf8(GameFrameText(wait.frames[i])));
       }
       auto candidates = nlohmann::json::array();
-      for (const auto& candidate : wait.candidates) {
-        candidates.push_back({
+      const auto addCandidate = [&](const GameLockCandidate& candidate) {
+        nlohmann::json entry{
           { "location", WideToUtf8(candidate.location) },
-          { "rva", hex(candidate.rva) },
           { "kind", candidate.kind },
           { "owner_tid", candidate.owner_tid },
           { "count", candidate.count },
           { "owner_waiting", candidate.owner_waiting },
-        });
+        };
+        if (candidate.rva) {
+          entry["rva"] = hex(*candidate.rva);
+        }
+        if (confirmedCycle || wait.wait_lock.known) {
+          entry["address"] = hex(candidate.address);
+          entry["evidence"] = candidate.evidence;
+        }
+        if (candidate.holder_frame) {
+          entry["holder_frame"] = holderFrameJson(*candidate.holder_frame);
+        }
+        candidates.push_back(std::move(entry));
+      };
+      for (const auto& candidate : wait.candidates) {
+        addCandidate(candidate);
       }
-      waits.push_back({
+      for (const auto& candidate : wait.confirmed_candidates) {
+        addCandidate(candidate);
+      }
+      nlohmann::json entry{
         { "tid", wait.tid },
         { "is_main_thread", wait.is_main_thread },
         { "wait_site", WideToUtf8(GameFrameText(GameFrameRef{ wait.wait_module, wait.wait_offset })) },
@@ -998,29 +1026,70 @@ void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r
         { "wait_offset", wait.wait_offset },
         { "frames", std::move(frames) },
         { "candidate_locks", std::move(candidates) },
-      });
+      };
+      if (const auto& target = wait.wait_lock; target.known) {
+        entry["wait_lock"] = {
+          { "function", target.function },
+          { "register", target.register_name },
+          { "address", hex(target.address) },
+          { "state", target.state },
+          { "writer_tid", target.writer_tid },
+          { "count", target.count },
+          { "caller", WideToUtf8(GameFrameText(target.caller)) },
+        };
+        if (target.rva) {
+          entry["wait_lock"]["rva"] = hex(*target.rva);
+        }
+      }
+      waits.push_back(std::move(entry));
     }
     if (!waits.empty()) {
       summary["freeze_analysis"]["game_lock_waits"] = std::move(waits);
     }
-    const auto& deadlock = r.engine_lock_deadlock;
     if (deadlock.detected) {
       auto cycle = nlohmann::json::array();
       for (const auto& link : deadlock.cycle) {
-        cycle.push_back({
+        nlohmann::json entry{
           { "tid", link.tid },
-          { "lock", WideToUtf8(GameFrameText(GameFrameRef{ deadlock.module, link.lock_rva })) },
-          { "lock_rva", hex(link.lock_rva) },
+          { "lock", WideToUtf8(GameLockAddressText(deadlock.module, link.lock_address, link.lock_rva)) },
           { "kind", link.kind },
           { "owner_tid", link.owner_tid },
-        });
+        };
+        if (link.lock_rva) {
+          entry["lock_rva"] = hex(*link.lock_rva);
+        }
+        if (confirmedCycle) {
+          entry["lock_address"] = hex(link.lock_address);
+          entry["held_as"] = link.held_as;
+          entry["evidence"] = link.evidence;
+          if (link.holder_frame) {
+            entry["holder_frame"] = holderFrameJson(*link.holder_frame);
+          }
+        }
+        cycle.push_back(std::move(entry));
       }
-      summary["freeze_analysis"]["engine_lock_deadlock"] = {
-        { "kind", deadlock.cycle.empty() ? "known_pattern" : "cycle" },
+      auto& result = summary["freeze_analysis"]["engine_lock_deadlock"];
+      result = {
+        { "kind", confirmedCycle ? "confirmed_cycle" : (deadlock.cycle.empty() ? "known_pattern" : "cycle") },
         { "threads", EngineLockDeadlockThreads(deadlock) },
         { "cycle", std::move(cycle) },
         { "known_pattern", deadlock.known_pattern },
       };
+      if (confirmedCycle) {
+        auto bystanders = nlohmann::json::array();
+        for (const auto& bystander : deadlock.bystanders) {
+          nlohmann::json entry{
+            { "tid", bystander.tid },
+            { "lock_address", hex(bystander.lock_address) },
+            { "wants", bystander.wants },
+          };
+          if (bystander.lock_rva) {
+            entry["lock_rva"] = hex(*bystander.lock_rva);
+          }
+          bystanders.push_back(std::move(entry));
+        }
+        result["bystanders"] = std::move(bystanders);
+      }
     }
   }
   if (r.main_thread_lock_owner.tid != 0u) {

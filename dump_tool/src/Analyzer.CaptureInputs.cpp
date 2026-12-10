@@ -724,6 +724,7 @@ DumpGameData ReadDumpGameData(
   }
   data.image.module = exe->filename;
   data.image.base = exe->base;
+  data.image.end = exe->end;
   std::vector<std::uint8_t> header(skydiag::game_locks::kHeaderBytes);
   std::size_t got = 0;
   if (data.memory->ReadDump(exe->base, header.data(), header.size(), got) && got == header.size()) {
@@ -785,6 +786,9 @@ void FillGameLockSignatureInputFrom(const DumpGameData& data, const AnalysisResu
 {
   input.game_lock_threads.clear();
   for (const auto& wait : out.game_lock_waits) {
+    if (wait.lock_only_thread) {
+      continue;
+    }
     SignatureGameLockThread thread{};
     thread.tid = wait.tid;
     for (const auto& frame : wait.frames) {
@@ -793,11 +797,13 @@ void FillGameLockSignatureInputFrom(const DumpGameData& data, const AnalysisResu
     input.game_lock_threads.push_back(std::move(thread));
   }
   input.game_lock_cycle_tids.clear();
-  for (const auto& link : out.engine_lock_deadlock.cycle) {
-    input.game_lock_cycle_tids.push_back(link.tid);
+  if (out.engine_lock_deadlock.kind != "confirmed_cycle") {
+    for (const auto& link : out.engine_lock_deadlock.cycle) {
+      input.game_lock_cycle_tids.push_back(link.tid);
+    }
   }
   input.read_game_lock = nullptr;
-  if (out.game_lock_waits.empty() || !data.memory || data.image.writable.empty()) {
+  if (input.game_lock_threads.empty() || !data.memory || data.image.writable.empty()) {
     return;
   }
   input.read_game_lock = [memory = data.memory, image = data.image](
@@ -833,18 +839,19 @@ void DetectGameLockWaits(
   std::uint32_t mainTid,
   const std::vector<ModalStackFrame>& mainThreadFrames,
   const std::vector<ThreadTopFrames>& gameThreadFrames,
+  const DumpGameData& data,
+  const DumpMemoryReader& read,
+  internal::GameLockStackwalk& lockWalk,
   const AnalyzeOptions& opt,
   AnalysisResult& out,
-  const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory,
   SharedSignatureDbCache* sharedSigDb)
 {
-  const auto data = ReadDumpGameData(dumpBase, dumpSize, allModules, &threads, sharedDumpMemory);
   if (!data.memory || data.image.module.empty()) {
     return;
   }
   std::vector<GameLockThreadInput> inputs;
   const auto addInput = [&](std::uint32_t tid, bool isMain, const std::vector<ModalStackFrame>& top,
-                          const std::vector<std::uint64_t>& pcs) {
+                          const std::vector<std::uint64_t>& pcs, const std::vector<FrameRegisters>& registers) {
     const auto record = std::find_if(threads.begin(), threads.end(), [tid](const auto& t) { return t.tid == tid; });
     CONTEXT context{};
     if (top.empty() || record == threads.end() ||
@@ -857,6 +864,7 @@ void DetectGameLockWaits(
     input.top_frames = top;
     input.frames = FrameRefs(allModules, pcs);
     input.roots = GameLockRoots(*data.memory, context);
+    input.frame_registers = registers;
     inputs.push_back(std::move(input));
   };
   {
@@ -865,11 +873,11 @@ void DetectGameLockWaits(
     for (const auto& frame : mainThreadFrames) {
       pcs.push_back(frame.pc);
     }
-    addInput(mainTid, true, mainThreadFrames, pcs);
+    addInput(mainTid, true, mainThreadFrames, pcs, lockWalk.main_registers);
   }
   for (const auto& thread : gameThreadFrames) {
     if (thread.tid != mainTid) {
-      addInput(thread.tid, false, thread.frames, thread.pcs);
+      addInput(thread.tid, false, thread.frames, thread.pcs, thread.frame_registers);
     }
   }
   std::vector<std::uint32_t> dumpTids;
@@ -877,36 +885,57 @@ void DetectGameLockWaits(
   for (const auto& t : threads) {
     dumpTids.push_back(t.tid);
   }
-  out.game_lock_waits = FindGameLockWaits(inputs, data.image, internal::stackwalk_internal::DumpOnlyReader(*data.memory), dumpTids);
+  out.game_lock_waits = FindGameLockWaits(inputs, data.image, read, dumpTids);
   auto& deadlock = out.engine_lock_deadlock;
   deadlock.module = data.image.module;
   deadlock.cycle = FindEngineLockCycle(out.game_lock_waits);
   deadlock.detected = !deadlock.cycle.empty();
-  if (deadlock.detected || out.game_lock_waits.empty() || data.image.writable.empty() || opt.data_dir.empty()) {
+  if (deadlock.detected) {
+    deadlock.kind = "cycle";
     return;
   }
-  SignatureDatabase localSigDb;
-  const SignatureDatabase* sigDb = sharedSigDb ? sharedSigDb->Get(opt.data_dir) : nullptr;
-  if (!sharedSigDb) {
-    if (!localSigDb.LoadFromJson(std::filesystem::path(opt.data_dir) / L"crash_signatures.json")) {
-      return;
+  if (!out.game_lock_waits.empty() && !data.image.writable.empty() && !opt.data_dir.empty()) {
+    SignatureDatabase localSigDb;
+    const SignatureDatabase* sigDb = sharedSigDb ? sharedSigDb->Get(opt.data_dir) : nullptr;
+    if (!sharedSigDb && localSigDb.LoadFromJson(std::filesystem::path(opt.data_dir) / L"crash_signatures.json")) {
+      sigDb = &localSigDb;
     }
-    sigDb = &localSigDb;
-  } else if (!sigDb) {
-    return;
+    if (sigDb) {
+      SignatureMatchInput input{};
+      input.game_version = out.game_version;
+      input.freeze_state = "engine_lock_deadlock";
+      FillGameLockSignatureInputFrom(data, out, input);
+      // Only a pattern that names the threads and their locks proves a deadlock.
+      const auto match = sigDb->Match(input, /*useKorean=*/false);
+      if (match && !match->game_lock_tids.empty()) {
+        deadlock.detected = true;
+        deadlock.kind = "known_pattern";
+        deadlock.known_pattern = match->id;
+        deadlock.pattern_tids = match->game_lock_tids;
+        return;
+      }
+    }
   }
-  SignatureMatchInput input{};
-  input.game_version = out.game_version;
-  input.freeze_state = "engine_lock_deadlock";
-  FillGameLockSignatureInputFrom(data, out, input);
-  // Only a pattern that names the threads and their locks can say there is a
-  // deadlock; a signature on the state alone would assume it.
-  const auto match = sigDb->Match(input, /*useKorean=*/false);
-  if (match && !match->game_lock_tids.empty()) {
-    deadlock.detected = true;
-    deadlock.known_pattern = match->id;
-    deadlock.pattern_tids = match->game_lock_tids;
+
+  // The modal probe retains only the top frames for ADR-0021. A read scope
+  // can be deeper, so use all of the parallel PCs for the confirmed graph.
+  if (!inputs.empty() && inputs.front().is_main_thread && !lockWalk.main_registers.empty()) {
+    std::vector<std::uint64_t> pcs;
+    pcs.reserve(lockWalk.main_registers.size());
+    for (const auto& frame : lockWalk.main_registers) {
+      pcs.push_back(frame.pc);
+    }
+    inputs.front().frames = FrameRefs(allModules, pcs);
   }
+  for (const auto& thread : lockWalk.extra_threads) {
+    GameLockThreadInput input{};
+    input.tid = thread.tid;
+    input.top_frames = thread.frames;
+    input.frames = FrameRefs(allModules, thread.pcs);
+    input.frame_registers = thread.frame_registers;
+    inputs.push_back(std::move(input));
+  }
+  ApplyConfirmedGameLockWaits(inputs, data.image, lockWalk.functions, read, dumpTids, out);
 }
 
 // ADR-0010 addendum (2026-10-22): the objects the threads that matter in a
@@ -930,6 +959,12 @@ void ReadFreezeThreadObjects(
   const std::uint32_t spinTid = out.engine_spin.loop_found ? out.engine_spin.tid : 0u;
   for (const auto tid : { ownerTid, blockedTid, spinTid }) {
     if (tid != 0u && std::find(tids.begin(), tids.end(), tid) == tids.end()) {
+      tids.push_back(tid);
+    }
+  }
+  const auto& participants = out.engine_lock_deadlock.participants;
+  for (const auto tid : participants) {
+    if (std::find(tids.begin(), tids.end(), tid) == tids.end()) {
       tids.push_back(tid);
     }
   }
@@ -959,6 +994,9 @@ void ReadFreezeThreadObjects(
     }
     if (tid == spinTid) {
       entry.roles.emplace_back("engine_spin");
+    }
+    if (std::find(participants.begin(), participants.end(), tid) != participants.end()) {
+      entry.roles.emplace_back("engine_lock_deadlock");
     }
     if (entry.roles.empty()) {
       entry.roles.emplace_back("running");
@@ -1808,6 +1846,29 @@ void ComputeSuspects(
   if (modalProbeTid != 0u && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && !lockOwnerIsGameThread) {
     sideTids.push_back(lockOwnerTid);
   }
+  auto lockData = hangLike
+    ? ReadDumpGameData(dumpBase, dumpSize, allModules, &threads, sharedDumpMemory) : DumpGameData{};
+  DumpMemoryReader readLockMemory;
+  std::optional<internal::stackwalk_internal::DumpImageData> lockDumpImages;
+  if (lockData.memory && !lockData.image.module.empty()) {
+    lockDumpImages.emplace(*lockData.memory, allModules);
+    readLockMemory = internal::stackwalk_internal::DumpOnlyReader(*lockData.memory);
+    const auto base = lockData.image.base;
+    lockData.image.function_range = [base, &lockDumpImages](std::uint64_t pc)
+      -> std::optional<skydiag::game_locks::AddressRange> {
+      if (const auto* entry = lockDumpImages->FindFunctionEntry(pc)) {
+        return skydiag::game_locks::AddressRange{ base + entry->BeginAddress, base + entry->EndAddress };
+      }
+      return std::nullopt;
+    };
+    if (gameFunctions) {
+      lockData.image.function_id = [base, gameFunctions](std::uint64_t start) {
+        return gameFunctions->ResolveId(start - base);
+      };
+    }
+  }
+  GameLockFunctionMatcher lockFunctions(lockData.image, readLockMemory);
+  internal::GameLockStackwalk lockWalk{ lockFunctions };
   if (!internal::TryComputeStackwalkSuspects(
         dumpBase,
         dumpSize,
@@ -1824,7 +1885,8 @@ void ComputeSuspects(
         sideTids.empty() ? nullptr : &sideTids,
         &gameThreadFrames,
         gameFunctions,
-        sharedDumpMemory.get())) {
+        sharedDumpMemory.get(),
+        readLockMemory ? &lockWalk : nullptr)) {
     out.suspects_from_stackwalk = false;
   }
   std::vector<ModalStackFrame> lockOwnerFrames;
@@ -1835,6 +1897,9 @@ void ComputeSuspects(
       lockOwnerFrames = it->frames;
       if (!lockOwnerIsGameThread) {
         // Only game-started threads are FindBlockedGameThread's to judge.
+        if (lockFunctions.FindWaitSite(it->frames)) {
+          lockWalk.extra_threads.push_back(std::move(*it));
+        }
         gameThreadFrames.erase(it);
       }
     }
@@ -1871,8 +1936,8 @@ void ComputeSuspects(
   }
   if (hangLike && !out.crash_logger_thread_dump_deadlock.detected) {
     DetectGameLockWaits(
-      dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames, opt, out,
-      sharedDumpMemory, sharedSigDb);
+      dumpBase, dumpSize, allModules, threads, modalProbeTid, mainThreadFrames, gameThreadFrames,
+      lockData, readLockMemory, lockWalk, opt, out, sharedSigDb);
   }
   ApplyEngineFreezeVerdicts(opt, out);
   if (hangLike && out.exc_tid == 0u) {

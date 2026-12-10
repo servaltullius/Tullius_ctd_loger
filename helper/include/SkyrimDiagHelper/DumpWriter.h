@@ -55,6 +55,9 @@ struct DumpObjectMemoryStats
   std::uint64_t lock_bytes = 0;
   std::uint32_t lock_elapsed_us = 0;
   bool lock_budget_reached = false;
+  std::uint32_t heap_threads = 0;
+  std::uint32_t heap_windows = 0;
+  std::uint32_t heap_queries = 0;
 
   DumpCodeMemoryStats code{};
 };

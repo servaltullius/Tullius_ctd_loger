@@ -9,6 +9,7 @@
 #include "FreedHook.h"
 #include "GraphicsInjectionDiag.h"
 #include "PluginRules.h"
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -106,7 +107,7 @@ struct DumpObject
 struct FreezeThreadObjects
 {
   std::uint32_t tid = 0;
-  // main / wait_chain / lock_owner / blocked_thread / engine_spin / running,
+  // main / wait_chain / lock_owner / blocked_thread / engine_spin / engine_lock_deadlock / running,
   // in that order; a thread can hold several.
   std::vector<std::string> roles;
   std::vector<DumpObject> objects;  // DumpObjects order (most relevant first)
@@ -447,6 +448,33 @@ struct GameFrameRef
   std::uint64_t offset = 0;
 };
 
+struct FrameRegisters
+{
+  bool valid = false;
+  std::uint64_t pc = 0, sp = 0;
+  std::array<std::uint64_t, 8> regs{};  // game_locks::kRegisterNames order
+};
+
+struct GameLockHolderFrame
+{
+  GameFrameRef frame;
+  std::optional<std::uint64_t> id;
+  std::uint64_t id_offset = 0;
+};
+
+struct GameLockWaitTarget
+{
+  bool known = false;
+  std::string function;
+  std::string register_name;
+  std::uint64_t address = 0;
+  std::optional<std::uint64_t> rva;
+  std::string state;  // write / read / free / invalid / unreadable
+  std::uint32_t writer_tid = 0;
+  std::uint32_t count = 0;
+  GameFrameRef caller;
+};
+
 // A held engine lock that a game thread waiting in a delay may be waiting
 // on: a value in its non-volatile registers or stack top that points at the
 // game's writable data (kept in the dump by the helper) where a BSSpinLock or
@@ -454,11 +482,14 @@ struct GameFrameRef
 struct GameLockCandidate
 {
   std::wstring location;  // "RBX", "RSP+88"
-  std::uint64_t rva = 0;  // in the game executable
-  std::string kind;       // spin / rw_write
+  std::optional<std::uint64_t> rva;  // only in the game executable
+  std::string kind;                 // spin / rw_write / rw_read
   std::uint32_t owner_tid = 0;
   std::uint32_t count = 0;     // lock count (spin) or write depth
   bool owner_waiting = false;  // the owner is a game thread waiting in a delay too
+  std::uint64_t address = 0;
+  std::string evidence = "stack_value";
+  std::optional<GameLockHolderFrame> holder_frame;
 };
 
 // A game thread waiting in a delay (Sleep) called by the game executable,
@@ -472,6 +503,9 @@ struct GameLockWaitThread
   // From that frame down, innermost first (signature anchors).
   std::vector<GameFrameRef> frames;
   std::vector<GameLockCandidate> candidates;  // the helper's order
+  GameLockWaitTarget wait_lock;
+  std::vector<GameLockCandidate> confirmed_candidates;
+  bool lock_only_thread = false;  // outside the ADR-0021 signature inputs
 };
 
 // engine_lock_deadlock: game threads deadlocked on the engine's own locks.
@@ -482,16 +516,31 @@ struct EngineLockDeadlockInfo
 {
   struct Link
   {
-    std::uint32_t tid = 0;  // waits on lock_rva...
-    std::uint64_t lock_rva = 0;
-    std::string kind;            // spin / rw_write
+    std::uint32_t tid = 0;  // waits on the lock...
+    std::optional<std::uint64_t> lock_rva;
+    std::string kind;            // spin / rw_write / rw_read
     std::uint32_t owner_tid = 0;  // ...which this thread holds (the next link's tid)
+    std::uint64_t lock_address = 0;
+    std::string held_as;  // write / read
+    std::string evidence;
+    std::optional<GameLockHolderFrame> holder_frame;
+    GameFrameRef caller;  // bucket location for a heap lock
+  };
+  struct Bystander
+  {
+    std::uint32_t tid = 0;
+    std::uint64_t lock_address = 0;
+    std::optional<std::uint64_t> lock_rva;
+    std::string wants;
   };
   bool detected = false;
   std::wstring module;  // the game executable the lock RVAs are in
   std::vector<Link> cycle;
   std::string known_pattern;               // signature id, when one matched
   std::vector<std::uint32_t> pattern_tids;  // the threads it matched, in its order
+  std::string kind;  // cycle / known_pattern / confirmed_cycle
+  std::vector<std::uint32_t> participants;
+  std::vector<Bystander> bystanders;
 };
 
 struct FreezeAnalysisResult

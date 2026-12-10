@@ -271,7 +271,8 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   const CONTEXT& inCtx,
   std::size_t maxFrames,
   StackWalkEnd* outEnd = nullptr,
-  std::vector<std::uint64_t>* outSps = nullptr);
+  std::vector<std::uint64_t>* outSps = nullptr,
+  std::vector<FrameRegisters>* outRegs = nullptr);
 
 }  // namespace skydiag::dump_tool::internal::stackwalk_internal
 
