@@ -785,10 +785,10 @@
         "why_not_certain_ko": "스크립트 로더가 크래시 근처에 있었던 것은 덤프에서 보이지만, 어느 스크립트를 읽고 있었는지는 보이지 않습니다.",
         "why_not_certain_en": "The dump shows the script loader near the crash, but not which script it was reading.",
         "recommendations_ko": [
-          "[알려진 크래시 메커니즘] 최근에 추가하거나 업데이트한 모드와 새로 컴파일한 스크립트(.pex)부터 하나씩 끄거나 이전 파일로 되돌려 보세요. 예외 명령어 줄에 레지스터 값이 글자로 나왔다면, 모드 폴더의 .pex 파일에서 그 글을 찾으면 문제 스크립트를 바로 찾을 수 있습니다. 스크립트를 직접 만든다면 문자열(설명 주석 포함)을 4096바이트보다 짧게 하세요."
+          "[알려진 크래시 메커니즘] 최근에 직접 추가하거나 업데이트한 모드와 새로 컴파일한 스크립트(.pex)가 있다면 그 변경부터 점검하고(이전 파일로 되돌려 봐도 됩니다), 모드팩 기본 상태라면 임의로 끄지 말고 이 리포트를 공유해 보세요. 예외 명령어 줄에 레지스터 값이 글자로 나왔다면, 모드 폴더의 .pex 파일에서 그 글을 찾으면 문제 스크립트를 바로 찾을 수 있습니다. 스크립트를 직접 만든다면 문자열(설명 주석 포함)을 4096바이트보다 짧게 하세요."
         ],
         "recommendations_en": [
-          "[Known crash mechanism] Disable, or roll back to the previous files, the mods you added or updated recently and any script (.pex) compiled anew, one at a time. If the faulting instruction line shows a register value as text, searching the .pex files in the mods' folders for that text finds the script. If you write scripts, keep every string (doc comments too) under 4096 bytes."
+          "[Known crash mechanism] If you recently added or updated mods or compiled scripts (.pex) yourself, check those changes first (rolling back to the previous files is fine); if you are using an unmodified modlist, avoid disabling mods blindly and share this report for help. If the faulting instruction line shows a register value as text, searching the .pex files in the mods' folders for that text finds the script. If you write scripts, keep every string (doc comments too) under 4096 bytes."
         ]
       }
     },
