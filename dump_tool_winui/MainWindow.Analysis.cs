@@ -406,6 +406,7 @@ public sealed partial class MainWindow
 
     private void RenderSummary(AnalysisSummary summary, ResolvedCompanionPaths? companions = null)
     {
+        StopWatchingHelperLog();
         _currentCrashLoggerLogPath = companions is not null
             ? companions.CrashLoggerLogPath
             : MainWindowViewModel.ResolveCrashLoggerLogPath(summary.CrashLoggerLogPath, _vm.CurrentDumpPath, _vm.CurrentOutDir);
@@ -478,6 +479,10 @@ public sealed partial class MainWindow
         }
 
         PopulateTriageEditor(summary);
+        if (_currentHelperLogPath is null && _vm.CurrentDumpPath is { Length: > 0 } dumpPath)
+        {
+            _ = WatchForHelperLogAsync(dumpPath);
+        }
     }
 
     private void RenderPrimaryAnalysis(AnalysisSummary summary)
@@ -554,8 +559,54 @@ public sealed partial class MainWindow
         PlainLeadsBox.Visibility = _vm.PlainLeadItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PlainChecksBox.Visibility = _vm.PlainCheckItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdatePlainDetailsLayout();
+        UpdatePlainDetailsHint();
+    }
+
+    private void UpdatePlainDetailsHint()
+    {
         AdvancedAnalysisCountsText.Text = _vm.PlainDetailsHint;
         AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
+    }
+
+    private async Task WatchForHelperLogAsync(string dumpPath)
+    {
+        using var watch = new CancellationTokenSource();
+        _helperLogWatchCts = watch;
+        try
+        {
+            var token = watch.Token;
+            var path = await Task.Run(() => MainWindowViewModel.WaitForSiblingHelperLogAsync(dumpPath, token), token);
+            if (watch.IsCancellationRequested || path is null)
+            {
+                return;
+            }
+            _currentHelperLogPath = path;
+            UpdateArtifactButtonVisibility();
+            _vm.HasPlainRelatedLogs = true;
+            UpdatePlainDetailsLayout();
+            UpdatePlainDetailsHint();
+        }
+        catch (OperationCanceledException) when (watch.IsCancellationRequested)
+        {
+            // The window closed or the rendered dump changed.
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Watching for the Helper log failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_helperLogWatchCts, watch))
+            {
+                _helperLogWatchCts = null;
+            }
+        }
+    }
+
+    private void StopWatchingHelperLog()
+    {
+        _helperLogWatchCts?.Cancel();
+        _helperLogWatchCts = null;
     }
 
     private void UpdateArtifactButtonVisibility()
@@ -576,6 +627,7 @@ public sealed partial class MainWindow
 
     private void ClearRenderedSummary()
     {
+        StopWatchingHelperLog();
         _vm.ClearSummary();
         SetAnalysisContentVisibility(false);
         CopySummaryButton.IsEnabled = false;
@@ -584,8 +636,7 @@ public sealed partial class MainWindow
         _currentSecondFaultDumpPath = null;
         _currentHelperLogPath = null;
         UpdateArtifactButtonVisibility();
-        AdvancedAnalysisCountsText.Text = _vm.PlainDetailsHint;
-        AutomationProperties.SetHelpText(AdvancedAnalysisToggleButton, AdvancedAnalysisCountsText.Text);
+        UpdatePlainDetailsHint();
         PlainCluesTitleText.Text = _vm.PlainCluesHeading;
         PlainCluesSection.Visibility = PlainLeadsBox.Visibility = PlainChecksBox.Visibility = Visibility.Collapsed;
         UpdatePlainDetailsLayout();

@@ -49,7 +49,7 @@ void PushEventImpl(
 
 }  // namespace
 
-void PackShortText(std::string_view text, skydiag::EventPayload& payload) noexcept
+void PackShortText(std::string_view text, skydiag::EventPayload& payload, bool isUtf8) noexcept
 {
   static_assert(sizeof(payload.b) + sizeof(payload.c) + sizeof(payload.d) == 24);
   char* dst = reinterpret_cast<char*>(&payload.b);
@@ -59,7 +59,13 @@ void PackShortText(std::string_view text, skydiag::EventPayload& payload) noexce
   }
 
   const std::size_t maxBytes = (sizeof(payload.b) + sizeof(payload.c) + sizeof(payload.d)) - 1;
-  const std::size_t copyLen = std::min<std::size_t>(text.size(), maxBytes);
+  std::size_t copyLen = std::min<std::size_t>(text.size(), maxBytes);
+  if (isUtf8 && copyLen < text.size()) {
+    // If the first omitted byte is a UTF-8 continuation, omit its whole character.
+    while (copyLen > 0 && (static_cast<unsigned char>(text[copyLen]) & 0xC0u) == 0x80u) {
+      --copyLen;
+    }
+  }
   std::memcpy(dst, text.data(), copyLen);
   dst[copyLen] = '\0';
 }
@@ -82,7 +88,7 @@ void PushModuleLifecycleEvent(skydiag::EventType type, std::string_view moduleBa
   }
   skydiag::EventPayload payload{};
   payload.a = skydiag::hash::Fnv1a64LowerAscii(moduleBasenameUtf8.substr(0, 63));
-  PackShortText(moduleBasenameUtf8, payload);
+  PackShortText(moduleBasenameUtf8, payload, /*isUtf8=*/true);
   PushEvent(type, payload, sizeof(payload));
 }
 
@@ -111,7 +117,7 @@ void PushFirstChanceExceptionEvent(
 {
   skydiag::EventPayload payload{};
   payload.a = (static_cast<std::uint64_t>(addressBucket) << 32) | static_cast<std::uint64_t>(exceptionCode);
-  PackShortText(moduleBasenameUtf8, payload);
+  PackShortText(moduleBasenameUtf8, payload, /*isUtf8=*/true);
   PushEvent(skydiag::EventType::kFirstChanceException, payload, sizeof(payload));
 }
 

@@ -9,7 +9,7 @@
 
 namespace skydiag::plugin {
 
-void PackShortText(std::string_view text, skydiag::EventPayload& payload) noexcept;
+void PackShortText(std::string_view text, skydiag::EventPayload& payload, bool isUtf8 = false) noexcept;
 
 void PushEvent(
   skydiag::EventType type,

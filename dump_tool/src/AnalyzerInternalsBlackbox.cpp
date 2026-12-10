@@ -277,7 +277,7 @@ BlackboxFreezeSummary BuildBlackboxFreezeSummary(
     switch (static_cast<skydiag::EventType>(event.type)) {
       case skydiag::EventType::kModuleLoad: {
         ++summary.recent_module_loads;
-        const auto moduleName = DecodePackedShortText(event.b, event.c, event.d);
+        const auto moduleName = DecodePackedShortText(event.b, event.c, event.d, /*isUtf8=*/true);
         if (IsActionableModuleName(moduleName)) {
           ++moduleHits[moduleName];
         }
@@ -285,7 +285,7 @@ BlackboxFreezeSummary BuildBlackboxFreezeSummary(
       }
       case skydiag::EventType::kModuleUnload: {
         ++summary.recent_module_unloads;
-        const auto moduleName = DecodePackedShortText(event.b, event.c, event.d);
+        const auto moduleName = DecodePackedShortText(event.b, event.c, event.d, /*isUtf8=*/true);
         if (IsActionableModuleName(moduleName)) {
           ++moduleHits[moduleName];
         }

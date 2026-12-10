@@ -105,6 +105,19 @@ target_include_directories(skydiag_hook_stub_race_tests PRIVATE
 add_test(NAME skydiag_hook_stub_race_tests COMMAND skydiag_hook_stub_race_tests)
 
 if(WIN32)
+  add_executable(skydiag_evidence_summary_rebuild_tests evidence_summary_rebuild_tests.cpp)
+  target_include_directories(skydiag_evidence_summary_rebuild_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src")
+  target_link_libraries(skydiag_evidence_summary_rebuild_tests PRIVATE SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_evidence_summary_rebuild_tests COMMAND skydiag_evidence_summary_rebuild_tests)
+
+  add_executable(skydiag_blackbox_module_text_tests blackbox_module_text_tests.cpp ../plugin/src/Blackbox.cpp)
+  target_include_directories(skydiag_blackbox_module_text_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../plugin/include")
+  target_link_libraries(skydiag_blackbox_module_text_tests PRIVATE SkyrimDiagDumpToolCore)
+  add_test(NAME skydiag_blackbox_module_text_tests COMMAND skydiag_blackbox_module_text_tests)
+
   add_executable(skydiag_crashlogger_search_integration_tests
     crashlogger_search_integration_tests.cpp
   )
