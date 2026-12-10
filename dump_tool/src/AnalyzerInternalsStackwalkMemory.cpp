@@ -1,5 +1,7 @@
 #include "AnalyzerInternalsStackwalkPriv.h"
 
+#include "GameLockWait.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -440,11 +442,15 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   const CONTEXT& inCtx,
   std::size_t maxFrames,
   StackWalkEnd* outEnd,
-  std::vector<std::uint64_t>* outSps)
+  std::vector<std::uint64_t>* outSps,
+  std::vector<FrameRegisters>* outRegs)
 {
   std::vector<std::uint64_t> pcs;
   if (outSps) {
     outSps->clear();
+  }
+  if (outRegs) {
+    outRegs->clear();
   }
   StackWalkEnd end{};
   if (!process || maxFrames == 0) {
@@ -461,6 +467,7 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
   frame.AddrStack.Mode = AddrModeFlat;
 
   g_stackwalkMemView = &mem;
+  bool innerFramesTrusted = true;
   const HANDLE thread = GetCurrentThread();
 
   // The first StackWalk64 call reports the context's own frame; each later
@@ -503,6 +510,16 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
       end = { StackWalkStop::kNonCode, static_cast<std::uint64_t>(pc) };
       break;
     }
+    if (outRegs) {
+      if (!pcs.empty()) {
+        // The initial PC points to the current instruction. Later PCs are return addresses.
+        const auto unwindPc = pcs.size() == 1u ? lastPc : lastPc - 1;
+        innerFramesTrusted = CallerRegistersTrusted(
+          innerFramesTrusted, FindUnwindEntry(process, mem, unwindPc) != nullptr);
+      }
+      outRegs->push_back({ FrameRegistersValid(pc, ctx.Rip, innerFramesTrusted), pc, sp,
+        { ctx.Rbx, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R12, ctx.R13, ctx.R14, ctx.R15 } });
+    }
     pcs.push_back(static_cast<std::uint64_t>(pc));
     if (outSps) {
       // ADR-0039: the frame's stack pointer, where a dispatcher's frame
@@ -515,7 +532,7 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
     // frame without an unwind entry would be unwound by guessing the next
     // stack slot, which yields heap and data addresses rather than callers.
     // (STACKFRAME64::FuncTableEntry is not filled on x64, so look it up.)
-    if (pcs.size() > 1u && FunctionTableAccessFromImages(process, pc) == nullptr) {
+    if (pcs.size() > 1u && FindUnwindEntry(process, mem, pc) == nullptr) {
       end = { StackWalkStop::kNoUnwind, static_cast<std::uint64_t>(pc) };
       break;
     }

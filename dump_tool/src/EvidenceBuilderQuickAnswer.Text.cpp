@@ -13,6 +13,7 @@
 
 #include "CandidateConsensus.h"
 #include "DumpObjects.h"
+#include "GameLockWait.h"
 #include "MainThreadWait.h"
 #include "MinidumpUtil.h"
 #include "Utf.h"
@@ -654,6 +655,21 @@ void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool 
       ? L"The threads waiting on each other are seen directly in the dump, but what made them take the locks in that "
         L"order is not."
       : L"스레드들이 서로를 기다린 것은 덤프에서 직접 보이지만, 무엇 때문에 그 순서로 잠금을 잡게 됐는지는 보이지 않습니다.";
+    const auto& deadlock = r.engine_lock_deadlock;
+    if (deadlock.kind == "confirmed_cycle") {
+      const auto readLink = std::find_if(deadlock.cycle.begin(), deadlock.cycle.end(),
+        [](const auto& link) { return link.evidence == "read_scope" && link.holder_frame.has_value(); });
+      if (readLink != deadlock.cycle.end()) {
+        const auto frame = GameLockHolderFrameText(*readLink->holder_frame);
+        freeze.why_not_certain = en
+          ? L"The lock functions and lock memory show the threads waiting on each other. The lock word keeps no "
+            L"reader identity, so read ownership was inferred from the thread still being inside the function that "
+            L"took the lock (" + frame + L"). The dump does not show what led to that lock order."
+          : L"스레드들이 서로를 기다린 것은 잠금 메모리와 잠금 함수에서 직접 보이지만, 읽기로 쥔 스레드는 잠금 메모리에 "
+            L"남지 않아 그 스레드가 잠금을 잡은 함수 안(" + frame +
+            L")에 있다는 것으로 추정했습니다. 무엇 때문에 그 순서로 잠금을 잡게 됐는지는 보이지 않습니다.";
+      }
+    }
   }
   if (r.modal_dialog_wait.detected) {
     const auto& modal = r.modal_dialog_wait;

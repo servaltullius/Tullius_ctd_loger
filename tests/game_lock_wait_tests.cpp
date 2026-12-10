@@ -3,6 +3,7 @@
 // waits and wait-for cycle (GameLockWait.h), on hand-built memory shaped like
 // the published 1.5.97 captures (FreezeLogger case study, appendix A).
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -417,6 +418,437 @@ void TestThreeThreadCycleAndDeterminism()
     "From the first thread in it, in order");
 }
 
+void TestHeapWindowSelection()
+{
+  const std::array<locks::Window, 1> writable{ { { 0x9000, 0x40 } } };
+  locks::HeapLockWindows windows(writable);
+  locks::HeapRegionCache pages([](std::uint64_t address) -> std::optional<locks::HeapRegion> {
+    const auto base = address & ~0xFFFull;
+    return locks::HeapRegion{ { base, base + 0x1000 }, base, base != 0x6000, base == 0x8000 };
+  });
+  const auto timeRemaining = [] { return true; };
+  const std::array<std::uint64_t, 11> values{
+    0x1004, 0x1008, 0x101C, 0x1020, 0x1024, 0x1031, 0x7004, 0x8004, 0x6004, 0x903C, 0x9000 };
+  windows.AddThread(values, 0x7000, pages, timeRemaining);
+  Require(windows.Windows().size() == 2u, "Only two distinct heap windows");
+  Require(windows.Windows()[0].base == 0x1000 && windows.Windows()[0].size == 16u, "Aligned 16-byte window");
+  Require(windows.Windows()[1].base == 0x1010 && windows.Windows()[1].size == 32u, "A split lock takes 32 bytes");
+  Require(pages.Queries() == 4u, "Query one time per region, skipping unaligned and writable overlap");
+  windows.AddThread(values, 0x7000, pages, timeRemaining);
+  Require(pages.Queries() == 4u && windows.Windows().size() == 2u, "Deduplicate across threads");
+
+  locks::HeapLockWindows many(std::span<const locks::Window>{});
+  for (std::uint64_t thread = 0; thread < 9; ++thread) {
+    std::vector<std::uint64_t> addresses;
+    for (std::uint64_t i = 0; i < 40; ++i) {
+      addresses.push_back(0x100000 + thread * 0x1000 + i * 0x20 + 0xC);
+    }
+    many.AddThread(addresses, 0, pages, timeRemaining);
+    if (thread == 0) {
+      Require(many.Windows().size() == 32u, "Per-thread cap");
+    }
+  }
+  std::size_t size = 0;
+  for (const auto& window : many.Windows()) {
+    size += window.size;
+  }
+  Require(many.Windows().size() == 256u && size == 8192u && many.BudgetReached(), "Total window and byte caps");
+
+  std::size_t queries = 0;
+  locks::HeapRegionCache full([&](std::uint64_t address) -> std::optional<locks::HeapRegion> {
+    ++queries;
+    return locks::HeapRegion{ { address, address + 0x1000 }, address, false, false };
+  });
+  for (std::uint64_t i = 0; i <= locks::kMaxHeapQueries; ++i) {
+    full.Find(0x200000 + 0x1000 * i);
+  }
+  Require(full.BudgetReached() && queries == 1024u && full.Queries() == queries && full.Find(0x200010),
+    "Query cap, with the cache still usable");
+}
+
+void TestHeapWindowPerThreadCapDoesNotSetBudgetReached()
+{
+  locks::HeapLockWindows windows(std::span<const locks::Window>{});
+  locks::HeapRegionCache pages([](std::uint64_t) -> std::optional<locks::HeapRegion> {
+    return locks::HeapRegion{ { 0x1000, 0x2000 }, 0x1000, true, false };
+  });
+  std::array<std::uint64_t, locks::kMaxHeapWindowsPerThread + 1> values{};
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    values[i] = 0x1000 + i * locks::kHeapWindowBytes;
+  }
+  const auto timeRemaining = [] { return true; };
+  windows.AddThread(values, 0x3000, pages, timeRemaining);
+  Require(windows.Windows().size() == locks::kMaxHeapWindowsPerThread && !windows.BudgetReached(),
+    "A per-thread heap cap does not exhaust the global budget");
+  windows.AddThread(std::span{ values }.last(1), 0x3000, pages, timeRemaining);
+  Require(windows.Windows().size() == values.size() && !windows.BudgetReached(),
+    "The next thread can still contribute a heap window");
+}
+
+void TestHeapWindowDeadline()
+{
+  const std::array<std::uint64_t, 1> values{ 0x2000 };
+  bool timeRemaining = true;
+  locks::HeapRegionCache pages([&](std::uint64_t) -> std::optional<locks::HeapRegion> {
+    timeRemaining = false;  // the query finishes after the deadline
+    return locks::HeapRegion{ { 0x2000, 0x3000 }, 0x2000, true, false };
+  });
+  locks::HeapLockWindows windows(std::span<const locks::Window>{});
+  windows.AddThread(values, 0x4000, pages, [&] { return timeRemaining; });
+  Require(pages.Queries() == 1u && windows.Windows().empty() && windows.BudgetReached(),
+    "A region query that finishes after the deadline cannot add a heap window");
+}
+
+void TestHeapWindowDeadlineBetweenRegions()
+{
+  const std::array<std::uint64_t, 1> values{ 0x200C };
+  bool timeRemaining = true;
+  locks::HeapRegionCache pages([&](std::uint64_t) -> std::optional<locks::HeapRegion> {
+    timeRemaining = false;
+    return locks::HeapRegion{ { 0x2000, 0x2010 }, 0x2000, true, false };
+  });
+  locks::HeapLockWindows windows(std::span<const locks::Window>{});
+  windows.AddThread(values, 0x4000, pages, [&] { return timeRemaining; });
+  Require(pages.Queries() == 1u && windows.Windows().empty() && windows.BudgetReached(),
+    "A deadline that prevents checking the next region skips the window");
+}
+
+using namespace skydiag::dump_tool;
+
+constexpr std::uint64_t kHeapRead = 0x250000020ull;
+constexpr std::uint64_t kHeapWrite = 0x250000100ull;
+constexpr std::uint64_t kReadFn = 0x2000;
+constexpr std::uint64_t kWriteFn = 0x2100;
+constexpr std::uint64_t kScopeFn = 0x2200;
+constexpr std::uint64_t kUnlistedFn = 0x2300;
+constexpr std::size_t kScopeAcquire = 1;
+constexpr std::uint64_t kScopeReturn = 7;
+constexpr std::array<std::uint64_t, 4> kFunctionOffsets{ kReadFn, kWriteFn, kScopeFn, kUnlistedFn };
+
+GameLockThreadInput VerifiedSleeper(
+  std::uint32_t tid, std::uint64_t site, std::uint64_t waited, std::uint64_t readHeld = 0)
+{
+  std::vector<std::uint64_t> frames{ site, 0x3000 + tid };
+  if (readHeld != 0) {
+    frames.push_back(kScopeFn + kScopeReturn);
+  }
+  auto input = Sleeper(tid, std::move(frames), {});
+  for (const auto& frame : input.top_frames) {
+    input.frame_registers.push_back({ true, frame.pc, 0, {} });
+  }
+  input.frame_registers[3].regs[3] = waited;
+  if (readHeld != 0) {
+    input.frame_registers.back().regs[0] = readHeld;
+  }
+  return input;
+}
+
+struct ConfirmedWaitFixture
+{
+  std::array<std::array<std::uint8_t, 8>, 4> code{ {
+    { 0x01, 0x02, 0x03, 0x04 },
+    { 0x21, 0x22, 0x23, 0x24 },
+    { 0x90, 0xE8, 0, 0, 0, 0, 0x90, 0x90 },
+    { 0xA1, 0xA2, 0xA3, 0xA4 },
+  } };
+  std::array<VerifiedLockFunction, 3> table{
+    { { VerifiedLockFunctionKind::kLockRead, 100, code[0].size(), Fnv1a64(code[0].data(), code[0].size()), 3, 2 },
+      { VerifiedLockFunctionKind::kLockWrite, 101, code[1].size(), Fnv1a64(code[1].data(), code[1].size()), 3, 2 },
+      { VerifiedLockFunctionKind::kReadScope, 102, code[2].size(), 0, 0, kScopeReturn, kScopeAcquire } } };
+  std::array<std::size_t, 4> sizes{ code[0].size(), code[1].size(), code[2].size(), code[3].size() };
+  std::array<int, 4> codeReads{};
+  Memory words{ { { kHeapRead, { 0, 1 } }, { kHeapWrite, { 10, 0x80000001 } } } };
+  std::vector<GameLockThreadInput> threads{
+    VerifiedSleeper(10, kWriteFn + 2, kHeapRead),
+    VerifiedSleeper(20, kReadFn + 2, kHeapWrite, kHeapRead),
+    VerifiedSleeper(30, kReadFn + 2, kHeapWrite),
+  };
+  std::vector<std::uint32_t> tids{ 10, 20, 30 };
+
+  ConfirmedWaitFixture() { SetScopeCallTarget(kReadFn); }
+
+  void SetScopeCallTarget(std::uint64_t target)
+  {
+    const auto displacement = static_cast<std::int32_t>(target) - static_cast<std::int32_t>(kScopeFn + kScopeAcquire + 5);
+    std::memcpy(code[2].data() + kScopeAcquire + 1, &displacement, sizeof(displacement));
+    table[2].fnv1a64 = Fnv1a64(code[2].data(), code[2].size());
+  }
+
+  GameLockImage Image()
+  {
+    GameLockImage image{};
+    image.module = L"SkyrimSE.exe";
+    image.base = kBase;
+    image.end = kDataEnd;
+    image.function_range = [this](std::uint64_t pc) -> std::optional<locks::AddressRange> {
+      for (std::size_t i = 0; i < kFunctionOffsets.size(); ++i) {
+        const auto start = kBase + kFunctionOffsets[i];
+        if (start <= pc && pc < start + sizes[i]) {
+          return locks::AddressRange{ start, start + sizes[i] };
+        }
+      }
+      return std::nullopt;
+    };
+    image.function_id = [this](std::uint64_t start) -> std::optional<std::uint64_t> {
+      for (std::size_t i = 0; i < table.size(); ++i) {
+        if (start == kBase + kFunctionOffsets[i]) {
+          return table[i].id;
+        }
+      }
+      return std::nullopt;
+    };
+    return image;
+  }
+
+  DumpMemoryReader Reader()
+  {
+    return [this](std::uint64_t address, void* dst, std::size_t size) {
+      for (std::size_t i = 0; i < kFunctionOffsets.size(); ++i) {
+        if (address == kBase + kFunctionOffsets[i] && size == code[i].size()) {
+          ++codeReads[i];
+          std::memcpy(dst, code[i].data(), size);
+          return true;
+        }
+      }
+      return words(address, dst, size);
+    };
+  }
+
+  std::vector<GameLockWaitThread> Waits()
+  {
+    auto image = Image();
+    auto read = Reader();
+    GameLockFunctionMatcher match(image, read, table);
+    return FindConfirmedGameLockWaits(threads, image, match, read, tids);
+  }
+};
+
+void TestMissingInnermostUnwind()
+{
+  ConfirmedWaitFixture fixture;
+  // A return address guessed from the innermost frame leaves the outer PC
+  // plausible, but the register was never restored.
+  auto& waitFrame = fixture.threads[0].frame_registers[3];
+  bool trusted = CallerRegistersTrusted(true, false);
+  trusted = CallerRegistersTrusted(trusted, true);
+  trusted = CallerRegistersTrusted(trusted, true);
+  waitFrame.valid = FrameRegistersValid(waitFrame.pc, waitFrame.pc, trusted);
+  Require(!FindConfirmedEngineLockCycle(fixture.Waits()).detected,
+    "Missing innermost unwind data cannot supply a confirmed wait");
+}
+
+void TestReadScopeAcquisition()
+{
+  const auto requireNoReader = [](auto change, const char* message) {
+    ConfirmedWaitFixture fixture;
+    // Both sides still have verified wait functions even if the separate
+    // acquisition body changes, so the scope proof decides the cycle.
+    fixture.threads[1] = VerifiedSleeper(20, kWriteFn + 2, kHeapWrite, kHeapRead);
+    Require(FindConfirmedEngineLockCycle(fixture.Waits()).detected, "An intact acquisition closes the control cycle");
+    change(fixture);
+    const auto waits = fixture.Waits();
+    Require(waits.size() >= 2u && waits[0].tid == 10u && waits[1].tid == 20u, "The two verified wait sites are intact");
+    Require(waits[0].confirmed_candidates.empty() && !FindConfirmedEngineLockCycle(waits).detected, message);
+  };
+  requireNoReader([](auto& fixture) { fixture.code[0][0] ^= 0xFF; },
+    "A changed acquisition body cannot prove read ownership");
+  requireNoReader([](auto& fixture) { fixture.SetScopeCallTarget(kReadFn + 1); },
+    "An acquisition call into the middle of a verified function cannot prove read ownership");
+  requireNoReader([](auto& fixture) { fixture.SetScopeCallTarget(kUnlistedFn); },
+    "A call to an unlisted acquisition function cannot prove read ownership");
+}
+
+void TestKoreanNumericBatchim()
+{
+  constexpr std::array<bool, 10> digits{ true, true, false, true, false, false, true, true, true, false };
+  for (std::size_t digit = 0; digit < digits.size(); ++digit) {
+    Require(KoreanNumericHasBatchim(static_cast<wchar_t>(L'0' + digit)) == digits[digit],
+      "Korean final consonant for each digit");
+  }
+  for (const auto letter : std::wstring_view(L"abcdefABCDEF")) {
+    Require(!KoreanNumericHasBatchim(letter), "Korean final consonant for hex letters");
+  }
+}
+
+void TestConfirmedCycle()
+{
+  constexpr std::uint8_t hello[]{ 'h', 'e', 'l', 'l', 'o' };
+  Require(Fnv1a64(hello, sizeof(hello)) == 0xA430D84680AABD0Bull, "FNV-1a 64 for hello");
+  Require(CallerRegistersTrusted(true, true), "An inner function table preserves register trust");
+  const bool innerTrusted = CallerRegistersTrusted(true, false);
+  Require(!FrameRegistersValid(7, 7, innerTrusted) && !CallerRegistersTrusted(innerTrusted, true),
+    "A missing inner function table invalidates outer registers");
+  Require(!FrameRegistersValid(7, 9, true), "The context's RIP must match the frame PC");
+
+  ConfirmedWaitFixture fixture;
+  const auto waits = fixture.Waits();
+  Require(waits.size() == 3u && waits[0].wait_lock.known && waits[0].wait_lock.register_name == "RDI" &&
+            waits[0].wait_lock.state == "read" && waits[0].wait_lock.caller.offset == 0x300A,
+    "A confirmed heap wait uses the recovered register and its caller");
+  const auto deadlock = FindConfirmedEngineLockCycle(waits);
+  Require(deadlock.detected && deadlock.kind == "confirmed_cycle" && deadlock.cycle.size() == 2u &&
+            deadlock.participants == std::vector<std::uint32_t>{ 10, 20 } && deadlock.bystanders.size() == 1u,
+    "Two participants and one bystander");
+  const auto& first = deadlock.cycle[0];
+  Require(first.tid == 10u && first.owner_tid == 20u && first.held_as == "read" && first.evidence == "read_scope" &&
+            first.lock_address == kHeapRead && !first.lock_rva && first.holder_frame &&
+            first.holder_frame->id == 102 && first.holder_frame->id_offset == kScopeReturn,
+    "Read ownership comes from the scope frame");
+  const auto& second = deadlock.cycle[1];
+  Require(second.tid == 20u && second.owner_tid == 10u && second.held_as == "write" && second.evidence == "lock_word" &&
+            second.lock_address == kHeapWrite && !second.holder_frame,
+    "Write ownership comes from the lock word");
+  Require(deadlock.bystanders[0].tid == 30u && deadlock.bystanders[0].lock_address == kHeapWrite &&
+            deadlock.bystanders[0].wants == "read",
+    "The third thread waits for the writer outside the cycle");
+  Require(fixture.codeReads == std::array{ 1, 1, 1, 0 }, "One hash per function start");
+
+  auto bucket = deadlock;
+  bucket.module = L"SkyrimSE.exe";
+  bucket.cycle[1].caller.module = L"Example.dll";
+  const auto key = ComputeHangBucketKey("v=1|kind=engine_lock_deadlock|locks=heap:example.dll+0x3014,heap:skyrimse.exe+0x300a");
+  Require(ComputeConfirmedEngineLockBucketKey(bucket) == key, "Heap buckets use the normalized call sites");
+  bucket.cycle[0].lock_address += 0x100000;
+  std::reverse(bucket.cycle.begin(), bucket.cycle.end());
+  Require(ComputeConfirmedEngineLockBucketKey(bucket) == key, "Heap addresses and ordering do not change the bucket");
+  bucket.cycle[0].lock_rva = 0x5050;
+  Require(ComputeConfirmedEngineLockBucketKey(bucket) == ComputeHangBucketKey(
+            "v=1|kind=engine_lock_deadlock|locks=heap:skyrimse.exe+0x300a,skyrimse.exe+0x5050"),
+    "An image lock retains its executable RVA");
+}
+
+void TestUnconfirmedCycles()
+{
+  const auto requireNoCycle = [](auto alter, const char* message) {
+    ConfirmedWaitFixture fixture;
+    alter(fixture);
+    Require(!FindConfirmedEngineLockCycle(fixture.Waits()).detected, message);
+  };
+  requireNoCycle([](auto& f) { ++f.table[1].fnv1a64; }, "Hash mismatch");
+  requireNoCycle([](auto& f) { ++f.sizes[1]; }, "Size mismatch");
+  requireNoCycle([](auto& f) { ++f.table[1].return_offset; }, "Return offset mismatch");
+  requireNoCycle([](auto& f) { f.threads[0].frame_registers[3].valid = false; }, "Wait register invalid");
+  requireNoCycle([](auto& f) { f.threads[1].frame_registers.back().valid = false; }, "Scope register invalid");
+  requireNoCycle([](auto& f) { f.words.words.erase(kHeapWrite); }, "Lock word missing");
+  requireNoCycle([](auto& f) { f.words.words[kHeapWrite].first = 0; }, "Missing writer after setting the write flag");
+  requireNoCycle([](auto& f) { f.threads[2] = VerifiedSleeper(30, kReadFn + 2, kHeapWrite, kHeapRead); },
+    "Two proved readers with count one invalidate the claim");
+  requireNoCycle([](auto& f) { f.threads[0] = VerifiedSleeper(10, kReadFn + 2, kHeapRead); },
+    "A reader cannot wait on a read-held lock");
+  requireNoCycle([](auto& f) {
+    f.threads[0] = VerifiedSleeper(10, kWriteFn + 2, kHeapRead, kHeapRead);
+    f.words.words[kHeapRead].second = 2;
+  }, "Self read ownership suppresses all edges for that wait");
+  requireNoCycle([](auto& f) { f.threads.erase(f.threads.begin()); }, "The writer is not waiting");
+  requireNoCycle([](auto& f) { f.words.words[kHeapWrite].first = 20; }, "Self write ownership has no edge");
+  requireNoCycle([](auto& f) { f.words.words[kHeapWrite] = { 0, 0 }; }, "A free lock has no edge");
+
+  ConfirmedWaitFixture fixture;
+  fixture.words.words[kHeapWrite] = { 0, 0 };
+  auto waits = fixture.Waits();
+  waits[1].candidates = { { L"RBX", kLockA - kBase, "spin", 10, 1, true } };
+  Require(FindEngineLockCycle(waits).empty() && !FindConfirmedEngineLockCycle(waits).detected,
+    "Stack values and confirmed edges never close the same cycle");
+}
+
+void TestConfirmedParticipantsAndPrecedence()
+{
+  ConfirmedWaitFixture fixture;
+  fixture.threads.push_back(VerifiedSleeper(40, kReadFn + 2, kHeapWrite + 8));
+  fixture.threads.push_back(VerifiedSleeper(50, kReadFn + 2, kHeapWrite + 16));
+  fixture.tids.insert(fixture.tids.end(), { 40, 50 });
+  fixture.words.words[kHeapWrite + 8] = { 50, 0x80000001 };
+  fixture.words.words[kHeapWrite + 16] = { 40, 0x80000001 };
+  auto deadlock = FindConfirmedEngineLockCycle(fixture.Waits());
+  Require(deadlock.participants == std::vector<std::uint32_t>{ 10, 20, 40, 50 } && deadlock.bystanders.size() == 1u,
+    "Both cycles are participants; only the third thread is a bystander");
+
+  fixture.threads[3] = VerifiedSleeper(40, kReadFn + 2, kHeapWrite, kHeapRead);
+  fixture.words.words[kHeapRead].second = 2;
+  deadlock = FindConfirmedEngineLockCycle(fixture.Waits());
+  Require(deadlock.cycle.size() == 2u && deadlock.participants == std::vector<std::uint32_t>{ 10, 20, 40 },
+    "Every thread in the strongly connected component participates");
+
+  auto image = fixture.Image();
+  image.writable = { { kDataBegin, kDataEnd } };
+  fixture.threads[0].roots.emplace_back(L"RBX", kLockA);
+  fixture.threads[1].roots.emplace_back(L"RBX", kLockB);
+  fixture.words.words[kLockA] = { 20, 1 };
+  fixture.words.words[kLockB] = { 10, 1 };
+  auto read = fixture.Reader();
+  AnalysisResult result{};
+  result.game_lock_waits = FindGameLockWaits(fixture.threads, image, read, fixture.tids);
+  result.engine_lock_deadlock.cycle = FindEngineLockCycle(result.game_lock_waits);
+  Require(result.engine_lock_deadlock.cycle.size() == 2u, "An ADR-0021 cycle is available");
+  result.engine_lock_deadlock.kind = "cycle";
+  result.engine_lock_deadlock.detected = true;
+  const auto counts = fixture.codeReads;
+  GameLockFunctionMatcher functions(image, read, fixture.table);
+  ApplyConfirmedGameLockWaits(fixture.threads, image, functions, read, fixture.tids, result);
+  Require(result.engine_lock_deadlock.kind == "cycle" && result.engine_lock_deadlock.cycle[0].lock_rva == kLockA - kBase &&
+            !result.game_lock_waits[0].wait_lock.known && fixture.codeReads == counts,
+    "A legacy result wins without running the confirmed graph");
+}
+
+void TestConfirmedWaitsWithoutCyclePreserveLegacyWaits()
+{
+  ConfirmedWaitFixture fixture;
+  fixture.words.words[kHeapRead] = { 0, 0 };
+  fixture.words.words[kLockA] = { 10, 1 };
+  fixture.threads[1].roots.emplace_back(L"RBX", kLockA);
+  auto image = fixture.Image();
+  image.writable = { { kDataBegin, kDataEnd } };
+  const auto read = fixture.Reader();
+  const std::vector legacyInputs{ fixture.threads[1] };
+  const auto legacy = FindGameLockWaits(legacyInputs, image, read, fixture.tids);
+  const auto confirmed = fixture.Waits();
+  Require(legacy.size() == 1u && legacy[0].candidates.size() == 1u &&
+            confirmed.size() == 3u && !confirmed[1].confirmed_candidates.empty() &&
+            !FindConfirmedEngineLockCycle(confirmed).detected,
+    "The fixture has a legacy candidate and verified contention without a cycle");
+
+  AnalysisResult result{};
+  result.game_lock_waits = legacy;
+  GameLockFunctionMatcher functions(image, read, fixture.table);
+  ApplyConfirmedGameLockWaits(fixture.threads, image, functions, read, fixture.tids, result);
+  const auto& waits = result.game_lock_waits;
+  Require(!result.engine_lock_deadlock.detected && waits.size() == legacy.size() &&
+            waits[0].tid == legacy[0].tid && !waits[0].lock_only_thread &&
+            !waits[0].wait_lock.known && waits[0].confirmed_candidates.empty() &&
+            waits[0].candidates.size() == 1u && waits[0].candidates[0].rva == legacy[0].candidates[0].rva,
+    "Verified contention without a cycle leaves the legacy waits unchanged");
+}
+
+void TestConfirmedCycleAddsOnlyParticipantsAndBystanders()
+{
+  ConfirmedWaitFixture fixture;
+  constexpr auto unrelatedLock = kHeapWrite + 8;
+  fixture.threads.push_back(VerifiedSleeper(40, kReadFn + 2, unrelatedLock));
+  fixture.tids.insert(fixture.tids.end(), { 40, 50 });
+  fixture.words.words[unrelatedLock] = { 50, 0x80000001 };
+  const auto confirmed = fixture.Waits();
+  Require(confirmed.size() == 4u && confirmed.back().confirmed_candidates.size() == 1u &&
+            confirmed.back().confirmed_candidates[0].owner_tid == 50,
+    "The unrelated thread has a verified edge to another lock holder");
+
+  auto image = fixture.Image();
+  const auto read = fixture.Reader();
+  const std::vector legacyInputs{ fixture.threads[0] };
+  AnalysisResult result{};
+  result.game_lock_waits = FindGameLockWaits(legacyInputs, image, read, fixture.tids);
+  GameLockFunctionMatcher functions(image, read, fixture.table);
+  ApplyConfirmedGameLockWaits(fixture.threads, image, functions, read, fixture.tids, result);
+  const auto& waits = result.game_lock_waits;
+  Require(result.engine_lock_deadlock.participants == std::vector<std::uint32_t>{ 10, 20 } &&
+            result.engine_lock_deadlock.bystanders.size() == 1u && result.engine_lock_deadlock.bystanders[0].tid == 30,
+    "The cycle has two participants and one bystander");
+  Require(waits.size() == 3u && waits[0].tid == 10 && waits[1].tid == 20 && waits[2].tid == 30,
+    "The unrelated verified wait is not added to the cycle's waits");
+  Require(!waits[0].lock_only_thread && waits[0].wait_lock.known && waits[1].lock_only_thread &&
+            waits[1].wait_lock.known && waits[2].lock_only_thread && waits[2].wait_lock.known,
+    "A participant is merged into a legacy wait and the other participant and bystander are added");
+}
+
 }  // namespace
 
 int main()
@@ -430,6 +862,18 @@ int main()
     TestNoCycle();
     TestOnlyDelayWaitsUnderGameCode();
     TestThreeThreadCycleAndDeterminism();
+    TestHeapWindowSelection();
+    TestHeapWindowDeadline();
+    TestKoreanNumericBatchim();
+    TestConfirmedCycle();
+    TestMissingInnermostUnwind();
+    TestReadScopeAcquisition();
+    TestUnconfirmedCycles();
+    TestConfirmedParticipantsAndPrecedence();
+    TestConfirmedWaitsWithoutCyclePreserveLegacyWaits();
+    TestConfirmedCycleAddsOnlyParticipantsAndBystanders();
+    TestHeapWindowPerThreadCapDoesNotSetBudgetReached();
+    TestHeapWindowDeadlineBetweenRegions();
   } catch (const std::exception&) {
     return 1;
   }

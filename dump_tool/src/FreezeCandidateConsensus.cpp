@@ -228,7 +228,17 @@ void AddEngineLockDeadlockReasons(
 {
   const bool en = language == i18n::Language::kEnglish;
   const std::wstring tids = JoinThreadIds(EngineLockDeadlockThreads(deadlock));
-  if (!deadlock.cycle.empty()) {
+  if (deadlock.kind == "confirmed_cycle") {
+    result->primary_reasons.push_back(DescribeConfirmedEngineLockCycle(deadlock, en));
+    result->primary_reasons.push_back(en
+      ? L"The waits were verified using the lock functions and the dump's lock words."
+      : L"확인된 잠금 함수와 덤프의 잠금 워드에서 대기 근거를 읽었음.");
+    if (std::any_of(deadlock.cycle.begin(), deadlock.cycle.end(), [](const auto& link) { return link.held_as == "read"; })) {
+      result->primary_reasons.push_back(en
+        ? L"Read ownership was inferred from the frame of a function that still held the lock."
+        : L"읽기 보유는 잠금을 쥔 함수 프레임에서 추정했음.");
+    }
+  } else if (!deadlock.cycle.empty()) {
     result->primary_reasons.push_back(en
       ? (L"Game threads " + tids + L" were each waiting in the game engine for a lock another of them held: " +
           DescribeEngineLockCycle(deadlock, en))

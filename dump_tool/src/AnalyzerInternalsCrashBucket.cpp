@@ -1,6 +1,7 @@
 #include "AnalyzerInternals.h"
 
 #include "Bucket.h"
+#include "GameLockWait.h"
 
 #include <algorithm>
 #include <optional>
@@ -69,11 +70,15 @@ void ComputeCrashBucket(AnalysisResult& out)
 {
   if (out.engine_lock_deadlock.detected) {
     const auto& deadlock = out.engine_lock_deadlock;
+    out.crash_bucket_version = 3;
+    if (deadlock.kind == "confirmed_cycle") {
+      out.crash_bucket_key = ComputeConfirmedEngineLockBucketKey(deadlock);
+      return;
+    }
     std::vector<std::uint64_t> locks;
     for (const auto& link : deadlock.cycle) {
-      locks.push_back(link.lock_rva);
+      locks.push_back(link.lock_rva.value_or(0));
     }
-    out.crash_bucket_version = 3;
     out.crash_bucket_key =
       ComputeEngineLockBucketKey("engine_lock_deadlock", deadlock.module, std::move(locks), deadlock.known_pattern);
     return;

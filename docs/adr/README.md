@@ -48,3 +48,4 @@ ADR index:
 - `0043-check-recovery-before-crash-dump.md`
 - `0044-crash-logger-freeze-dump-exceptions.md`
 - `0045-crash-logger-own-thread-faults.md`
+- `0046-heap-rw-lock-deadlocks.md`

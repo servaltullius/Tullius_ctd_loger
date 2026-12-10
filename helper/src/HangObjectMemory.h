@@ -51,13 +51,14 @@ std::uint64_t GameDelayStubAddress(HANDLE process);
 
 // The engine-lock windows for the game threads waiting in a delay (their
 // dump contexts): the image header, then aligned windows of the image's
-// writable data around their non-volatile registers and stack top. Only
-// committed, readable pages; nothing is read after `deadline`.
+// writable data around their non-volatile registers and stack top. Then
+// keep heap windows from both groups (game threads first).
 std::vector<ExtraDumpMemory> CollectGameLockMemory(
   HANDLE process,
   const std::vector<CONTEXT>& delayThreads,
   std::chrono::steady_clock::time_point deadline,
-  DumpObjectMemoryStats& stats);
+  DumpObjectMemoryStats& stats,
+  const std::vector<CONTEXT>& otherDelayThreads = {});
 
 // Fed by the dump writer's thread callbacks with the contexts it captured, so
 // the objects match the registers the dump holds; read once, in the order of
@@ -75,7 +76,7 @@ public:
   // the writer reports them waiting in the delay stub (0: no lock windows).
   void EnableGameLocks(std::vector<std::uint32_t> gameThreads, std::uint64_t delayStub);
 
-  // A thread that was not selected is ignored.
+  // Record selected object contexts and contexts in the delay stub.
   void OnThreadContext(DWORD tid, const CONTEXT& context);
   // Reads the objects (the first call only) and returns their ranges, merged.
   const std::vector<ExtraDumpMemory>& Collect();
