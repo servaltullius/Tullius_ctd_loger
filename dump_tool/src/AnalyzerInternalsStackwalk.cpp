@@ -816,7 +816,7 @@ bool TryComputeStackwalkSuspects(
     }
     if (nullJumpPc) {
       pcs.insert(pcs.begin(), *nullJumpPc);
-      if (!sps.empty()) {
+      if (!sps.empty() && excCtx) {
         sps.insert(sps.begin(), excCtx->Rsp);
       }
     }
