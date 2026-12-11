@@ -26,6 +26,7 @@
 #include "HelperRuntimeTestUtils.h"
 #include "EtwCapture.h"
 #include "IncidentManifest.h"
+#include "ProcessUtil.h"
 #include "RetentionWorker.h"
 #include "SkyrimDiagHandle.h"
 #include "SkyrimDiagProtocol.h"
@@ -42,6 +43,7 @@ using skydiag::helper::internal::LaunchDeferredViewersAfterExit;
 using skydiag::helper::internal::MaybeStopPendingCrashEtwCapture;
 using skydiag::helper::internal::NoteCrashLoggerThreadDumpHotkeyPressed;
 using skydiag::helper::internal::PendingCrashEtwCapture;
+using skydiag::helper::internal::QuoteArg;
 using skydiag::helper::internal::ShutdownRetentionWorker;
 using skydiag::helper::internal::StopEtwCaptureToPath;
 using skydiag::helper::internal::CrashSummaryInfo;
@@ -54,6 +56,7 @@ using skydiag::helper::internal::WriteTextFileUtf8;
 using skydiag::helper::internal::WriteWerFallbackHint;
 using skydiag::tests::runtime::AssertContains;
 using skydiag::tests::runtime::ChildProcess;
+using skydiag::tests::runtime::CurrentExecutablePath;
 using skydiag::tests::runtime::FileExists;
 using skydiag::tests::runtime::FindSingleFileByPrefix;
 using skydiag::tests::runtime::LaunchSleepingChildProcess;
@@ -61,20 +64,15 @@ using skydiag::tests::runtime::MakeAttachedProcessForChild;
 using skydiag::tests::runtime::MakeSharedLayout;
 using skydiag::tests::runtime::MakeTempDir;
 using skydiag::tests::runtime::MakeTestConfig;
+using skydiag::tests::runtime::ParkedGame;
 using skydiag::tests::runtime::ReadAllTextUtf8;
+using skydiag::tests::runtime::RemoteParkedThread;
 using skydiag::tests::runtime::Require;
 using skydiag::tests::runtime::TerminateChildProcess;
+using skydiag::tests::runtime::TryRunParkedGame;
 using skydiag::tests::runtime::WriteAllTextUtf8;
 
 namespace {
-
-std::wstring QuoteArg(std::wstring_view value)
-{
-  std::wstring quoted = L"\"";
-  quoted.append(value);
-  quoted += L"\"";
-  return quoted;
-}
 
 HANDLE LaunchDelayedArtifactWriter(const std::filesystem::path& artifactPath)
 {
@@ -104,17 +102,6 @@ HANDLE LaunchDelayedArtifactWriter(const std::filesystem::path& artifactPath)
     "CreateProcessW for delayed artifact writer failed");
   CloseHandle(process.hThread);
   return process.hProcess;
-}
-
-std::filesystem::path CurrentExecutablePath()
-{
-  std::vector<wchar_t> exePath(32768, L'\0');
-  const DWORD length = GetModuleFileNameW(
-    nullptr,
-    exePath.data(),
-    static_cast<DWORD>(exePath.size()));
-  Require(length > 0 && length < exePath.size(), "GetModuleFileNameW failed");
-  return std::filesystem::path(std::wstring(exePath.data(), length));
 }
 
 void TestCleanExitEvidenceWriteFailureDoesNotClaimSuccess()
@@ -4224,128 +4211,6 @@ namespace {
 
 namespace second = skydiag::second_fault;
 
-constexpr std::wstring_view kParkedGameMode = L"--parked-game";
-
-struct ParkedGameThreadIds
-{
-  DWORD faultA;
-  DWORD faultB;
-};
-
-int RunParkedGame(const std::wstring& mappingName)
-{
-  const skydiag::UniqueHandle mapping(OpenFileMappingW(FILE_MAP_WRITE, FALSE, mappingName.c_str()));
-  const skydiag::UniqueHandle ready(
-    OpenEventW(EVENT_MODIFY_STATE, FALSE, (mappingName + L"_Ready").c_str()));
-  Require(mapping && ready, "Open the parked game's startup objects");
-  const skydiag::tests::runtime::ParkedThread faultA;
-  const skydiag::tests::runtime::ParkedThread faultB;
-  auto* ids = static_cast<ParkedGameThreadIds*>(
-    MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(ParkedGameThreadIds)));
-  Require(ids != nullptr, "Map the parked game's thread IDs for writing");
-  *ids = {faultA.tid(), faultB.tid()};
-  UnmapViewOfFile(ids);
-  // Reaching the child entry point and parking both threads lets the loader
-  // settle before the first dump, which can otherwise fail with ERROR_PARTIAL_COPY.
-  Require(SetEvent(ready.get()) != FALSE, "Signal that both game threads are parked");
-  Sleep(INFINITE);
-  return 0;
-}
-
-class ParkedGame
-{
-public:
-  ParkedGame()
-  {
-    // Harnesses run one at a time in each test process. The startup objects
-    // pass the thread IDs without inheriting CTest's stdout/stderr pipes.
-    const std::wstring mappingName = L"Local\\SkyrimDiagParkedGame_" + std::to_wstring(GetCurrentProcessId());
-    const std::wstring readyName = mappingName + L"_Ready";
-    const skydiag::UniqueHandle mapping(
-      CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(ids), mappingName.c_str()));
-    const DWORD mappingError = GetLastError();
-    const skydiag::UniqueHandle ready(CreateEventW(nullptr, TRUE, FALSE, readyName.c_str()));
-    const DWORD readyError = GetLastError();
-    Require(mapping && ready, "Create the parked game's startup objects");
-    // Objects an overlapping harness still holds would hand over its child's
-    // thread IDs: its ready event is already set.
-    Require(mappingError != ERROR_ALREADY_EXISTS && readyError != ERROR_ALREADY_EXISTS,
-      "The parked game's startup objects are not shared with another harness");
-
-    Require(job_ != nullptr, "CreateJobObjectW for the parked game failed");
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    Require(SetInformationJobObject(job_.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) != FALSE,
-      "Set the parked game's job to terminate on close");
-
-    const auto executable = CurrentExecutablePath();
-    std::wstring command = QuoteArg(executable.wstring()) + L" " + std::wstring(kParkedGameMode) + L" " + mappingName;
-    STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb = sizeof(startup);
-    SIZE_T attributeBytes = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
-    std::vector<std::byte> attributeStorage(attributeBytes);
-    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
-    Require(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributeBytes) != FALSE,
-      "Initialize the parked game's process attributes");
-    // Assign the job during creation so even a parent killed during startup
-    // leaves no game process behind.
-    HANDLE jobs[] = {job_.get()};
-    Require(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-      jobs, sizeof(jobs), nullptr, nullptr) != FALSE, "Set the parked game's job attribute");
-    const BOOL created = CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
-      EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &startup.StartupInfo, &child.pi);
-    DeleteProcThreadAttributeList(startup.lpAttributeList);
-    Require(created != FALSE, "CreateProcessW for the parked game failed");
-    CloseHandle(child.pi.hThread);
-    child.pi.hThread = nullptr;
-    const HANDLE startupWait[] = {ready.get(), child.pi.hProcess};
-    Require(WaitForMultipleObjects(2, startupWait, FALSE, 10000) == WAIT_OBJECT_0,
-      "The game's fault threads did not park");
-    const auto* view = static_cast<const ParkedGameThreadIds*>(
-      MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, sizeof(ids)));
-    Require(view != nullptr, "Map the parked game's thread IDs for reading");
-    ids = *view;
-    UnmapViewOfFile(view);
-  }
-
-  ParkedGame(const ParkedGame&) = delete;
-  ParkedGame& operator=(const ParkedGame&) = delete;
-
-  ~ParkedGame()
-  {
-    Require(TerminateJobObject(job_.get(), 0) != FALSE, "Terminate the parked game");
-    Require(WaitForSingleObject(child.pi.hProcess, 5000) == WAIT_OBJECT_0, "The parked game exited");
-    CloseHandle(child.pi.hProcess);
-  }
-
-  ChildProcess child{};
-  ParkedGameThreadIds ids{};
-
-private:
-  const skydiag::UniqueHandle job_{CreateJobObjectW(nullptr, nullptr)};
-};
-
-struct RemoteParkedThread
-{
-  DWORD threadId;
-
-  DWORD tid() const { return threadId; }
-
-  CONTEXT Context() const
-  {
-    const skydiag::UniqueHandle thread(OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, tid()));
-    Require(thread != nullptr, "OpenThread for the parked game failed");
-    CONTEXT context{};
-    context.ContextFlags = CONTEXT_FULL;
-    Require(SuspendThread(thread.get()) != static_cast<DWORD>(-1), "Suspend the parked game thread");
-    const BOOL gotContext = GetThreadContext(thread.get(), &context);
-    Require(ResumeThread(thread.get()) != static_cast<DWORD>(-1), "Resume the parked game thread");
-    Require(gotContext != FALSE, "GetThreadContext for the parked game failed");
-    return context;
-  }
-};
-
 struct SecondFaultHarness
 {
   static constexpr std::uint32_t kSequence = 2;
@@ -5490,8 +5355,8 @@ std::optional<std::wstring> StubWerExitLookupForRuntimeTests(HANDLE, std::uint32
 int wmain(int argc, wchar_t** argv)
 {
   try {
-    if (argc == 3 && std::wstring_view(argv[1]) == kParkedGameMode) {
-      return RunParkedGame(argv[2]);
+    if (const auto result = TryRunParkedGame(argc, argv)) {
+      return *result;
     }
     skydiag::helper::internal::SetWerExitEventLineLookupOverrideForTests(&StubWerExitLookupForRuntimeTests);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--second-fault") {
