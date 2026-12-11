@@ -4,6 +4,7 @@
 // the published 1.5.97 captures (FreezeLogger case study, appendix A).
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -717,6 +718,95 @@ void TestConfirmedCycle()
     "An image lock retains its executable RVA");
 }
 
+void TestConfirmedCycleEnumerationOrder()
+{
+  ConfirmedWaitFixture fixture;
+  auto waits = fixture.Waits();
+  auto secondReader = waits[1];
+  secondReader.tid = 40;
+  secondReader.wait_lock.caller.offset = 0x3028;
+  auto secondReadEdge = waits[0].confirmed_candidates.front();
+  secondReadEdge.owner_tid = secondReader.tid;
+  waits[0].confirmed_candidates.push_back(secondReadEdge);
+  waits.push_back(std::move(secondReader));
+
+  const auto check = [](const auto& input) {
+    auto deadlock = FindConfirmedEngineLockCycle(input);
+    Require(deadlock.kind == "confirmed_cycle" && deadlock.cycle.size() == 2u &&
+              deadlock.cycle[0].tid == 10u && deadlock.cycle[0].owner_tid == 20u &&
+              deadlock.cycle[1].tid == 20u && deadlock.cycle[1].owner_tid == 10u &&
+              deadlock.participants == std::vector<std::uint32_t>{ 10, 20, 40 },
+      "Thread and edge enumeration order must not change the reported cycle or participants");
+    Require(ComputeConfirmedEngineLockBucketKey(deadlock) == ComputeHangBucketKey(
+              "v=1|kind=engine_lock_deadlock|locks=heap:skyrimse.exe+0x300a,heap:skyrimse.exe+0x3014"),
+      "The canonical cycle retains the expected caller-based bucket");
+  };
+  check(waits);
+  std::reverse(waits[0].confirmed_candidates.begin(), waits[0].confirmed_candidates.end());
+  std::reverse(waits.begin(), waits.end());
+  check(waits);
+}
+
+void TestConfirmedCycleAfterLargeBranch()
+{
+  ConfirmedWaitFixture fixture;
+  auto waits = fixture.Waits();
+  auto branchEdge = waits[0].confirmed_candidates.front();
+  branchEdge.owner_tid = 11;
+  auto& edges = waits[0].confirmed_candidates;
+  edges.insert(edges.begin(), branchEdge);
+  GameLockWaitThread branch{};
+  branch.tid = 11;
+  branchEdge.owner_tid = 100;
+  branch.confirmed_candidates.push_back(branchEdge);
+  waits.push_back(std::move(branch));
+
+  // Two vertices per layer share the rest of the acyclic branch.
+  // Enumerating its paths would take at least 2^47 visits to the final layer.
+  constexpr std::uint32_t lastLayer = 194;
+  for (std::uint32_t tid = 100; tid <= lastLayer + 1; ++tid) {
+    GameLockWaitThread wait{};
+    wait.tid = tid;
+    if (tid < lastLayer) {
+      const auto nextLayer = tid - tid % 2 + 2;
+      branchEdge.owner_tid = nextLayer;
+      wait.confirmed_candidates.push_back(branchEdge);
+      branchEdge.owner_tid = nextLayer + 1;
+      wait.confirmed_candidates.push_back(branchEdge);
+    }
+    waits.push_back(std::move(wait));
+  }
+  const auto started = std::chrono::steady_clock::now();
+  const auto deadlock = FindConfirmedEngineLockCycle(waits);
+  Require(deadlock.kind == "confirmed_cycle" && deadlock.participants == std::vector<std::uint32_t>{ 10, 20 },
+    "An acyclic branch with shared successors cannot exhaust the search before a proven cycle");
+  Require(std::chrono::steady_clock::now() - started < std::chrono::seconds(5),
+    "The large branch completes within the test's time bound");
+}
+
+void TestVerifiedReadHolderIdWithoutAddressLibrary()
+{
+  ConfirmedWaitFixture fixture;
+  fixture.table[2].id = kVerifiedLockFunctions[2].id;
+  auto image = fixture.Image();
+  auto read = fixture.Reader();
+  const auto findHolderId = [&] {
+    GameLockFunctionMatcher functions(image, read, fixture.table);
+    const auto waits = FindConfirmedGameLockWaits(fixture.threads, image, functions, read, fixture.tids);
+    const auto deadlock = FindConfirmedEngineLockCycle(waits);
+    Require(deadlock.cycle.size() == 2u && deadlock.cycle[0].holder_frame.has_value(),
+      "The verified read scope supplies a holder frame");
+    return deadlock.cycle[0].holder_frame->id;
+  };
+
+  const auto libraryId = findHolderId();
+  Require(libraryId == 12720u, "The Address Library fixture resolves the verified ID");
+  image.function_id = {};
+  Require(findHolderId() == libraryId, "The verified ID is present without Address Library");
+  image.function_id = [](std::uint64_t) -> std::optional<std::uint64_t> { return std::nullopt; };
+  Require(findHolderId() == libraryId, "The verified ID is present after an Address Library lookup miss");
+}
+
 void TestUnconfirmedCycles()
 {
   const auto requireNoCycle = [](auto alter, const char* message) {
@@ -866,6 +956,9 @@ int main()
     TestHeapWindowDeadline();
     TestKoreanNumericBatchim();
     TestConfirmedCycle();
+    TestConfirmedCycleEnumerationOrder();
+    TestConfirmedCycleAfterLargeBranch();
+    TestVerifiedReadHolderIdWithoutAddressLibrary();
     TestMissingInnermostUnwind();
     TestReadScopeAcquisition();
     TestUnconfirmedCycles();

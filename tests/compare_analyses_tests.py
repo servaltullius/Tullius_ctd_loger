@@ -110,6 +110,21 @@ def test_troubleshooting_added_or_removed() -> None:
     ], removed
 
 
+def test_repeated_troubleshooting_steps_count_as_changes() -> None:
+    repeated = "Check the load order."
+    other = "Share the report."
+    base = dict(BASE, troubleshooting_steps={"steps": [repeated, other]})
+    expanded = dict(BASE, troubleshooting_steps={"steps": [repeated, repeated, other, repeated]})
+    reordered = dict(BASE, troubleshooting_steps={"steps": [other, repeated, repeated, repeated]})
+
+    added = cmp.compare(base, expanded)
+    assert added == [f"troubleshooting.steps + {repeated}"] * 2, added
+    removed = cmp.compare(expanded, base)
+    assert removed == [f"troubleshooting.steps - {repeated}"] * 2, removed
+    moved = cmp.compare(expanded, reordered)
+    assert moved == ["troubleshooting.steps: same entries, new order"], moved
+
+
 def test_list_changes_name_the_entries() -> None:
     new = copy.deepcopy(BASE)
     new["recommendations"][1] = "[Known crash site] Check mods that create or remove traps."
@@ -280,6 +295,7 @@ if __name__ == "__main__":
     test_troubleshooting_title_change()
     test_troubleshooting_steps_change()
     test_troubleshooting_added_or_removed()
+    test_repeated_troubleshooting_steps_count_as_changes()
     test_selected_next_action()
     test_list_changes_name_the_entries()
     test_new_and_removed_keys()

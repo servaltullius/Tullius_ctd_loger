@@ -732,10 +732,10 @@ struct AnalysisResult
   std::string crash_logger_pairing_selected_kind;
   std::string crash_logger_pairing_confidence;
   bool crash_logger_pairing_same_directory = false;
-  // True for nearby competing logs, and for a log whose exception location
-  // differs from the dump's (crash_logger_location_mismatch).
+  // True for nearby competing logs or when the log and dump disagree on location or PID.
   bool crash_logger_pairing_ambiguous = false;
   bool crash_logger_location_mismatch = false;
+  bool crash_logger_process_mismatch = false;
   bool crash_logger_later_crash = false;
   // The paired log's exception location is in a mod DLL (checked against the
   // dump's module list; never Crash Logger, SKSE, external programs or Windows).

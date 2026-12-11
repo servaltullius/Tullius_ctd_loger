@@ -17,6 +17,7 @@ struct TroubleshootingMatchInput
   bool is_hang = false;
   bool is_loading = false;
   bool is_snapshot = false;
+  std::string freeze_state;
 };
 
 struct TroubleshootingResult

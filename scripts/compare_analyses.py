@@ -155,8 +155,14 @@ def compare(base: dict[str, Any], new: dict[str, Any]) -> list[str]:
         if a[name] == b[name]:
             continue
         if isinstance(a[name], list) and isinstance(b[name], list) and name != "recommendation_groups":
-            gone = [x for x in a[name] if x not in b[name]]
-            added = [x for x in b[name] if x not in a[name]]
+            # Match each occurrence once, keeping the order of the unmatched entries.
+            added = b[name].copy()
+            gone = []
+            for entry in a[name]:
+                try:
+                    added.remove(entry)
+                except ValueError:
+                    gone.append(entry)
             if not gone and not added:
                 lines.append(f"{name}: same entries, new order")
             for x in gone:

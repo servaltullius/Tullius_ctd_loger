@@ -69,7 +69,7 @@ struct TempDirectory
 struct DumpFixture
 {
   MINIDUMP_HEADER header{};
-  MINIDUMP_DIRECTORY streams[5]{};
+  MINIDUMP_DIRECTORY streams[6]{};
   struct
   {
     ULONG32 count = 0;
@@ -85,6 +85,7 @@ struct DumpFixture
   skydiag::BlackboxEvent events[skydiag::kEventCapacity]{};
   skydiag::ResourceLog resources{};
   skydiag::second_fault::Stream second_fault{};
+  MINIDUMP_MISC_INFO misc_info{};
 };
 
 struct Case
@@ -114,6 +115,10 @@ struct Case
   std::uint64_t crash_marker_address = kModuleBase + 0x123;
   std::optional<ULONG32> crash_marker_tid;  // dump_tid when not given
   bool expect_log_pairing = true;
+  ULONG32 exception_code = EXCEPTION_ACCESS_VIOLATION;
+  std::string_view exception_type = "EXCEPTION_ACCESS_VIOLATION";
+  std::optional<MINIDUMP_MISC_INFO> misc_info;
+  std::wstring_view fault_module_path = kEarlierModule;
 };
 
 constexpr std::uint64_t kTimelineStart = 1000;
@@ -181,12 +186,12 @@ void WriteDump(const fs::path& path, const Case& input)
     name.length = static_cast<ULONG32>(module.path.size() * sizeof(wchar_t));
     std::memcpy(name.name, module.path.data(), name.length);
   };
-  addModule(0, { kEarlierModule, kModuleBase });
+  addModule(0, { input.fault_module_path, kModuleBase });
   for (std::size_t i = 0; i < input.extra_modules.size(); ++i) {
     addModule(i + 1, input.extra_modules[i]);
   }
   d->exception.ThreadId = input.dump_tid;
-  d->exception.ExceptionRecord.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+  d->exception.ExceptionRecord.ExceptionCode = input.exception_code;
   d->exception.ExceptionRecord.ExceptionAddress = kModuleBase + 0x123;
   d->blackbox.magic = skydiag::kMagic;
   d->blackbox.version = skydiag::kVersion;
@@ -233,6 +238,13 @@ void WriteDump(const fs::path& path, const Case& input)
     ++d->header.NumberOfStreams;
   }
 
+  if (input.misc_info) {
+    d->misc_info = *input.misc_info;
+    d->streams[d->header.NumberOfStreams++] = {
+      MiscInfoStream, { sizeof(d->misc_info), offsetof(DumpFixture, misc_info) }
+    };
+  }
+
   std::ofstream file(path, std::ios::binary);
   file.write(reinterpret_cast<const char*>(d.get()), sizeof(*d));
   file << input.wct;
@@ -256,7 +268,8 @@ void SetFixtureLastWrite(const fs::path& path, WORD hour, WORD minute, WORD seco
   Require(written, "set fixture last-write time");
 }
 
-AnalysisResult Analyze(const fs::path& dir, const Case& input, i18n::Language lang)
+AnalysisResult Analyze(
+  const fs::path& dir, const Case& input, i18n::Language lang, std::optional<ULONG32> expectedPid = std::nullopt)
 {
   const auto dump = dir / (input.second_fault_stream ? L"SkyrimDiag_SecondFault_20970713_120000_000.dmp"
     : input.dump_time_from_last_write ? L"Fixture_crash.dmp" : L"Fixture_crash_20970713_120000.dmp");
@@ -275,7 +288,7 @@ AnalysisResult Analyze(const fs::path& dir, const Case& input, i18n::Language la
     std::ofstream log(logPath, std::ios::binary);
     log << "CRASH TIME: 2097-07-13 12:00:04\r\nCrashLoggerSSE v1.27.0\r\n\r\n";
     if (input.unhandled) {
-      log << "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at " << input.address << ' '
+      log << "Unhandled exception \"" << input.exception_type << "\" at " << input.address << ' '
           << input.location << "\tcmp qword ptr [rax], 0\r\n";
     }
     log << "\t " << input.thread_line << " \t\r\n\r\n"
@@ -294,11 +307,86 @@ AnalysisResult Analyze(const fs::path& dir, const Case& input, i18n::Language la
   AnalysisResult result;
   std::wstring error;
   Require(AnalyzeDump(dump.wstring(), dir.wstring(), options, result, &error), "analyze synthetic minidump");
-  Require(result.pid == input.dump_pid && result.exc_tid == input.dump_tid &&
-          result.fault_module_filename == L"Earlier.dll", "read the fixture's dump PID, TID, and module");
+  Require(result.pid == expectedPid.value_or(input.dump_pid) && result.exc_tid == input.dump_tid &&
+          result.fault_module_filename == fs::path(input.fault_module_path).filename().wstring(),
+          "read the fixture's dump PID, TID, and module");
   Require(result.crash_logger_log_path.empty() == (input.log_name.empty() || !input.expect_log_pairing),
           "pair the expected fixture log");
   return result;
+}
+
+void TestCppExceptionCrashLoggerProcess(i18n::Language lang)
+{
+  Case input{ .location = "Earlier.dll+123", .address = "0x180000123", .log_name = L"",
+              .exception_code = 0xE06D7363u, .exception_type = "C++ Exception" };
+  TempDirectory noLogDir;
+  const auto noLog = Analyze(noLogDir.path, input, lang);
+  Require(!IsCrashLoggerConfirmedCppException(noLog), "the no-log control must have no Crash Logger confirmation");
+
+  input.log_name = Case{}.log_name;
+  TempDirectory matchingDir;
+  const auto matching = Analyze(matchingDir.path, input, lang);
+  Require(matching.crash_logger_process_id == kPid && IsCrashLoggerConfirmedCppException(matching),
+          "a matching PID log still confirms the C++ exception");
+
+  TempDirectory unknownDir;
+  input.process_line = "";
+  const auto unknown = Analyze(unknownDir.path, input, lang);
+  Require(unknown.crash_logger_process_id == 0u && IsCrashLoggerConfirmedCppException(unknown),
+          "a missing PID still allows confirmation with the existing pairing rules");
+
+  TempDirectory mismatchDir;
+  input.process_line = "Process ID: 786";
+  const auto mismatch = Analyze(mismatchDir.path, input, lang);
+  Require(mismatch.crash_logger_process_id == 786u && !mismatch.crash_logger_location_mismatch &&
+          mismatch.crash_logger_pairing_nearby_competitor_count == 0u, "the C++ log differs only by process");
+  Require(!IsCrashLoggerConfirmedCppException(mismatch), "another process's log must not confirm the C++ exception");
+  Require(mismatch.crash_logger_pairing_ambiguous && mismatch.crash_logger_pairing_confidence == "low",
+          "treat a different PID as an ambiguous pairing");
+  Require(mismatch.summary_sentence == noLog.summary_sentence && mismatch.recommendations == noLog.recommendations &&
+          mismatch.quick_answer.action == noLog.quick_answer.action, "C++ guidance must match the no-log analysis");
+  const auto summary = BuildSummaryJson(mismatch, mismatchDir.path, L"fixture", true);
+  Require(summary["crash_logger"]["pairing"].value("process_mismatch", false) &&
+          BuildReportText(mismatch, summary, true).find("process_mismatch=1") != std::string::npos,
+          "record the PID mismatch in the summary and report");
+}
+
+void TestCrashLoggerFaultWithDifferentLogPid(i18n::Language lang)
+{
+  const bool en = lang == i18n::Language::kEnglish;
+  const auto excludesOtherProcess = [en](std::wstring_view text) {
+    return text.find(en ? L"another process (PID mismatch)" : L"다른 프로세스(PID 불일치)") != std::wstring_view::npos &&
+           text.find(en ? L"was excluded from this analysis" : L"이 사고의 근거로 사용하지 않았습니다") != std::wstring_view::npos;
+  };
+  for (const auto* location : {"CrashLogger.dll+123", "BrokenMod.dll+123"}) {
+    TempDirectory temp;
+    const auto r = Analyze(temp.path, Case{
+      .location = location,
+      .process_line = "Process ID: 786",
+      .address = "0x180000123",
+      .fault_module_path = L"C:\\Fixture\\CrashLogger.dll",
+    }, lang);
+    Require(r.crash_logger_process_mismatch && r.crash_logger_pairing_ambiguous &&
+            r.crash_logger_pairing_nearby_competitor_count == 0u, "the selected Crash Logger log has a different PID");
+    Require(excludesOtherProcess(r.summary_sentence),
+            "the Crash Logger fault summary excludes the log from another process");
+    Require(std::ranges::any_of(r.recommendations, excludesOtherProcess),
+            "the Crash Logger fault recommendations exclude the log from another process");
+    const auto reliesOnLogOrTime = [en](std::wstring_view text) {
+      return text.find(en ? L"original exception and call stack" : L"원래 예외와 콜스택") != std::wstring_view::npos ||
+             text.find(en ? L"check that the time" : L"로그 파일 이름의 시각") != std::wstring_view::npos;
+    };
+    Require(!reliesOnLogOrTime(r.summary_sentence) &&
+            std::ranges::none_of(r.recommendations, reliesOnLogOrTime),
+            "a matching file name time cannot make a log from another process evidence");
+    Require(std::ranges::any_of(r.evidence, [&](const EvidenceItem& item) {
+      return excludesOtherProcess(item.details) &&
+             item.details.find(en ? L"nearby competing log" : L"가까운 경쟁 로그") == std::wstring::npos;
+    }), "the pairing evidence gives the PID mismatch as the reason");
+    Require(std::ranges::none_of(r.evidence, [en](const EvidenceItem& item) {
+      return item.title == (en ? L"Crash Logger: reported exception" : L"Crash Logger가 기록한 예외");
+    }), "the exception from another process stays out of the evidence");
+  }
 }
 
 void TestOutput(i18n::Language lang, std::string_view location, std::wstring_view suspectFile)
@@ -675,7 +763,7 @@ std::optional<nlohmann::json> SecondFaultRecord(
 
 AnalysisResult AnalyzeWithSecondFault(
   const fs::path& dir, Case input, const nlohmann::json& fault, const std::optional<nlohmann::json>& record,
-  i18n::Language lang, bool unhandledSignal = false)
+  i18n::Language lang, bool unhandledSignal = false, std::optional<ULONG32> expectedPid = std::nullopt)
 {
   std::ofstream(dir / kSecondDump, std::ios::binary) << "dump";
   if (record) {
@@ -687,7 +775,7 @@ AnalysisResult AnalyzeWithSecondFault(
   }
   const auto manifest = nlohmann::json{ { "capture_kind", "crash" }, { "context", context } }.dump();
   input.manifest = manifest;
-  return Analyze(dir, input, lang);
+  return Analyze(dir, input, lang, expectedPid);
 }
 
 std::size_t CountOf(std::wstring_view text, std::wstring_view part)
@@ -1104,6 +1192,40 @@ void TestSecondFaultCrashLoggerCompetitors(i18n::Language lang)
   }
 }
 
+void TestSecondFaultCrashLoggerMiscInfoPid(i18n::Language lang)
+{
+  const std::wstring_view sameCrash = lang == i18n::Language::kEnglish
+    ? L"recorded the same crash" : L"같은 크래시를 기록했습니다";
+  const struct
+  {
+    ULONG32 blackbox_pid;
+    ULONG32 misc_pid;
+    ULONG32 misc_flags;
+    std::string_view log_pid_line;
+    ULONG32 expected_pid;
+    bool is_second;
+  } cases[] = {
+    { 0u, kPid, MINIDUMP_MISC1_PROCESS_ID, "Process ID: 786", kPid, false },
+    { 0u, kPid, MINIDUMP_MISC1_PROCESS_ID, "Process ID: 785", kPid, true },
+    { kPid, 786u, MINIDUMP_MISC1_PROCESS_ID, "Process ID: 785", kPid, true },
+    { 0u, kPid, 0u, "Process ID: 786", 0u, true },
+  };
+  for (const auto& test : cases) {
+    TempDirectory temp;
+    const Case input{ .location = "Earlier.dll+321", .process_line = test.log_pid_line, .address = "0x180000321",
+      .dump_pid = test.blackbox_pid,
+      .misc_info = MINIDUMP_MISC_INFO{ .SizeOfInfo = sizeof(MINIDUMP_MISC_INFO), .Flags1 = test.misc_flags,
+                                      .ProcessId = test.misc_pid } };
+    const auto r = AnalyzeWithSecondFault(temp.path, input, SecondFault(kLogTid), std::nullopt, lang, false,
+                                          test.expected_pid);
+    Require(r.second_fault_lead && r.crash_logger_location_mismatch &&
+            r.crash_logger_pairing_nearby_competitor_count == 0u, "pair a log of B's location without competitors");
+    Require(r.incident_second_fault && r.incident_second_fault->crash_logger_log_is_second == test.is_second &&
+            (r.quick_answer.action.find(sameCrash) != std::wstring::npos) == test.is_second,
+            "only attribute the log to B when the dump PID allows it");
+  }
+}
+
 // ADR-0036 addendum: A's own unhandled signal, a forced close, a clean exit
 // or a manual capture keep A's analysis in the lead.
 void TestSecondFaultLeadExclusions()
@@ -1281,6 +1403,8 @@ int main(int argc, char* argv[])
       TestSecondFaultLeadCrashLogger(i18n::Language::kKorean);
       TestSecondFaultCrashLoggerCompetitors(i18n::Language::kEnglish);
       TestSecondFaultCrashLoggerCompetitors(i18n::Language::kKorean);
+      TestSecondFaultCrashLoggerMiscInfoPid(i18n::Language::kEnglish);
+      TestSecondFaultCrashLoggerMiscInfoPid(i18n::Language::kKorean);
       TestSecondFaultLeadExclusions();
       return 0;
     }
@@ -1298,6 +1422,10 @@ int main(int argc, char* argv[])
     TestOutput(i18n::Language::kEnglish, "RTSSHooks64.dll+4321", L"");
     TestRejectedInputs();
     TestOutputExclusions();
+    TestCppExceptionCrashLoggerProcess(i18n::Language::kEnglish);
+    TestCppExceptionCrashLoggerProcess(i18n::Language::kKorean);
+    TestCrashLoggerFaultWithDifferentLogPid(i18n::Language::kEnglish);
+    TestCrashLoggerFaultWithDifferentLogPid(i18n::Language::kKorean);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
