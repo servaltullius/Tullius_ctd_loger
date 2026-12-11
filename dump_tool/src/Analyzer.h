@@ -984,11 +984,11 @@ struct AnalysisResult
 
 // The dump holds a C++ exception (0xE06D7363) that Crash Logger also logged as
 // its unhandled exception: a real crash, not a caught throw. With the default
-// CrashHookMode=1 the plugin records a C++ exception only in that case. Not
-// when the log names another exception location (another crash's log).
+// CrashHookMode=1 the plugin records a C++ exception only in that case.
+// C++ throws can share an exception location, so require an unambiguous pairing.
 inline bool IsCrashLoggerConfirmedCppException(const AnalysisResult& r)
 {
-  if (r.exc_code != 0xE06D7363u || r.crash_logger_location_mismatch) {
+  if (r.exc_code != 0xE06D7363u || r.crash_logger_pairing_ambiguous) {
     return false;
   }
   std::wstring type = r.crash_logger_exception_type;

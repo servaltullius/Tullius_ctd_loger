@@ -230,6 +230,45 @@ void TestGameExeFaultDoesNotSingleOutVersionOrHooks()
   }
 }
 
+void TestCppExceptionConfirmationRespectsLogPairing()
+{
+  using skydiag::dump_tool::IsCrashLoggerConfirmedCppException;
+
+  for (const auto lang : { i18n::Language::kKorean, i18n::Language::kEnglish }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    auto noLog = MakeCrash(0xE06D7363u, L"KERNELBASE.dll");
+    noLog.fault_module_path = L"C:\\Windows\\System32\\KERNELBASE.dll";
+    auto paired = noLog;
+    paired.crash_logger_log_path = L"crash-2026-12-10-10-00-00.log";
+    paired.crash_logger_exception_type = L"C++ Exception";
+    paired.crash_logger_exception_location = paired.fault_module_plus_offset;
+    Require(IsCrashLoggerConfirmedCppException(paired), "an unambiguous C++ exception log still confirms the crash");
+
+    auto competing = paired;
+    competing.crash_logger_pairing_ambiguous = true;
+    competing.crash_logger_pairing_nearby_competitor_count = 1;
+    auto mismatched = paired;
+    mismatched.crash_logger_pairing_ambiguous = true;
+    mismatched.crash_logger_location_mismatch = true;
+    mismatched.crash_logger_exception_location = L"Other.dll+0x1000";
+
+    BuildEvidenceAndSummary(noLog, lang);
+    BuildEvidenceAndSummary(paired, lang);
+    const auto confirmedSummary = en ? L"Crash Logger also logged as unhandled" : L"Crash Logger도 처리되지 않은 예외로 기록한";
+    const auto confirmedAdvice = en ? L"Crash Logger logged this C++ exception" : L"Crash Logger도 이 C++ 예외를";
+    Require(paired.summary_sentence.find(confirmedSummary) != std::wstring::npos, "the paired summary still cites confirmation");
+    Require(AnyRecommendationStartsWith(paired, en ? L"[Interpretation]" : L"[해석]", confirmedAdvice),
+      "the paired recommendations still cite confirmation");
+
+    for (auto* ambiguous : { &competing, &mismatched }) {
+      Require(!IsCrashLoggerConfirmedCppException(*ambiguous), "an ambiguous C++ exception log must not confirm the crash");
+      BuildEvidenceAndSummary(*ambiguous, lang);
+      Require(ambiguous->summary_sentence == noLog.summary_sentence, "the ambiguous C++ summary must match the no-log summary");
+      Require(ambiguous->recommendations == noLog.recommendations, "the ambiguous C++ advice must match the no-log advice");
+    }
+  }
+}
+
 }  // namespace
 
 int main()
@@ -241,6 +280,7 @@ int main()
     TestFaultInsideCrashLoggerRespectsLogPairing();
     TestLowConfidencePluginRuleDoesNotLeadTheChecklist();
     TestGameExeFaultDoesNotSingleOutVersionOrHooks();
+    TestCppExceptionConfirmationRespectsLogPairing();
     std::puts("exception code recommendation tests passed");
     return 0;
   } catch (const std::exception& ex) {

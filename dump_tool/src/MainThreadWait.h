@@ -171,6 +171,7 @@ struct CrashLoggerThreadDumpSignals
   std::uint32_t crash_logger_tid = 0;
   std::wstring crash_logger_module;
   bool is_thread_dump_log = false;
+  bool pairing_ambiguous = false;
   std::uint32_t thread_dump_records = 0;
   std::uint32_t thread_dump_total_threads = 0;
   bool thread_dump_has_current_thread = false;
