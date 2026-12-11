@@ -27,6 +27,7 @@
 #include "EtwCapture.h"
 #include "IncidentManifest.h"
 #include "RetentionWorker.h"
+#include "SkyrimDiagHandle.h"
 #include "SkyrimDiagProtocol.h"
 #include "WerExitEvent.h"
 
@@ -4223,6 +4224,128 @@ namespace {
 
 namespace second = skydiag::second_fault;
 
+constexpr std::wstring_view kParkedGameMode = L"--parked-game";
+
+struct ParkedGameThreadIds
+{
+  DWORD faultA;
+  DWORD faultB;
+};
+
+int RunParkedGame(const std::wstring& mappingName)
+{
+  const skydiag::UniqueHandle mapping(OpenFileMappingW(FILE_MAP_WRITE, FALSE, mappingName.c_str()));
+  const skydiag::UniqueHandle ready(
+    OpenEventW(EVENT_MODIFY_STATE, FALSE, (mappingName + L"_Ready").c_str()));
+  Require(mapping && ready, "Open the parked game's startup objects");
+  const skydiag::tests::runtime::ParkedThread faultA;
+  const skydiag::tests::runtime::ParkedThread faultB;
+  auto* ids = static_cast<ParkedGameThreadIds*>(
+    MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(ParkedGameThreadIds)));
+  Require(ids != nullptr, "Map the parked game's thread IDs for writing");
+  *ids = {faultA.tid(), faultB.tid()};
+  UnmapViewOfFile(ids);
+  // Reaching the child entry point and parking both threads lets the loader
+  // settle before the first dump, which can otherwise fail with ERROR_PARTIAL_COPY.
+  Require(SetEvent(ready.get()) != FALSE, "Signal that both game threads are parked");
+  Sleep(INFINITE);
+  return 0;
+}
+
+class ParkedGame
+{
+public:
+  ParkedGame()
+  {
+    // Harnesses run one at a time in each test process. The startup objects
+    // pass the thread IDs without inheriting CTest's stdout/stderr pipes.
+    const std::wstring mappingName = L"Local\\SkyrimDiagParkedGame_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring readyName = mappingName + L"_Ready";
+    const skydiag::UniqueHandle mapping(
+      CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(ids), mappingName.c_str()));
+    const DWORD mappingError = GetLastError();
+    const skydiag::UniqueHandle ready(CreateEventW(nullptr, TRUE, FALSE, readyName.c_str()));
+    const DWORD readyError = GetLastError();
+    Require(mapping && ready, "Create the parked game's startup objects");
+    // Objects an overlapping harness still holds would hand over its child's
+    // thread IDs: its ready event is already set.
+    Require(mappingError != ERROR_ALREADY_EXISTS && readyError != ERROR_ALREADY_EXISTS,
+      "The parked game's startup objects are not shared with another harness");
+
+    Require(job_ != nullptr, "CreateJobObjectW for the parked game failed");
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    Require(SetInformationJobObject(job_.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) != FALSE,
+      "Set the parked game's job to terminate on close");
+
+    const auto executable = CurrentExecutablePath();
+    std::wstring command = QuoteArg(executable.wstring()) + L" " + std::wstring(kParkedGameMode) + L" " + mappingName;
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    SIZE_T attributeBytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+    std::vector<std::byte> attributeStorage(attributeBytes);
+    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+    Require(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributeBytes) != FALSE,
+      "Initialize the parked game's process attributes");
+    // Assign the job during creation so even a parent killed during startup
+    // leaves no game process behind.
+    HANDLE jobs[] = {job_.get()};
+    Require(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+      jobs, sizeof(jobs), nullptr, nullptr) != FALSE, "Set the parked game's job attribute");
+    const BOOL created = CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+      EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &startup.StartupInfo, &child.pi);
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+    Require(created != FALSE, "CreateProcessW for the parked game failed");
+    CloseHandle(child.pi.hThread);
+    child.pi.hThread = nullptr;
+    const HANDLE startupWait[] = {ready.get(), child.pi.hProcess};
+    Require(WaitForMultipleObjects(2, startupWait, FALSE, 10000) == WAIT_OBJECT_0,
+      "The game's fault threads did not park");
+    const auto* view = static_cast<const ParkedGameThreadIds*>(
+      MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, sizeof(ids)));
+    Require(view != nullptr, "Map the parked game's thread IDs for reading");
+    ids = *view;
+    UnmapViewOfFile(view);
+  }
+
+  ParkedGame(const ParkedGame&) = delete;
+  ParkedGame& operator=(const ParkedGame&) = delete;
+
+  ~ParkedGame()
+  {
+    Require(TerminateJobObject(job_.get(), 0) != FALSE, "Terminate the parked game");
+    Require(WaitForSingleObject(child.pi.hProcess, 5000) == WAIT_OBJECT_0, "The parked game exited");
+    CloseHandle(child.pi.hProcess);
+  }
+
+  ChildProcess child{};
+  ParkedGameThreadIds ids{};
+
+private:
+  const skydiag::UniqueHandle job_{CreateJobObjectW(nullptr, nullptr)};
+};
+
+struct RemoteParkedThread
+{
+  DWORD threadId;
+
+  DWORD tid() const { return threadId; }
+
+  CONTEXT Context() const
+  {
+    const skydiag::UniqueHandle thread(OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, tid()));
+    Require(thread != nullptr, "OpenThread for the parked game failed");
+    CONTEXT context{};
+    context.ContextFlags = CONTEXT_FULL;
+    Require(SuspendThread(thread.get()) != static_cast<DWORD>(-1), "Suspend the parked game thread");
+    const BOOL gotContext = GetThreadContext(thread.get(), &context);
+    Require(ResumeThread(thread.get()) != static_cast<DWORD>(-1), "Resume the parked game thread");
+    Require(gotContext != FALSE, "GetThreadContext for the parked game failed");
+    return context;
+  }
+};
+
 struct SecondFaultHarness
 {
   static constexpr std::uint32_t kSequence = 2;
@@ -4236,9 +4359,13 @@ struct SecondFaultHarness
 
   const std::filesystem::path outBase = MakeTempDir(L"sdf");
   const std::unique_ptr<skydiag::SharedLayout> shared = MakeSharedLayout();
-  skydiag::tests::runtime::ParkedThread faultA;
-  skydiag::tests::runtime::ParkedThread faultB;
-  skydiag::helper::AttachedProcess proc = skydiag::tests::runtime::MakeSelfAttachedProcess(shared.get());
+  // The game is a child process, as in production. A dump of this process
+  // suspends its other threads, and dbghelp then needs the heap and the loader:
+  // a thread suspended while holding either stalled the dump for good.
+  const ParkedGame game;
+  const RemoteParkedThread faultA{game.ids.faultA};
+  const RemoteParkedThread faultB{game.ids.faultB};
+  skydiag::helper::AttachedProcess proc = MakeAttachedProcessForChild(game.child, shared.get());
   const std::unique_ptr<second::Slot> slotStorage = std::make_unique<second::Slot>();
   second::Slot& slot = *slotStorage;
   HelperConfig cfg = MakeTestConfig();
@@ -4254,6 +4381,7 @@ struct SecondFaultHarness
     Require(proc.secondFaultPosted && proc.secondFaultSettled, "CreateEventW failed for second faults");
     proc.secondFault = &slot;
     proc.secondFaultOutputBase = outBase;
+    shared->header.pid = proc.pid;
     shared->header.qpc_freq = QpcFrequency();
     shared->header.last_heartbeat_qpc = QpcNow();
     shared->header.crash_seq = kSequence;
@@ -4299,7 +4427,8 @@ struct SecondFaultHarness
     if (proc.dumpSettledEvent) {
       CloseHandle(proc.dumpSettledEvent);
     }
-    skydiag::tests::runtime::CloseAttachedProcess(&proc);
+    // The process handle belongs to the parked game.
+    CloseHandle(proc.crashEvent);
     try {
       ShutdownRetentionWorker();
       std::error_code ec;
@@ -4413,6 +4542,51 @@ void CheckSecondFaultFileName(const std::filesystem::path& path)
   Require(stem.size() == std::string_view("SkyrimDiag_SecondFault_YYYYMMDD_HHMMSS_mmm").size() &&
             skydiag::helper::TryExtractTimestampToken(stem) == stem.substr(std::strlen(second::kFilePrefix)),
           "The supplemental dump is named by the capture timestamp alone");
+}
+
+// A and B are dumped while other helper threads keep taking the heap lock.
+// With the game in this process the dump hung on the first attempt.
+void TestSecondFaultDumpsWhileHelperHeapIsBusy()
+{
+  SecondFaultHarness harness;
+  const HANDLE heap = GetProcessHeap();
+  std::atomic<unsigned> workersReady{0};
+  std::vector<std::jthread> heapWorkers;
+  for (int i = 0; i < 4; ++i) {
+    heapWorkers.emplace_back([&](std::stop_token stop) {
+      void* block = HeapAlloc(heap, 0, 64 * 1024);
+      Require(block != nullptr, "The heap worker can allocate a block");
+      workersReady.fetch_add(1);
+      do {
+        HeapFree(heap, 0, block);
+        block = HeapAlloc(heap, 0, 64 * 1024);
+        Require(block != nullptr, "The heap worker can allocate a block");
+      } while (!stop.stop_requested());
+      HeapFree(heap, 0, block);
+    });
+  }
+  const auto readyDeadline = GetTickCount64() + 5000;
+  while (workersReady.load() != heapWorkers.size()) {
+    Require(GetTickCount64() < readyDeadline, "All heap workers started");
+    Sleep(1);
+  }
+
+  std::thread plugin([&] {
+    Require(WaitForSingleObject(harness.proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0, "A is dumped first");
+    harness.Publish();
+    harness.WaitForSecondFault();
+    SetEvent(harness.proc.unhandledEvent);
+  });
+  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
+    "The helper handles A while its heap is busy");
+  plugin.join();
+  for (auto& worker : heapWorkers) {
+    worker.request_stop();
+  }
+  heapWorkers.clear();
+
+  CheckSecondFaultDump(harness.state.capturedCrashDumpPath, harness, false);
+  CheckSecondFaultDump(FindSingleFileByPrefix(harness.outBase, harness.kSecondPrefix, L".dmp"), harness, true);
 }
 
 void TestSecondFaultDuringPostDumpFiltering()
@@ -4725,8 +4899,8 @@ void TestRecoveryCheckProcessExit()
       skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
     }
     auto child = LaunchSleepingChildProcess();
-    const HANDLE self = proc.process;
-    const DWORD selfPid = proc.pid;
+    const HANDLE gameProcess = proc.process;
+    const DWORD gamePid = proc.pid;
     proc.process = child.pi.hProcess;
     proc.pid = child.pi.dwProcessId;
     harness.shared->header.crash.faulting_tid = child.pi.dwThreadId;
@@ -4740,8 +4914,8 @@ void TestRecoveryCheckProcessExit()
     const bool handled = HandleCrashEventTickForState(harness.cfg, proc, harness.outBase, &harness.state);
     plugin.join();
     const bool exited = HandleProcessExitTick(harness.cfg, proc, harness.outBase, &harness.state);
-    proc.process = self;
-    proc.pid = selfPid;
+    proc.process = gameProcess;
+    proc.pid = gamePid;
     TerminateChildProcess(&child);
     Require(observed && handled && exited, "A and the subsequent child exit were observed");
     Require(!HasDumpFile(harness.outBase), "The process exited during the recovery check before any dump");
@@ -4767,8 +4941,8 @@ void TestSecondFaultZeroExitKeepsOnlySupplementalDump()
     harness.cfg.dumpToolExe = CurrentExecutablePath().wstring();
     auto child = LaunchSleepingChildProcess();
     auto& proc = harness.proc;
-    const auto self = proc.process;
-    const auto selfPid = proc.pid;
+    const HANDLE gameProcess = proc.process;
+    const DWORD gamePid = proc.pid;
     proc.process = child.pi.hProcess;
     proc.pid = child.pi.dwProcessId;
     harness.shared->header.crash.faulting_tid = child.pi.dwThreadId;
@@ -4784,8 +4958,8 @@ void TestSecondFaultZeroExitKeepsOnlySupplementalDump()
     const bool handled = HandleCrashEventTickForState(harness.cfg, proc, harness.outBase, &harness.state);
     plugin.join();
     const bool exited = HandleProcessExitTick(harness.cfg, proc, harness.outBase, &harness.state);
-    proc.process = self;
-    proc.pid = selfPid;
+    proc.process = gameProcess;
+    proc.pid = gamePid;
     TerminateChildProcess(&child);
     Require(bothDumped && handled && exited && !harness.state.crashCaptured.latched, "A and B were dumped before exit zero");
     Require(!HasFileWithPrefix(harness.outBase, L"SkyrimDiag_Crash_") &&
@@ -4919,8 +5093,8 @@ void TestSecondFaultGameExitsDuringFiltering()
   SecondFaultHarness harness;
   harness.cfg.autoOpenViewerOnCrash = false;
   auto child = LaunchSleepingChildProcess();
-  const HANDLE self = harness.proc.process;
-  const auto selfPid = harness.proc.pid;
+  const HANDLE gameProcess = harness.proc.process;
+  const DWORD gamePid = harness.proc.pid;
   harness.proc.process = child.pi.hProcess;
   harness.proc.pid = child.pi.dwProcessId;
   harness.shared->header.crash.faulting_tid = child.pi.dwThreadId;
@@ -4934,8 +5108,8 @@ void TestSecondFaultGameExitsDuringFiltering()
   // As the loop does after each tick: a B posted after the tick's last look.
   skydiag::helper::internal::DrainSecondFault(harness.cfg, harness.proc, harness.outBase, harness.state.crashCaptured);
   Require(second::ReadState(harness.slot) == second::kEmpty, "B is settled and its slot emptied once the game is gone");
-  harness.proc.process = self;
-  harness.proc.pid = selfPid;
+  harness.proc.process = gameProcess;
+  harness.proc.pid = gamePid;
   TerminateChildProcess(&child);
   Require(handled && harness.state.crashCaptured.latched, "A's exit with its own code keeps it a crash");
   harness.ExpectNoSecondDump();
@@ -4989,11 +5163,11 @@ void TestSecondFaultDuringAnalysisAndExit()
       auto child = LaunchSleepingChildProcess();
       Require(TerminateProcess(child.pi.hProcess, EXCEPTION_ACCESS_VIOLATION), "End the target before drainage");
       Require(WaitForSingleObject(child.pi.hProcess, 10000) == WAIT_OBJECT_0, "Target exited");
-      const HANDLE self = harness.proc.process;
+      const HANDLE gameProcess = harness.proc.process;
       harness.proc.process = child.pi.hProcess;
       Require(HandleProcessExitTick(harness.cfg, harness.proc, harness.outBase, &harness.state),
         "The process exit path drains the second fault");
-      harness.proc.process = self;
+      harness.proc.process = gameProcess;
       TerminateChildProcess(&child);
     } else {
       skydiag::helper::internal::DrainSecondFault(
@@ -5121,11 +5295,11 @@ void TestSecondFaultSurvivesReleaseAndPromotion()
 
   auto child = LaunchSleepingChildProcess();
   TerminateWithExitCode(child, harness.kCodeA);
-  const HANDLE self = harness.proc.process;
+  const HANDLE gameProcess = harness.proc.process;
   harness.proc.process = child.pi.hProcess;
   Require(HandleProcessExitTick(harness.cfg, harness.proc, harness.outBase, &harness.state),
     "The exit with A's code is handled");
-  harness.proc.process = self;
+  harness.proc.process = gameProcess;
   TerminateChildProcess(&child);
   Require(harness.state.crashCaptured.latched, "The exit promotes the released A");
   const auto manifest = harness.ReadManifest();
@@ -5316,8 +5490,12 @@ std::optional<std::wstring> StubWerExitLookupForRuntimeTests(HANDLE, std::uint32
 int wmain(int argc, wchar_t** argv)
 {
   try {
+    if (argc == 3 && std::wstring_view(argv[1]) == kParkedGameMode) {
+      return RunParkedGame(argv[2]);
+    }
     skydiag::helper::internal::SetWerExitEventLineLookupOverrideForTests(&StubWerExitLookupForRuntimeTests);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--second-fault") {
+      SKYDIAG_RUN_TEST(TestSecondFaultDumpsWhileHelperHeapIsBusy);
       SKYDIAG_RUN_TEST(TestSecondFaultDuringPostDumpFiltering);
       SKYDIAG_RUN_TEST(TestSecondFaultPostedBeforeADumpWaitsForIt);
       SKYDIAG_RUN_TEST(TestSecondFaultRecordOnly);
