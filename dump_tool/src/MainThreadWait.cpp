@@ -630,6 +630,10 @@ CrashLoggerThreadDumpDeadlockInfo EvaluateCrashLoggerThreadDumpDeadlock(
   CrashLoggerThreadDumpDeadlockInfo info{};
   info.crash_logger_tid = signals.crash_logger_tid;
   info.crash_logger_module = signals.crash_logger_module;
+  // An ambiguously paired log may describe a different freeze.
+  if (signals.pairing_ambiguous) {
+    return info;
+  }
   info.thread_dump_truncated = IsCrashLoggerThreadDumpTruncated(signals);
   info.thread_dump_records = signals.thread_dump_records;
   info.thread_dump_total_threads = signals.thread_dump_total_threads;
