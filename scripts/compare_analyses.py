@@ -3,10 +3,11 @@
 
 Runs a baseline and a new SkyrimDiagDumpToolCli.exe on every dump (Korean and
 English by default) and lists, per dump and language, the fields that changed:
-the conclusion, freeze state and confidence, bucket, known signature, quick
-answer, suspects, actionable candidates, recommendations and their groups, the selected next action,
-the faulting instruction, and summary keys that appeared or disappeared at
-any depth (forced_close.window_seconds, suspects[].score). The values of
+the conclusion, freeze state and confidence, bucket, known signature, fault
+location and instruction, quick answer including its kind, suspects, actionable
+candidates, recommendations and their groups, the selected next action,
+troubleshooting title and steps, and summary keys that appeared or disappeared
+at any depth (forced_close.window_seconds, suspects[].score). The values of
 everything else in a summary (evidence details, events, paths, the analysis
 time) are left out on purpose: those move with every run. Dumps of the same
 name from different folders are numbered (crash-1, crash-2) in the output and
@@ -38,7 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from accuracy_benchmark import run_analyzer  # noqa: E402
 
 QUICK_ANSWER_FIELDS = (
-    "case", "suspect_mod", "suspect_file", "likelihood", "headline", "action", "why_not_certain", "how_it_crashed",
+    "kind", "case", "suspect_mod", "suspect_file", "likelihood", "headline", "action",
+    "why_not_certain", "how_it_crashed",
 )
 
 
@@ -83,6 +85,8 @@ def key_fields(summary: dict[str, Any]) -> dict[str, Any]:
         classes = summary.get("recommendation_classes")
         if isinstance(classes, list) and index < len(classes):
             fields["next_action.kind"] = _get(classes[index], "kind")
+    fields["troubleshooting.title"] = _get(summary, "troubleshooting_steps", "title")
+    fields["troubleshooting.steps"] = _get(summary, "troubleshooting_steps", "steps") or []
     return fields
 
 
