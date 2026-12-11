@@ -1241,6 +1241,9 @@ if(WIN32)
   add_test(NAME skydiag_helper_false_positive_runtime_tests COMMAND skydiag_helper_false_positive_runtime_tests)
   add_test(NAME skydiag_helper_second_fault_runtime_tests
     COMMAND skydiag_helper_false_positive_runtime_tests --second-fault)
+  # Normally about 200 s. Match CI's --timeout 600 so a hung local run
+  # without a command-line timeout cannot hold ctest for hours.
+  set_tests_properties(skydiag_helper_second_fault_runtime_tests PROPERTIES TIMEOUT 600)
 
   add_executable(skydiag_crash_dump_diagnostics_tests crash_dump_diagnostics_tests.cpp)
   target_link_libraries(skydiag_crash_dump_diagnostics_tests PRIVATE skydiag_helper_runtime_test_support)
