@@ -22,6 +22,8 @@
 #include "AnalyzerPipeline.h"
 #include "EvidenceBuilder.h"
 #include "EvidenceBuilderPrivate.h"
+#include "FreezeCandidateConsensus.h"
+#include "MainThreadWait.h"
 #include "NextAction.h"
 #include "OutputWriterPipeline.h"
 
@@ -218,6 +220,62 @@ void TestBlockedPluginSplitsTheHangBucket()
   plain.main_thread_wait.blocked_module.clear();
   skydiag::dump_tool::internal::ComputeCrashBucket(plain);
   Require(plain.crash_bucket_key != sleeping, "a plain engine wait keeps its own bucket");
+}
+
+void TestCrashLoggerThreadDumpDeadlockRespectsLogPairing()
+{
+  using skydiag::dump_tool::BuildFreezeCandidateConsensus;
+  using skydiag::dump_tool::CrashLoggerThreadDumpSignals;
+  using skydiag::dump_tool::EvaluateCrashLoggerThreadDumpDeadlock;
+  using skydiag::dump_tool::FreezeSignalInput;
+
+  const auto analyze = [](bool ambiguous) {
+    constexpr auto lang = i18n::Language::kEnglish;
+    AnalysisResult r{};
+    r.dump_path = L"SkyrimDiag_Hang_20261018_100012_000.dmp";
+    r.crash_logger_log_path = L"threaddump-2026-10-18-10-00-00.log";
+    r.crash_logger_pairing_ambiguous = ambiguous;
+    auto& owner = r.main_thread_lock_owner;
+    owner.tid = 40;
+    owner.lock_type = "critical_section";
+    owner.confirmed = true;
+    owner.blocked_without_wait_object = true;
+    owner.context_switches_stable = true;
+    owner.ip_state = "not_after_syscall";
+    owner.top_module = L"nvwgf2umx.dll";
+
+    CrashLoggerThreadDumpSignals signals{};
+    signals.crash_logger_tid = 41;
+    signals.crash_logger_module = L"CrashLogger.dll";
+    signals.is_thread_dump_log = true;
+    signals.pairing_ambiguous = r.crash_logger_pairing_ambiguous;
+    signals.thread_dump_records = 1;
+    signals.thread_dump_total_threads = 2;
+    signals.log_before_dump = true;
+    signals.freeze_started_after_thread_dump = true;
+    signals.log_stopped_before_capture = true;
+    r.crash_logger_thread_dump_deadlock = EvaluateCrashLoggerThreadDumpDeadlock(owner, signals);
+
+    FreezeSignalInput freeze{};
+    freeze.is_hang_like = true;
+    freeze.lock_owner = owner;
+    freeze.crash_logger_thread_dump_deadlock = r.crash_logger_thread_dump_deadlock;
+    r.freeze_analysis = BuildFreezeCandidateConsensus(freeze, lang);
+    BuildEvidenceAndSummary(r, lang);
+    return r;
+  };
+
+  const auto paired = analyze(false);
+  Require(paired.crash_logger_thread_dump_deadlock.detected, "an unambiguous truncated thread dump still detects deadlock");
+  Require(paired.freeze_analysis.state_id == "crash_logger_thread_dump_deadlock" &&
+            paired.freeze_analysis.confidence_level == i18n::ConfidenceLevel::kHigh,
+    "the unambiguous thread dump still yields a high-confidence deadlock");
+  Require(paired.quick_answer.case_id == "crash_logger_thread_dump", "the unambiguous deadlock leads the quick answer");
+
+  const auto ambiguous = analyze(true);
+  Require(!ambiguous.crash_logger_thread_dump_deadlock.detected, "an ambiguous thread dump must not establish deadlock");
+  Require(ambiguous.freeze_analysis.state_id == "lock_owner_wait", "the ambiguous log leaves the dump's lock-owner wait");
+  Require(ambiguous.quick_answer.case_id == "gpu_driver", "the quick answer uses the observed lock owner");
 }
 
 AnalysisResult MakeCppCrash(std::wstring crashLoggerType)
@@ -1045,6 +1103,7 @@ int main()
     TestBlockedGameThreadLeadsTheFreezeReport();
     TestBlockedLeadKeepsItsWeightWithoutMainThreadWalk();
     TestBlockedPluginSplitsTheHangBucket();
+    TestCrashLoggerThreadDumpDeadlockRespectsLogPairing();
     TestConfirmedCppExceptionIsARealCrash();
     TestSkseRuntimeIsThePathNotASuspect();
     TestCrashStackIsShownFromTheTop();
