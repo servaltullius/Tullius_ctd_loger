@@ -985,15 +985,16 @@ void ResolveIncidentSecondFault(
             ReadSecondFaultRecord(dumpDir / recordName, second, out);
           }
         }
-        // Only a log already set apart from this dump's own fault (its
-        // location contradicts A's) is named as B's: a log that A's location
-        // cannot be compared with stays A's clue, as before.
+        // Only a log whose location contradicts A's can be named as B's.
+        // If either PID is unknown, the pairing must have no nearby competitor.
+        const bool hasBothProcessIds = out.crash_logger_process_id != 0u && out.pid != 0u;
         second.crash_logger_log_is_second =
           !out.crash_logger_log_path.empty() && out.crash_logger_location_mismatch &&
           crashlogger_core::CrashLoggerLocationIs(
             out.crash_logger_exception_location, second.module_filename, second.module_offset) &&
           (out.crash_logger_exception_tid == 0u || out.crash_logger_exception_tid == second.tid) &&
-          (out.crash_logger_process_id == 0u || out.pid == 0u || out.crash_logger_process_id == out.pid);
+          (hasBothProcessIds ? out.crash_logger_process_id == out.pid
+                             : out.crash_logger_pairing_nearby_competitor_count == 0u);
       });
     }
   }
