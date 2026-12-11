@@ -11,6 +11,7 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "CaptureCommon.h"
+#include "CrashCapture.h"
 #include "HelperLog.h"
 #include "HelperCommon.h"
 #include "HelperMainInternal.h"
@@ -4480,6 +4482,37 @@ struct SecondFaultHarness
   }
 };
 
+using skydiag::helper::internal::CrashFilterWait;
+using skydiag::helper::internal::SetCrashFilterWaitObserverForTests;
+
+template <class Observer>
+class ScopedCrashFilterWaitObserver
+{
+public:
+  explicit ScopedCrashFilterWaitObserver(Observer observer) : observer_(observer)
+  {
+    SetCrashFilterWaitObserverForTests([](CrashFilterWait wait, void* context) noexcept {
+      auto& self = *static_cast<ScopedCrashFilterWaitObserver*>(context);
+      try {
+        self.observer_(wait);
+      } catch (...) {
+        self.failed_ = true;
+      }
+    }, this);
+  }
+
+  ScopedCrashFilterWaitObserver(const ScopedCrashFilterWaitObserver&) = delete;
+  ScopedCrashFilterWaitObserver& operator=(const ScopedCrashFilterWaitObserver&) = delete;
+
+  ~ScopedCrashFilterWaitObserver() { SetCrashFilterWaitObserverForTests(nullptr, nullptr); }
+
+  bool Failed() const noexcept { return failed_; }
+
+private:
+  Observer observer_;
+  bool failed_ = false;
+};
+
 void CheckSecondFaultDump(
   const std::filesystem::path& path,
   const SecondFaultHarness& harness,
@@ -4846,29 +4879,39 @@ void TestSecondFaultAtRecoveryRelease()
       }
     });
     bool observed = false;
-    std::thread plugin([&] {
-      if (which == Case::kWriting) {
-        if (!WaitForRecoveryCheck(harness, "unhandled-exception signal and hold ready")) {
-          return;
-        }
-        // Pause ClaimSlot between claiming the slot and publishing its owner.
+    bool claimedSlot = false;
+    auto observeWait = [&](CrashFilterWait wait) {
+      if (wait == CrashFilterWait::kHeartbeatCheck && !claimedSlot) {
+        // Claim the slot after the recovery check has accepted the channel.
         InterlockedExchange(&harness.slot.state, second::kWriting);
+        claimedSlot = true;
       }
-      const char* marker = which == Case::kWriting ? "Waiting for the second fault being published" :
-        which == Case::kOptOutRepeat ? "checking whether the game recovers" : "unhandled-exception signal and hold ready";
-      observed = WaitForRecoveryCheck(harness, marker) && !HasDumpFile(harness.outBase);
-      if (which == Case::kWriting) {
+      if (wait == CrashFilterWait::kSecondFaultPublication) {
+        observed = !HasDumpFile(harness.outBase);
         second::SetOwner(harness.slot, harness.kSequence);
         harness.FinishPublication();
-      } else {
+      }
+    };
+    std::optional<ScopedCrashFilterWaitObserver<decltype(observeWait)>> observer;
+    if (which == Case::kWriting) {
+      observer.emplace(observeWait);
+    }
+    std::thread plugin([&] {
+      if (which != Case::kWriting) {
+        const char* marker = which == Case::kOptOutRepeat ?
+          "checking whether the game recovers" : "unhandled-exception signal and hold ready";
+        observed = WaitForRecoveryCheck(harness, marker) && !HasDumpFile(harness.outBase);
         harness.Publish();
       }
-      if (WaitForSingleObject(harness.proc.secondFaultSettled, 10000) == WAIT_OBJECT_0) {
+      // For kWriting this counts from before the recovery check: only a bound
+      // for a helper that never settles B.
+      if (WaitForSingleObject(harness.proc.secondFaultSettled, 60000) == WAIT_OBJECT_0) {
         second::MarkResumed(harness.slot, harness.kSequence);
       }
     });
     const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state);
     plugin.join();
+    Require(!observer || !observer->Failed(), "The recovery-release wait observer completed");
     const auto& crash = harness.state.crashCaptured;
     Require(observed && handled && !crash.latched && crash.releasedOnBriefHeartbeat,
       "Recovered A is released after the lower filter resumes B");
@@ -5264,25 +5307,23 @@ void TestSecondFaultSurvivesReleaseAndPromotion()
 {
   SecondFaultHarness harness;
   harness.cfg.autoOpenViewerOnCrash = false;
-  std::thread plugin([&] {
-    Require(WaitForSingleObject(harness.proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0, "A is dumped first");
-    const auto start = GetTickCount64();
-    const auto waitUntil = [start](ULONGLONG offset) {
-      const auto now = GetTickCount64();
-      if (now < start + offset) {
-        Sleep(static_cast<DWORD>(start + offset - now));
+  {
+    int heartbeatChecks = 0;
+    ScopedCrashFilterWaitObserver observer([&](CrashFilterWait wait) {
+      if (wait == CrashFilterWait::kShutdown) {
+        harness.Publish();
       }
-    };
-    harness.Publish();
-    harness.WaitForSecondFault();
-    waitUntil(4100);
-    harness.shared->header.last_heartbeat_qpc = QpcNow();
-    waitUntil(6400);
-    harness.shared->header.last_heartbeat_qpc = QpcNow();
-  });
-  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
-    "A is handled after filtering");
-  plugin.join();
+      if (wait == CrashFilterWait::kHeartbeatCheck && ++heartbeatChecks <= 2) {
+        harness.shared->header.last_heartbeat_qpc = QpcNow();
+      }
+    });
+    // Counted from before A's dump: only a bound for a helper that never settles B.
+    std::jthread plugin([&] { harness.WaitForSecondFault(60000); });
+    const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state);
+    Require(!observer.Failed(), "The release-and-promotion wait observer completed");
+    Require(handled, "A is handled after filtering");
+    plugin.join();
+  }
   const auto& crash = harness.state.crashCaptured;
   Require(!crash.latched && !crash.releasedDumpPath.empty() && crash.releasedDumpContext &&
             crash.releasedDumpContext->secondFault.is_object(),
@@ -5330,42 +5371,51 @@ void TestSecondFaultShutdownDeadlineAndHeartbeatRestart()
   };
   for (const auto variant : {Variant::kDuringShutdown, Variant::kDumpInCheck, Variant::kRecordInCheck}) {
     SecondFaultHarness harness;
-    std::thread plugin([&] {
-      Require(WaitForSingleObject(harness.proc.dumpSettledEvent, 10000) == WAIT_OBJECT_0, "A is dumped first");
-      const auto start = GetTickCount64();
-      const auto waitUntil = [start](ULONGLONG offset) {
-        const auto now = GetTickCount64();
-        if (now < start + offset) {
-          Sleep(static_cast<DWORD>(start + offset - now));
+    int heartbeatChecks = 0;
+    ULONGLONG firstCheck = 0;
+    ScopedCrashFilterWaitObserver observer([&](CrashFilterWait wait) {
+      if (wait == CrashFilterWait::kShutdown && variant == Variant::kDuringShutdown) {
+        // The filter's deadline is already set: B comes late in its 3 s.
+        Sleep(2500);
+        harness.Publish();
+      }
+      if (wait != CrashFilterWait::kHeartbeatCheck) {
+        return;
+      }
+      ++heartbeatChecks;
+      if (heartbeatChecks == 1) {
+        firstCheck = GetTickCount64();
+      }
+      if (heartbeatChecks <= 2) {
+        harness.shared->header.last_heartbeat_qpc = QpcNow();
+      }
+      if (heartbeatChecks == 1 && variant != Variant::kDuringShutdown) {
+        if (variant == Variant::kRecordInCheck) {
+          // The check before the dump finds A let go: B is only recorded.
+          InterlockedAnd(reinterpret_cast<volatile LONG*>(&harness.shared->header.state_flags),
+            ~static_cast<LONG>(skydiag::kState_Frozen));
         }
-      };
-      if (variant == Variant::kDuringShutdown) {
-        waitUntil(2300);
-      } else {
-        waitUntil(3600);
-        // This progress belongs to the heartbeat check B interrupts.
-        harness.shared->header.last_heartbeat_qpc = QpcNow();
+        harness.Publish();
       }
-      if (variant == Variant::kRecordInCheck) {
-        // The check before the dump finds A let go: B is only recorded.
-        InterlockedAnd(reinterpret_cast<volatile LONG*>(&harness.shared->header.state_flags),
-          ~static_cast<LONG>(skydiag::kState_Frozen));
-      }
-      harness.Publish();
-      harness.WaitForSecondFault();
-      if (variant == Variant::kDuringShutdown) {
-        // These advances fall into separate heartbeat checks when the first
-        // filter keeps its initial deadline, but not when it starts over.
-        waitUntil(4100);
-        harness.shared->header.last_heartbeat_qpc = QpcNow();
-      }
-      waitUntil(6400);
-      harness.shared->header.last_heartbeat_qpc = QpcNow();
     });
-    Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
-      "A is handled after filtering");
+    ULONGLONG settled = 0;
+    bool settledSlot = false;
+    std::jthread plugin([&] {
+      // Counted from before A's dump, so a bound only for a helper that never settles B.
+      if (WaitForSingleObject(harness.proc.secondFaultSettled, 60000) == WAIT_OBJECT_0) {
+        settled = GetTickCount64();
+        settledSlot = second::ReadState(harness.slot) == second::kSettled;
+      }
+    });
+    const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state);
     plugin.join();
-    Require(harness.state.crashCaptured.latched == (variant == Variant::kDumpInCheck),
+    Require(!observer.Failed(), "The shutdown and heartbeat wait observer completed");
+    Require(handled, "A is handled after filtering");
+    Require(settled != 0, "The helper acknowledges ADR-0036 independently of A");
+    Require(settledSlot, "A wake confirms the settled state");
+    // A deadline set again after B would add 3000 ms after B is settled.
+    Require(harness.state.crashCaptured.latched == (variant == Variant::kDumpInCheck) &&
+        (variant != Variant::kDuringShutdown || (firstCheck != 0 && firstCheck < settled + 2000)),
       variant == Variant::kDuringShutdown ? "A keeps the first filter's deadline and sees both advances"
       : variant == Variant::kDumpInCheck  ? "A discards the heartbeat sample B's dump interrupted"
                                           : "A keeps the heartbeat sample a record-only B did not interrupt");
