@@ -63,6 +63,16 @@ namespace {
 
 namespace fault = skydiag::second_fault;
 
+std::atomic<CrashFilterWaitObserver> g_crashFilterWaitObserver{nullptr};
+std::atomic<void*> g_crashFilterWaitContext{nullptr};
+
+void ObserveCrashFilterWait(CrashFilterWait wait) noexcept
+{
+  if (const auto observer = g_crashFilterWaitObserver.load(std::memory_order_acquire)) {
+    observer(wait, g_crashFilterWaitContext.load(std::memory_order_relaxed));
+  }
+}
+
 constexpr DWORD kShutdownWaitMs = 3000;
 constexpr int kMaxHeartbeatChecks = 4;
 constexpr DWORD kHeartbeatCheckIntervalMs = 2000;
@@ -333,6 +343,12 @@ bool HasNewerCrashRecord(
 }
 
 }  // namespace
+
+void SetCrashFilterWaitObserverForTests(CrashFilterWaitObserver observer, void* context) noexcept
+{
+  g_crashFilterWaitContext.store(context, std::memory_order_relaxed);
+  g_crashFilterWaitObserver.store(observer, std::memory_order_release);
+}
 
 DWORD WaitForCrashOrProcess(HANDLE crashEvent, HANDLE process, DWORD waitMs) noexcept
 {
@@ -760,7 +776,7 @@ void ResampleSecondFaultResumed(const AttachedProcess& proc, const CrashEventInf
   }
 }
 
-struct CrashFilterWait
+struct CrashFilterWaitResult
 {
   DWORD result;
   bool restart;
@@ -772,7 +788,7 @@ inline DWORD RemainingWaitMs(ULONGLONG deadline) noexcept
   return now < deadline ? static_cast<DWORD>(deadline - now) : 0u;
 }
 
-CrashFilterWait WaitWithSecondFault(
+CrashFilterWaitResult WaitWithSecondFault(
   HANDLE crashEvent,
   HANDLE unhandledEvent,
   HANDLE process,
@@ -781,6 +797,7 @@ CrashFilterWait WaitWithSecondFault(
   bool heartbeatCheck) noexcept
 {
   const ULONGLONG deadline = GetTickCount64() + waitMs;
+  ObserveCrashFilterWait(heartbeatCheck ? CrashFilterWait::kHeartbeatCheck : CrashFilterWait::kShutdown);
   // The original ordering makes a pending crash, process exit or unhandled
   // signal take priority over B. A is still responsible for its own verdict.
   const HANDLE handles[] = { crashEvent, process, unhandledEvent ? unhandledEvent : filter.proc.secondFaultPosted,
@@ -1033,7 +1050,7 @@ FilterVerdict FilterFirstChanceException(
     const auto wait = SecondFaultHandlesReady(secondFault.proc)
       ? WaitWithSecondFault(
           crashEvent, unhandledEvent, process, kHeartbeatCheckIntervalMs, secondFault, /*heartbeatCheck=*/true)
-      : CrashFilterWait{
+      : CrashFilterWaitResult{
           WaitForCrashUnhandledOrProcess(crashEvent, unhandledEvent, process, kHeartbeatCheckIntervalMs), false};
     if (wait.restart) {
       continue;
@@ -1973,6 +1990,7 @@ RecoveryCheckOutcome CheckRecoveryBeforeDump(
     // ClaimSlot marks the slot writing before publishing its owner.
     const auto deadline = GetTickCount64() + 100u;
     AppendLogLine(outBase, L"Waiting for the second fault being published before releasing this capture.");
+    ObserveCrashFilterWait(CrashFilterWait::kSecondFaultPublication);
     while (fault::ReadState(*proc.secondFault) == fault::kWriting) {
       const auto now = GetTickCount64();
       if (now >= deadline || WaitForSingleObject(proc.secondFaultPosted, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) {
