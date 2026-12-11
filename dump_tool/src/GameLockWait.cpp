@@ -322,11 +322,7 @@ std::vector<GameLockWaitThread> FindGameLockWaits(
   return waits;
 }
 
-namespace {
-
-std::vector<EngineLockDeadlockInfo::Link> FindLockCycle(
-  const std::vector<GameLockWaitThread>& waits,
-  std::vector<GameLockCandidate> GameLockWaitThread::*edges)
+std::vector<EngineLockDeadlockInfo::Link> FindEngineLockCycle(const std::vector<GameLockWaitThread>& waits)
 {
   std::unordered_map<std::uint32_t, std::size_t> indexByTid;
   for (std::size_t i = 0; i < waits.size(); ++i) {
@@ -345,7 +341,7 @@ std::vector<EngineLockDeadlockInfo::Link> FindLockCycle(
     cursor.push_back(0);
     onPath.push_back(current);
     while (!cursor.empty()) {
-      const auto& candidates = waits[current].*edges;
+      const auto& candidates = waits[current].candidates;
       std::size_t& next = cursor.back();
       bool advanced = false;
       while (next < candidates.size()) {
@@ -368,16 +364,6 @@ std::vector<EngineLockDeadlockInfo::Link> FindLockCycle(
         link.lock_rva = candidate.rva;
         link.kind = candidate.kind;
         link.owner_tid = candidate.owner_tid;
-        if (edges == &GameLockWaitThread::confirmed_candidates) {
-          if (link.tid == link.owner_tid) {
-            continue;
-          }
-          link.lock_address = candidate.address;
-          link.held_as = candidate.kind == "rw_read" ? "read" : "write";
-          link.evidence = candidate.evidence;
-          link.holder_frame = candidate.holder_frame;
-          link.caller = waits[current].wait_lock.caller;
-        }
         if (it->second == start) {
           path.push_back(std::move(link));
           return path;
@@ -406,13 +392,6 @@ std::vector<EngineLockDeadlockInfo::Link> FindLockCycle(
     }
   }
   return {};
-}
-
-}  // namespace
-
-std::vector<EngineLockDeadlockInfo::Link> FindEngineLockCycle(const std::vector<GameLockWaitThread>& waits)
-{
-  return FindLockCycle(waits, &GameLockWaitThread::candidates);
 }
 
 std::uint64_t Fnv1a64(const std::uint8_t* bytes, std::size_t size)
@@ -574,10 +553,9 @@ std::vector<GameLockWaitThread> FindConfirmedGameLockWaits(
       }
       auto& owners = readers[holder.regs[match->function->register_index]];
       if (std::none_of(owners.begin(), owners.end(), [&](const Reader& owner) { return owner.first == thread.tid; })) {
-        GameLockHolderFrame location{ frame, std::nullopt, match->function->return_offset };
-        if (image.function_id) {
-          location.id = image.function_id(match->range.begin);
-        }
+        const auto libraryId = image.function_id ? image.function_id(match->range.begin) : std::nullopt;
+        GameLockHolderFrame location{
+          frame, libraryId.value_or(match->function->id), match->function->return_offset };
         owners.emplace_back(thread.tid, std::move(location));
       }
     }
@@ -604,28 +582,19 @@ std::vector<GameLockWaitThread> FindConfirmedGameLockWaits(
 
 namespace {
 
-// Two iterative passes find every strongly connected component. The
-// reported cycle still comes from the ordered ADR-0021 path search.
-std::vector<bool> ConfirmedCycleMembers(const std::vector<GameLockWaitThread>& waits)
+struct ConfirmedLockEdge
 {
-  std::unordered_map<std::uint32_t, std::size_t> index;
-  for (std::size_t i = 0; i < waits.size(); ++i) {
-    index.emplace(waits[i].tid, i);
-  }
-  std::vector<std::vector<std::size_t>> outgoing(waits.size());
-  std::vector<std::vector<std::size_t>> incoming(waits.size());
-  for (std::size_t i = 0; i < waits.size(); ++i) {
-    for (const auto& edge : waits[i].confirmed_candidates) {
-      const auto to = index.find(edge.owner_tid);
-      if (edge.owner_waiting && to != index.end() && i != to->second) {
-        outgoing[i].push_back(to->second);
-        incoming[to->second].push_back(i);
-      }
-    }
-  }
-  std::vector<bool> seen(waits.size());
+  std::size_t owner;
+  const GameLockCandidate* candidate;
+};
+
+// Two iterative passes find every strongly connected component.
+std::vector<bool> ConfirmedCycleMembers(
+  const std::vector<std::vector<ConfirmedLockEdge>>& outgoing, const std::vector<std::vector<std::size_t>>& incoming)
+{
+  std::vector<bool> seen(outgoing.size());
   std::vector<std::size_t> finished;
-  for (std::size_t start = 0; start < waits.size(); ++start) {
+  for (std::size_t start = 0; start < outgoing.size(); ++start) {
     if (seen[start]) {
       continue;
     }
@@ -637,7 +606,7 @@ std::vector<bool> ConfirmedCycleMembers(const std::vector<GameLockWaitThread>& w
         finished.push_back(vertex);
         stack.pop_back();
       } else {
-        const auto to = outgoing[vertex][next++];
+        const auto to = outgoing[vertex][next++].owner;
         if (!seen[to]) {
           seen[to] = true;
           stack.emplace_back(to, 0);
@@ -646,7 +615,7 @@ std::vector<bool> ConfirmedCycleMembers(const std::vector<GameLockWaitThread>& w
     }
   }
   std::fill(seen.begin(), seen.end(), false);
-  std::vector<bool> participants(waits.size());
+  std::vector<bool> participants(outgoing.size());
   for (auto start = finished.rbegin(); start != finished.rend(); ++start) {
     if (seen[*start]) {
       continue;
@@ -670,35 +639,96 @@ std::vector<bool> ConfirmedCycleMembers(const std::vector<GameLockWaitThread>& w
   return participants;
 }
 
+std::vector<EngineLockDeadlockInfo::Link> FindConfirmedCycleFrom(
+  const std::vector<GameLockWaitThread>& waits, const std::vector<std::vector<ConfirmedLockEdge>>& outgoing,
+  std::size_t start)
+{
+  struct SearchFrame
+  {
+    std::size_t vertex;
+    std::size_t next = 0;
+    const GameLockCandidate* link = nullptr;
+  };
+
+  // The start is known to belong to a cycle. Look for an edge back to it,
+  // exploring each vertex's outgoing edges only once even with shared successors.
+  std::vector<bool> seen(waits.size());
+  seen[start] = true;
+  std::vector<SearchFrame> stack{ { start } };
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.next == outgoing[frame.vertex].size()) {
+      stack.pop_back();
+      continue;
+    }
+    const auto& edge = outgoing[frame.vertex][frame.next++];
+    if (edge.owner == start) {
+      frame.link = edge.candidate;
+      break;
+    }
+    if (!seen[edge.owner]) {
+      frame.link = edge.candidate;
+      seen[edge.owner] = true;
+      stack.push_back({ edge.owner });
+    }
+  }
+
+  std::vector<EngineLockDeadlockInfo::Link> cycle;
+  cycle.reserve(stack.size());
+  for (const auto& frame : stack) {
+    const auto& wait = waits[frame.vertex];
+    const auto& edge = *frame.link;
+    cycle.push_back({ wait.tid, edge.rva, edge.kind, edge.owner_tid, edge.address,
+      edge.kind == "rw_read" ? "read" : "write", edge.evidence, edge.holder_frame, wait.wait_lock.caller });
+  }
+  return cycle;
+}
+
 }  // namespace
 
 EngineLockDeadlockInfo FindConfirmedEngineLockCycle(const std::vector<GameLockWaitThread>& waits)
 {
-  EngineLockDeadlockInfo deadlock{};
-  deadlock.cycle = FindLockCycle(waits, &GameLockWaitThread::confirmed_candidates);
-  if (deadlock.cycle.empty()) {
-    return deadlock;
-  }
-  deadlock.detected = true;
-  deadlock.kind = "confirmed_cycle";
-  const auto members = ConfirmedCycleMembers(waits);
-  std::unordered_set<std::uint32_t> participantTids;
+  std::unordered_map<std::uint32_t, std::size_t> index;
   for (std::size_t i = 0; i < waits.size(); ++i) {
-    if (members[i]) {
-      deadlock.participants.push_back(waits[i].tid);
-      participantTids.insert(waits[i].tid);
+    index.emplace(waits[i].tid, i);
+  }
+  std::vector<std::vector<ConfirmedLockEdge>> outgoing(waits.size());
+  std::vector<std::vector<std::size_t>> incoming(waits.size());
+  for (std::size_t i = 0; i < waits.size(); ++i) {
+    for (const auto& edge : waits[i].confirmed_candidates) {
+      const auto to = index.find(edge.owner_tid);
+      if (edge.owner_waiting && to != index.end() && waits[i].tid != edge.owner_tid) {
+        outgoing[i].push_back({ to->second, &edge });
+        incoming[to->second].push_back(i);
+      }
     }
   }
-  for (const auto& wait : waits) {
-    if (participantTids.contains(wait.tid)) {
-      continue;
-    }
-    if (std::any_of(wait.confirmed_candidates.begin(), wait.confirmed_candidates.end(),
-          [&](const auto& edge) { return edge.owner_waiting && participantTids.contains(edge.owner_tid); })) {
+
+  EngineLockDeadlockInfo deadlock{};
+  const auto members = ConfirmedCycleMembers(outgoing, incoming);
+  for (std::size_t i = 0; i < waits.size(); ++i) {
+    const auto& wait = waits[i];
+    if (members[i]) {
+      deadlock.participants.push_back(wait.tid);
+    } else if (std::ranges::any_of(outgoing[i], [&](const auto& edge) { return members[edge.owner]; })) {
       deadlock.bystanders.push_back({ wait.tid, wait.wait_lock.address, wait.wait_lock.rva,
         wait.wait_lock.function == "LockForRead" ? "read" : "write" });
     }
   }
+  if (deadlock.participants.empty()) {
+    return deadlock;
+  }
+
+  // Confirmed waits have at most one edge to each owner. Use thread IDs for
+  // both the start and successor order so the chosen cycle is reproducible.
+  std::ranges::sort(deadlock.participants);
+  std::ranges::sort(deadlock.bystanders, {}, &EngineLockDeadlockInfo::Bystander::tid);
+  for (auto& edges : outgoing) {
+    std::ranges::sort(edges, {}, [](const auto& edge) { return edge.candidate->owner_tid; });
+  }
+  deadlock.cycle = FindConfirmedCycleFrom(waits, outgoing, index.at(deadlock.participants.front()));
+  deadlock.detected = true;
+  deadlock.kind = "confirmed_cycle";
   return deadlock;
 }
 

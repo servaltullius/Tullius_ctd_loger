@@ -772,7 +772,13 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     // CrashLogger catches access violations from its own memory probes while
     // writing a report, so a fault inside it usually belongs to a crash it was
     // already reporting rather than to CrashLogger.
-    if (r.crash_logger_pairing_ambiguous) {
+    if (r.crash_logger_process_mismatch) {
+      r.recommendations.push_back(en
+        ? L"[Interpretation] The exception is inside CrashLogger. The Crash Logger log belongs to another process "
+          L"(PID mismatch) and was excluded from this analysis."
+        : L"[해석] 예외 위치는 CrashLogger 내부입니다. Crash Logger 로그는 다른 프로세스(PID 불일치)의 로그라 "
+          L"이 사고의 근거로 사용하지 않았습니다.");
+    } else if (r.crash_logger_pairing_ambiguous) {
       r.recommendations.push_back(en
         ? L"[Interpretation] The exception is inside CrashLogger. It is most likely a secondary fault from CrashLogger probing memory while it reported another crash. "
           L"The paired CrashLogger log may belong to another crash, so first check that the time in its file name matches this dump, "
