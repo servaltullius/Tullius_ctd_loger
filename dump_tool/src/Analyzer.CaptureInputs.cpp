@@ -1582,6 +1582,7 @@ void AnalyzeMainThreadWait(
       signals.crash_logger_tid = probe.crash_logger_tid;
       signals.crash_logger_module = probe.crash_logger_module;
       signals.is_thread_dump_log = out.crash_logger_is_thread_dump;
+      signals.pairing_ambiguous = out.crash_logger_pairing_ambiguous;
       signals.thread_dump_records = out.crash_logger_thread_dump_records;
       signals.thread_dump_total_threads = out.crash_logger_thread_dump_total_threads;
       signals.thread_dump_has_current_thread = out.crash_logger_thread_dump_has_current_thread;
