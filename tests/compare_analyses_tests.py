@@ -54,6 +54,62 @@ def test_scalar_and_quick_answer_changes() -> None:
     assert any(line.startswith("quick_answer.how_it_crashed: None -> ") for line in lines), lines
 
 
+def test_quick_answer_kind_change() -> None:
+    base = dict(BASE, quick_answer=dict(BASE["quick_answer"], kind="crash"))
+    new = copy.deepcopy(base)
+    assert cmp.compare(base, new) == []
+
+    new["quick_answer"]["kind"] = "forced_close"
+    lines = cmp.compare(base, new)
+    assert lines == ["quick_answer.kind: 'crash' -> 'forced_close'"], lines
+
+
+def test_troubleshooting_title_change() -> None:
+    base = dict(BASE, troubleshooting_steps={"title": "Startup checks", "steps": ["Check the load order."]})
+    new = copy.deepcopy(base)
+    assert cmp.compare(base, new) == []
+
+    new["troubleshooting_steps"]["title"] = "Plugin checks"
+    lines = cmp.compare(base, new)
+    assert lines == ["troubleshooting.title: 'Startup checks' -> 'Plugin checks'"], lines
+
+
+def test_troubleshooting_steps_change() -> None:
+    base = dict(BASE, troubleshooting_steps={"title": "Startup checks",
+                                             "steps": ["Check the load order.", "Share the report."]})
+    new = copy.deepcopy(base)
+    assert cmp.compare(base, new) == []
+
+    new["troubleshooting_steps"]["steps"][0] = "Check the plugin version."
+    lines = cmp.compare(base, new)
+    assert lines == [
+        "troubleshooting.steps - Check the load order.",
+        "troubleshooting.steps + Check the plugin version.",
+    ], lines
+
+    reordered = copy.deepcopy(base)
+    reordered["troubleshooting_steps"]["steps"].reverse()
+    lines = cmp.compare(base, reordered)
+    assert lines == ["troubleshooting.steps: same entries, new order"], lines
+
+
+def test_troubleshooting_added_or_removed() -> None:
+    with_steps = dict(BASE, troubleshooting_steps={"title": "Startup checks", "steps": ["Check the load order."]})
+    added = cmp.compare(BASE, with_steps)
+    assert added == [
+        "troubleshooting.title: None -> 'Startup checks'",
+        "troubleshooting.steps + Check the load order.",
+        "summary keys + troubleshooting_steps",
+    ], added
+
+    removed = cmp.compare(with_steps, BASE)
+    assert removed == [
+        "troubleshooting.title: 'Startup checks' -> None",
+        "troubleshooting.steps - Check the load order.",
+        "summary keys - troubleshooting_steps",
+    ], removed
+
+
 def test_list_changes_name_the_entries() -> None:
     new = copy.deepcopy(BASE)
     new["recommendations"][1] = "[Known crash site] Check mods that create or remove traps."
@@ -220,6 +276,10 @@ if __name__ == "__main__":
     test_same_summary_reads_same()
     test_volatile_fields_are_left_out()
     test_scalar_and_quick_answer_changes()
+    test_quick_answer_kind_change()
+    test_troubleshooting_title_change()
+    test_troubleshooting_steps_change()
+    test_troubleshooting_added_or_removed()
     test_selected_next_action()
     test_list_changes_name_the_entries()
     test_new_and_removed_keys()
