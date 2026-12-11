@@ -1052,6 +1052,58 @@ void TestSecondFaultLeadCrashLogger(i18n::Language lang)
   }
 }
 
+void TestSecondFaultCrashLoggerCompetitors(i18n::Language lang)
+{
+  const bool en = lang == i18n::Language::kEnglish;
+  const std::wstring_view sameCrash = en ? L"recorded the same crash" : L"같은 크래시를 기록했습니다";
+  const struct
+  {
+    bool has_process_id;
+    bool has_competitor;
+    bool is_second;
+    std::string_view failure;
+  } cases[] = {
+    { true, true, true, "a log with a matching PID and a nearby competitor must still be attributed to B" },
+    { false, false, true, "a PID-less log without competitors must still be attributed to B" },
+    { false, true, false, "a PID-less log with one nearby competitor was attributed to B" },
+  };
+  for (const auto& test : cases) {
+    TempDirectory temp;
+    if (test.has_competitor) {
+      std::ofstream competitor(temp.path / L"crash-2097-07-13-12-00-05.log", std::ios::binary);
+      competitor << "CRASH TIME: 2097-07-13 12:00:05\r\nCrashLoggerSSE v1.27.0\r\n\r\n"
+                    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000321 Earlier.dll+321\r\n"
+                    "Exception Thread ID: 56\r\n\r\nPROBABLE CALL STACK:\r\n";
+      competitor.close();
+      Require(static_cast<bool>(competitor), "write the nearby competing Crash Logger log");
+    }
+    const Case input{ .location = "Earlier.dll+321", .process_line = test.has_process_id ? Case{}.process_line : "",
+                      .address = "0x180000321" };
+    const auto r = AnalyzeWithSecondFault(temp.path, input, SecondFault(kLogTid), std::nullopt, lang);
+    Require(fs::path(r.crash_logger_log_path).filename() == input.log_name &&
+            r.crash_logger_pairing_nearby_competitor_count == (test.has_competitor ? 1u : 0u),
+            "pair the closest log and count the expected nearby competitor");
+    Require(r.crash_logger_process_id == (test.has_process_id ? kPid : 0u) &&
+            r.crash_logger_exception_tid == kLogTid && r.crash_logger_location_mismatch &&
+            r.crash_logger_exception_location == L"Earlier.dll+321" && r.second_fault_lead &&
+            r.incident_second_fault && r.incident_second_fault->module_plus_offset == L"Earlier.dll+0x321",
+            "read the expected PID and match the log's thread and location to B");
+    Require(r.incident_second_fault && r.incident_second_fault->crash_logger_log_is_second == test.is_second,
+            test.failure);
+    Require((r.quick_answer.action.find(sameCrash) != std::wstring::npos) == test.is_second,
+            "say the log recorded the same crash only when attributed to B");
+    if (!test.is_second) {
+      Require(!r.crash_logger_later_crash && r.summary_sentence.find(L"Crash Logger") == std::wstring::npos &&
+              r.quick_answer.action.find(L"Crash Logger") == std::wstring::npos,
+              "keep the ambiguous log out of the conclusion and action");
+      const std::wstring_view uncertainLog = en ? L"it may be another crash's log" : L"다른 크래시의 로그일 수 있어";
+      Require(std::any_of(r.evidence.begin(), r.evidence.end(), [uncertainLog](const EvidenceItem& item) {
+                return item.details.find(uncertainLog) != std::wstring::npos;
+              }), "describe the ambiguous log with uncertainty");
+    }
+  }
+}
+
 // ADR-0036 addendum: A's own unhandled signal, a forced close, a clean exit
 // or a manual capture keep A's analysis in the lead.
 void TestSecondFaultLeadExclusions()
@@ -1227,6 +1279,8 @@ int main(int argc, char* argv[])
       TestSecondFaultLeadTexts(i18n::Language::kKorean);
       TestSecondFaultLeadCrashLogger(i18n::Language::kEnglish);
       TestSecondFaultLeadCrashLogger(i18n::Language::kKorean);
+      TestSecondFaultCrashLoggerCompetitors(i18n::Language::kEnglish);
+      TestSecondFaultCrashLoggerCompetitors(i18n::Language::kKorean);
       TestSecondFaultLeadExclusions();
       return 0;
     }
