@@ -94,7 +94,8 @@ void TestBlockedSamplerAndFreezeCaptures()
   shared->header.qpc_freq = static_cast<std::uint64_t>(frequency.QuadPart);
   const auto heartbeat = sampleStart - 15 * shared->header.qpc_freq;
   shared->header.last_heartbeat_qpc = heartbeat;
-  auto proc = MakeSelfAttachedProcess(shared.get());
+  const ParkedGame parkedGame;
+  auto proc = parkedGame.Attach(shared.get());
   const auto cfg = MakeTestConfig();
   auto decision = skydiag::helper::EvaluateHang(QpcNow(), heartbeat, shared->header.qpc_freq, 0, 10, 10);
   Require(decision.isHang, "the capture has an expired heartbeat");
@@ -164,7 +165,8 @@ void TestNoSuccessfulSample()
   QueryPerformanceFrequency(&frequency);
   shared->header.qpc_freq = frequency.QuadPart;
   shared->header.last_heartbeat_qpc = QpcNow();
-  auto proc = MakeSelfAttachedProcess(shared.get());
+  const ParkedGame parkedGame;
+  auto proc = parkedGame.Attach(shared.get());
   DoManualCapture(MakeTestConfig(), proc, outBase, {}, 600u, L"no display sample test");
   const auto wct = FindSingleFileByPrefix(outBase, L"SkyrimDiag_WCT_Manual_", L".json");
   Require(!json::parse(ReadAllTextUtf8(wct)).at("capture").contains("displayChanges"),
@@ -189,8 +191,11 @@ void TestReadDesktop()
 
 }  // namespace
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
+  if (const auto result = TryRunParkedGame(argc, argv)) {
+    return *result;
+  }
   SKYDIAG_RUN_TEST(TestBlockedSamplerAndFreezeCaptures);
   SKYDIAG_RUN_TEST(TestNoSuccessfulSample);
   SKYDIAG_RUN_TEST(TestReadDesktop);

@@ -8,8 +8,10 @@
 #include <cstring>
 #include <filesystem>
 #include <exception>
+#include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -49,10 +51,12 @@ using skydiag::tests::runtime::MakeSelfAttachedProcess;
 using skydiag::tests::runtime::MakeSharedLayout;
 using skydiag::tests::runtime::MakeTempDir;
 using skydiag::tests::runtime::MakeTestConfig;
-using skydiag::tests::runtime::ParkedThread;
+using skydiag::tests::runtime::ParkedGame;
 using skydiag::tests::runtime::ReadAllTextUtf8;
+using skydiag::tests::runtime::RemoteParkedThread;
 using skydiag::tests::runtime::Require;
 using skydiag::tests::runtime::TerminateChildProcess;
+using skydiag::tests::runtime::TryRunParkedGame;
 using skydiag::tests::runtime::WriteAllTextUtf8;
 
 namespace {
@@ -78,9 +82,8 @@ void CheckCrashArtifactsAreWritten(const std::filesystem::path& outBase)
   auto shared = MakeSharedLayout();
   shared->header.crash_seq = 2;
   shared->header.crash.exception_code = 0xC0000005u;
-  // The faulting thread is a parked worker of this process, and the dump
-  // target is this process (see ParkedThread for why not an external child).
-  ParkedThread faulting;
+  const ParkedGame parkedGame;
+  const RemoteParkedThread faulting{parkedGame.ids.faultA};
   const CONTEXT faultingContext = faulting.Context();
   shared->header.crash.faulting_tid = faulting.tid();
   shared->header.crash.exception_addr = faultingContext.Rip;
@@ -88,7 +91,7 @@ void CheckCrashArtifactsAreWritten(const std::filesystem::path& outBase)
   shared->header.crash.exception_record.ExceptionAddress = reinterpret_cast<PVOID>(faultingContext.Rip);
   shared->header.crash.context = faultingContext;
 
-  auto proc = MakeSelfAttachedProcess(shared.get());
+  auto proc = parkedGame.Attach(shared.get());
   proc.crashEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
   Require(proc.crashEvent != nullptr, "CreateEventW failed");
 
@@ -149,6 +152,57 @@ void TestHandleCrashEventTick_WritesCrashArtifacts()
 {
   const auto outBase = MakeTempDir(L"skydiag_helper_runtime_smoke");
   CheckCrashArtifactsAreWritten(outBase);
+  std::filesystem::remove_all(outBase);
+}
+
+// Threads of this process keep taking the heap lock while the crash dump is
+// written. The game is a child process, so its dump does not wait for them;
+// when the test dumped itself, the dump hung on a thread suspended holding it.
+void TestHandleCrashEventTick_DumpsWhileHelperHeapIsBusy()
+{
+  const auto outBase = MakeTempDir(L"sch");
+  const HANDLE heap = GetProcessHeap();
+  std::atomic<unsigned> workersReady{0};
+  std::atomic<bool> firstDumpFinished{false};
+  std::vector<std::jthread> heapWorkers;
+  for (int i = 0; i < 4; ++i) {
+    heapWorkers.emplace_back([&](std::stop_token stop) {
+      void* block = HeapAlloc(heap, 0, 64 * 1024);
+      Require(block != nullptr, "The heap worker can allocate a block");
+      workersReady.fetch_add(1);
+      do {
+        HeapFree(heap, 0, block);
+        block = HeapAlloc(heap, 0, 64 * 1024);
+        Require(block != nullptr, "The heap worker can allocate a block");
+      } while (!stop.stop_requested() && !firstDumpFinished.load());
+      HeapFree(heap, 0, block);
+    });
+  }
+  const auto readyDeadline = GetTickCount64() + 5000;
+  while (workersReady.load() != heapWorkers.size()) {
+    Require(GetTickCount64() < readyDeadline, "All heap workers started");
+    Sleep(1);
+  }
+
+  {
+    const auto logPath = outBase / "SkyrimDiagHelper.log";
+    // The workers stop once the first dump attempt has ended: the rest of the
+    // capture waits for seconds and would keep them busy beside other tests.
+    std::jthread watchDumpAttempt([&](std::stop_token stop) {
+      for (; !stop.stop_requested(); Sleep(10)) {
+        std::ifstream log(logPath, std::ios::binary);
+        for (std::string line; std::getline(log, line);) {
+          if (line.starts_with("Crash dump attempt 1 written") ||
+              line.starts_with("Crash dump attempt 1 failed")) {
+            firstDumpFinished.store(true);
+            return;
+          }
+        }
+      }
+    });
+    CheckCrashArtifactsAreWritten(outBase);
+  }
+  heapWorkers.clear();
   std::filesystem::remove_all(outBase);
 }
 
@@ -382,7 +436,8 @@ void TestHandleCrashEventTick_WritesTheDumpAtOnceForAMainThreadFault()
   shared->header.state_flags = skydiag::kState_Frozen;
   shared->header.crash_seq = 2u;
   shared->header.crash.exception_code = 0xE06D7363u;
-  ParkedThread mainThread;
+  const ParkedGame parkedGame;
+  const RemoteParkedThread mainThread{parkedGame.ids.faultA};
   const CONTEXT mainContext = mainThread.Context();
   shared->header.crash.faulting_tid = mainThread.tid();
   shared->header.crash.exception_addr = mainContext.Rip;
@@ -391,7 +446,7 @@ void TestHandleCrashEventTick_WritesTheDumpAtOnceForAMainThreadFault()
   shared->header.crash.context = mainContext;
   AddHeartbeatNamingMainThread(shared.get(), mainThread.tid());
 
-  auto proc = MakeSelfAttachedProcess(shared.get());
+  auto proc = parkedGame.Attach(shared.get());
   proc.crashEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
   Require(proc.crashEvent != nullptr, "CreateEventW failed");
 
@@ -439,7 +494,8 @@ void TestHandleCrashEventTick_ReleasesARecoveredCrashAfterItsDump()
   shared->header.state_flags = skydiag::kState_Frozen;
   shared->header.crash_seq = 2u;
   shared->header.crash.exception_code = 0xC0000005u;
-  ParkedThread faulting;
+  const ParkedGame parkedGame;
+  const RemoteParkedThread faulting{parkedGame.ids.faultA};
   const CONTEXT faultingContext = faulting.Context();
   shared->header.crash.faulting_tid = faulting.tid();
   shared->header.crash.exception_addr = faultingContext.Rip;
@@ -447,7 +503,7 @@ void TestHandleCrashEventTick_ReleasesARecoveredCrashAfterItsDump()
   shared->header.crash.exception_record.ExceptionAddress = reinterpret_cast<PVOID>(faultingContext.Rip);
   shared->header.crash.context = faultingContext;
 
-  auto proc = MakeSelfAttachedProcess(shared.get());
+  auto proc = parkedGame.Attach(shared.get());
   proc.crashEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
   Require(proc.crashEvent != nullptr, "CreateEventW failed");
 
@@ -529,7 +585,8 @@ void TestHandleCrashEventTick_RepeatedHandledFaultChecksRecoveryBeforeDump()
     shared->header.state_flags = skydiag::kState_Frozen;
     shared->header.crash_seq = 2u;
     shared->header.crash.exception_code = 0xC0000005u;
-    ParkedThread faulting;
+    const ParkedGame parkedGame;
+    const RemoteParkedThread faulting{parkedGame.ids.faultA};
     const CONTEXT faultingContext = faulting.Context();
     shared->header.crash.faulting_tid = faulting.tid();
     shared->header.crash.exception_addr = faultingContext.Rip;
@@ -540,7 +597,7 @@ void TestHandleCrashEventTick_RepeatedHandledFaultChecksRecoveryBeforeDump()
       AddHeartbeatNamingMainThread(shared.get(), faulting.tid());
     }
 
-    auto proc = MakeSelfAttachedProcess(shared.get());
+    auto proc = parkedGame.Attach(shared.get());
     proc.crashEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
     Require(proc.crashEvent != nullptr, "CreateEventW failed");
 
@@ -937,9 +994,13 @@ void TestQuoteArgRoundTripsThroughCommandLineToArgvW()
   }
 }
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
   try {
+    if (const auto result = TryRunParkedGame(argc, argv)) {
+      return *result;
+    }
+    SKYDIAG_RUN_TEST(TestHandleCrashEventTick_DumpsWhileHelperHeapIsBusy);
     TestQuoteArgRoundTripsThroughCommandLineToArgvW();
     TestDumpJsonForFileReplacesInvalidUtf8();
     TestHookPageRecordKeepsAFreedPage();

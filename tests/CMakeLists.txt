@@ -1201,6 +1201,9 @@ if(WIN32)
   )
   target_link_libraries(skydiag_helper_runtime_smoke_tests PRIVATE skydiag_helper_runtime_test_support)
   add_test(NAME skydiag_helper_runtime_smoke_tests COMMAND skydiag_helper_runtime_smoke_tests)
+  # Bound the suite, including its heartbeat recovery waits. Six parallel local
+  # runs take up to 71 s; CI took about 60 s before the busy-heap case.
+  set_tests_properties(skydiag_helper_runtime_smoke_tests PROPERTIES TIMEOUT 180)
 
   add_executable(skydiag_helper_session_log_tests
     helper_session_log_tests.cpp
@@ -1258,7 +1261,7 @@ if(WIN32)
   # Opens a MessageBox; a stuck one must fail the run, not hold the CI job.
   set_tests_properties(skydiag_helper_hang_runtime_tests PROPERTIES TIMEOUT 300)
 
-  # Real MiniDumpWriteDump of a child process with crash contexts whose
+  # Real MiniDumpWriteDump of the test process with crash contexts whose
   # registers point at unmapped memory (bad function-pointer calls).
   add_executable(skydiag_crash_dump_context_tests
     crash_dump_context_tests.cpp
@@ -1312,8 +1315,11 @@ if(WIN32)
   # the return address and the unwind data that the crash stack needs. Only
   # those tests: the whole file takes about two minutes this way.
   add_test(NAME skydiag_null_jump_e2e_dump_only_tests COMMAND skydiag_crash_object_e2e_tests null_jump)
+  # It dumps its own process too (see the TIMEOUT 60 tests below); CI takes
+  # 10 to 19 s, a six-way parallel local run up to 21 s.
   set_tests_properties(skydiag_null_jump_e2e_dump_only_tests PROPERTIES
     ENVIRONMENT "SKYDIAG_STACKWALK_IGNORE_LOCAL_IMAGES=1"
+    TIMEOUT 120
   )
 
   # RAM/commit from the dump's own streams and VRAM from the helper's stream,
@@ -1400,6 +1406,17 @@ if(WIN32)
     SkyrimDiagDumpToolCore
   )
   add_test(NAME skydiag_stackwalk_e2e_tests COMMAND skydiag_stackwalk_e2e_tests)
+
+  # These tests dump their own process, so CTest needs a timeout if a dump
+  # hangs. CI takes 0.3 to 6.3 s. Local maxima at six-way parallelism were
+  # 1.8 to 8.9 s.
+  set_tests_properties(
+    skydiag_crash_dump_context_tests
+    skydiag_crash_object_e2e_tests
+    skydiag_stackwalk_e2e_tests
+    skydiag_memory_snapshot_e2e_tests
+    PROPERTIES TIMEOUT 60
+  )
 endif()
 
 add_executable(skydiag_plugin_rules_logic_tests
