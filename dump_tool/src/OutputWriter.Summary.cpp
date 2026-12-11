@@ -410,6 +410,7 @@ void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResul
     { "same_directory", r.crash_logger_pairing_same_directory },
     { "ambiguous", r.crash_logger_pairing_ambiguous },
     { "location_mismatch", r.crash_logger_location_mismatch },
+    { "process_mismatch", r.crash_logger_process_mismatch },
     { "confidence", r.crash_logger_pairing_confidence },
   };
   summary["crash_logger"]["top_modules"] = nlohmann::json::array();

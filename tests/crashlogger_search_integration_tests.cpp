@@ -558,6 +558,37 @@ void TestAutomaticFreezeDumpMarksCrashLoggerThreadFault()
     ntdll.base + 0x100u, false, true);
   Require(own.crash_logger_freeze_dump_fault, "a crash log of this very fault agrees with it");
 
+  // A nearer crash report is selected even when its PID differs. ADR-0045's
+  // classification depends on the same inputs as in 2f12c10.
+  for (const bool matchingLocation : {false, true}) {
+    const auto location = matchingLocation ? "CrashLogger.dll+0098195" : "BrokenMod.dll+0001234";
+    const auto nearerLog = WriteFile(temp.path(), L"crash-2097-07-13-12-00-21.log",
+      std::string("CRASH TIME: 2097-07-13 12:00:21\n"
+                  "CrashLoggerSSE v1-29-0-0\n"
+                  "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x7FFC87FD8195 ") + location +
+      "\nException Thread ID: 25280\n\nPROCESS INFO:\n\tProcess ID: 786\n");
+    const auto analyzeNearerLog = [&](bool hasSoftwareStack) {
+      AnalysisResult result{};
+      result.pid = 785u;
+      result.exc_code = EXCEPTION_ACCESS_VIOLATION;
+      result.exc_tid = 25280u;
+      result.fault_module_filename = L"CrashLogger.dll";
+      result.fault_module_offset = 0x98195u;
+      IntegrateCrashLoggerLog(dump.wstring(), modules, {}, std::nullopt, result, nullptr, nullptr,
+        hasSoftwareStack, logger.base + 0x100u, false, !hasSoftwareStack);
+      return result;
+    };
+    const auto hardware = analyzeNearerLog(false);
+    Require(hardware.crash_logger_process_id == 786u && hardware.crash_logger_log_path == nearerLog.wstring(),
+      "select the nearer log of PID 786 for the PID 785 dump");
+    Require(hardware.crash_logger_freeze_dump_fault == matchingLocation && !hardware.crash_logger_freeze_dump_exception,
+      "ADR-0045 hardware fault verdict must match 2f12c10 with a different log PID");
+    const auto software = analyzeNearerLog(true);
+    Require(!software.crash_logger_freeze_dump_fault && software.crash_logger_freeze_dump_exception == !matchingLocation,
+      "ADR-0045 software exception verdict must match 2f12c10 with a different log PID");
+    std::filesystem::remove(nearerLog);
+  }
+
   const auto later = WriteFile(temp.path(), L"SkyrimDiag_Crash_20970713_120531_001.dmp", "");
   AnalysisResult stale{};
   stale.exc_code = EXCEPTION_ACCESS_VIOLATION;

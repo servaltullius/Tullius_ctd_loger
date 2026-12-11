@@ -63,6 +63,7 @@ struct TroubleshootingGuideDatabase::Guide
   std::string match_exc_code;       // e.g. "0xC0000005"
   std::string match_signature_id;
   std::string match_state_flags;    // "hang", "loading", "snapshot"
+  std::string match_freeze_state;
   std::string title_en;
   std::string title_ko;
   std::vector<std::string> steps_en;
@@ -103,6 +104,7 @@ bool TroubleshootingGuideDatabase::LoadFromJson(const std::filesystem::path& jso
       if (!TryReadOptionalString(match, "exc_code", &g.match_exc_code) ||
           !TryReadOptionalString(match, "signature_id", &g.match_signature_id) ||
           !TryReadOptionalString(match, "state_flags_contains", &g.match_state_flags) ||
+          !TryReadOptionalString(match, "freeze_state", &g.match_freeze_state) ||
           !TryReadOptionalString(guide, "title_en", &g.title_en) ||
           !TryReadOptionalString(guide, "title_ko", &g.title_ko) ||
           !TryReadStepsArray(guide, "steps_en", &g.steps_en) ||
@@ -110,7 +112,8 @@ bool TroubleshootingGuideDatabase::LoadFromJson(const std::filesystem::path& jso
         continue;
       }
 
-      if ((g.match_exc_code.empty() && g.match_signature_id.empty() && g.match_state_flags.empty()) ||
+      if ((g.match_exc_code.empty() && g.match_signature_id.empty() && g.match_state_flags.empty() &&
+            g.match_freeze_state.empty()) ||
           !IsSupportedStateFlag(g.match_state_flags) ||
           (g.title_en.empty() && g.title_ko.empty()) ||
           (g.steps_en.empty() && g.steps_ko.empty())) {
@@ -139,6 +142,9 @@ std::optional<TroubleshootingResult> TroubleshootingGuideDatabase::Match(
   }
 
   for (const auto& g : m_guides) {
+    if (!g.match_freeze_state.empty() && g.match_freeze_state != input.freeze_state) {
+      continue;
+    }
     bool matched = true;
 
     if (!g.match_exc_code.empty()) {

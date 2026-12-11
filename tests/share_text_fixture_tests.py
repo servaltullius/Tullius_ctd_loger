@@ -351,7 +351,7 @@ def test_recommendation_classes_decide_the_sections() -> None:
         "immediate: Look at the load order.\n"
         "verify: Read the linked article first.\n"
         "recapture: ExceptionCode=0xC0000005.\n"
-        "next: Check whether Foo.dll shows up again and its version and requirements first\n"
+        "next: Check whether Foo.dll shows up again and, if you added it yourself, its version and requirements first\n"
     ), actual
 
     # Without recommendation_classes (older analyzers) the text tags decide.
@@ -370,28 +370,28 @@ def test_recommendation_classes_decide_the_sections() -> None:
     ), actual
 
 
+def _as_synchronization_stall(summary: dict) -> None:
+    summary["analysis"].update(is_crash_like=False, is_hang_like=True)
+    summary["recommendations"][0] = "[Synchronization stall] Check whether the freeze repeats."
+    summary["recommendation_classes"][0]["kind"] = "synchronization_stall"
+    summary["actionable_candidates"][0].update(
+        status_id="related",
+        cross_validated=False,
+        standalone_callstack=False,
+        family_count=1,
+        supporting_families=["hang_thread_group"],
+    )
+
+
 def test_candidate_next_actions_do_not_recommend_disabling_mods() -> None:
     fixture = "recommendation_classes_summary.json"
-
-    def as_synchronization_stall(summary: dict) -> None:
-        summary["analysis"].update(is_crash_like=False, is_hang_like=True)
-        summary["recommendations"][0] = "[Synchronization stall] Check whether the freeze repeats."
-        summary["recommendation_classes"][0]["kind"] = "synchronization_stall"
-        summary["actionable_candidates"][0].update(
-            status_id="related",
-            cross_validated=False,
-            standalone_callstack=False,
-            family_count=1,
-            supporting_families=["hang_thread_group"],
-        )
-
     forbidden = ("isolate", "격리", "disable", "비활성화")
     violations = []
     for mode in ("community", "clipboard", "community-ko", "clipboard-ko"):
         label = "다음 조치: " if mode.endswith("-ko") else "Next action: "
         for case, actual in (
             ("cross_validated", _run_harness(fixture, mode)),
-            ("hang_thread_group", _run_harness_on_modified(fixture, as_synchronization_stall, mode)),
+            ("hang_thread_group", _run_harness_on_modified(fixture, _as_synchronization_stall, mode)),
         ):
             next_actions = [line for line in actual.splitlines() if line.startswith((label, f"🛠️ {label}"))]
             assert len(next_actions) == 1 and "Foo.dll" in next_actions[0], actual
@@ -399,6 +399,33 @@ def test_candidate_next_actions_do_not_recommend_disabling_mods() -> None:
                 violations.append(f"{case} ({mode}): {next_actions[0]}")
 
     assert not violations, "\n".join(violations)
+
+
+def test_candidate_next_actions_include_conditional_version_and_requirements_check() -> None:
+    fixture = "recommendation_classes_summary.json"
+    for suffix, label, cross_validated, stall in (
+        (
+            "",
+            "Next action: ",
+            "Check whether Foo.dll shows up again and, if you added it yourself, its version and requirements first",
+            "Synchronization stall: check whether Foo.dll shows up in the same freeze again and, "
+            "if you added it yourself, its version and requirements first",
+        ),
+        (
+            "-ko",
+            "다음 조치: ",
+            "Foo.dll이(가) 다시 나오는지, 직접 추가했다면 버전·선행 모드부터 확인",
+            "동기화 정지: 같은 프리징에서 Foo.dll이(가) 다시 나오는지, 직접 추가했다면 버전·선행 모드부터 확인",
+        ),
+    ):
+        for mode, prefix in (("community", "🛠️ "), ("clipboard", "")):
+            action_label = prefix + label
+            for expected, actual in (
+                (cross_validated, _run_harness(fixture, mode + suffix)),
+                (stall, _run_harness_on_modified(fixture, _as_synchronization_stall, mode + suffix)),
+            ):
+                actions = [line for line in actual.splitlines() if line.startswith(action_label)]
+                assert actions == [action_label + expected], actions
 
 
 def test_troubleshooting_steps_fit_the_viewer_plain_checks() -> None:
@@ -842,6 +869,7 @@ if __name__ == "__main__":
     test_freeze_quick_answer_cause_is_not_used_as_an_inferred_mod()
     test_recommendation_classes_decide_the_sections()
     test_candidate_next_actions_do_not_recommend_disabling_mods()
+    test_candidate_next_actions_include_conditional_version_and_requirements_check()
     test_troubleshooting_steps_fit_the_viewer_plain_checks()
     test_forced_close_is_not_shared_as_a_ctd()
     test_slow_shutdown_is_not_shared_as_a_freeze()

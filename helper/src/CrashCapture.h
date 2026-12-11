@@ -536,18 +536,21 @@ enum class FilterVerdict {
   kRetryNewerCrash,
 };
 
-// Tests only: where the capture thread begins a wait in A's filters, when the
-// second-fault handles are ready.
+// Tests only: wait observations in A's filters when the second-fault handles
+// are ready.
 enum class CrashFilterWait : std::uint8_t
 {
   kShutdown,                // the shutdown filter, its deadline set
   kHeartbeatCheck,          // a heartbeat check after hb0 is read, a restarted one again
   kSecondFaultPublication,  // before A is let go, a slot being written
+  kSecondFaultPublicationSignaled,  // the publication wait returned WAIT_OBJECT_0
 };
 using CrashFilterWaitObserver = void (*)(CrashFilterWait wait, void* context) noexcept;
-// Runs on the capture thread before the wait can end. Null observes nothing.
-// Set and clear the observer outside a capture tick.
-void SetCrashFilterWaitObserverForTests(CrashFilterWaitObserver observer, void* context) noexcept;
+// Runs on the capture thread. Null observes nothing.
+// Set and clear the observer outside a capture tick. A nonzero publication
+// timeout gives a test publisher time to observe the Win32 wait under load.
+void SetCrashFilterWaitObserverForTests(
+  CrashFilterWaitObserver observer, void* context, DWORD publicationWaitMs = 0) noexcept;
 
 // Bounded retry budget for crash dump writes.
 inline constexpr int kDumpWriteAttempts = 3;

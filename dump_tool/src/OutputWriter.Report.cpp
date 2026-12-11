@@ -392,6 +392,7 @@ void WriteCrashLoggerReport(std::ostringstream& rpt, const AnalysisResult& r, bo
         << ", nearby_competitors=" << r.crash_logger_pairing_nearby_competitor_count
         << ", ambiguous=" << (r.crash_logger_pairing_ambiguous ? 1 : 0)
         << ", location_mismatch=" << (r.crash_logger_location_mismatch ? 1 : 0)
+        << ", process_mismatch=" << (r.crash_logger_process_mismatch ? 1 : 0)
         << ", confidence=" << r.crash_logger_pairing_confidence
         << ", later_crash=" << (r.crash_logger_later_crash ? 1 : 0) << "\n";
   }

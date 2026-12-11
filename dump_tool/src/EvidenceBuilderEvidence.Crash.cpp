@@ -14,6 +14,7 @@ namespace skydiag::dump_tool::internal {
 void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
   const bool en = ctx.en;
+  const bool useLogEvidence = !r.crash_logger_process_mismatch;
 
   // With B's own dump the second-fault item leads instead (EvidenceBuilder.cpp),
   // and says so when the log is B's; a log of another crash stays named.
@@ -44,7 +45,11 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
          L"ms, eligible=" + std::to_wstring(r.crash_logger_pairing_eligible_candidate_count))
       : (L" | 쌍짓기 시간차=" + std::to_wstring(r.crash_logger_pairing_time_delta_ms) +
          L"ms, 유효 후보=" + std::to_wstring(r.crash_logger_pairing_eligible_candidate_count));
-    if (r.crash_logger_location_mismatch && r.incident_second_fault &&
+    if (r.crash_logger_process_mismatch) {
+      e.details += en
+        ? L" | The log belongs to another process (PID mismatch) and was excluded from this analysis."
+        : L" | 다른 프로세스(PID 불일치)의 로그라 이 사고의 근거로 사용하지 않았습니다.";
+    } else if (r.crash_logger_location_mismatch && r.incident_second_fault &&
         r.incident_second_fault->crash_logger_log_is_second) {
       // ADR-0036 addendum: not maybe another crash's, but the second fault's.
       e.details += en
@@ -71,7 +76,7 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.crash_logger_exception_type.empty()) {
+  if (useLogEvidence && !r.crash_logger_exception_type.empty()) {
     // The exception Crash Logger reported; when the dump's own exception is a
     // secondary fault (inside CrashLogger), this is the original one.
     EvidenceItem e{};
@@ -88,7 +93,7 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.crash_logger_top_modules.empty()) {
+  if (useLogEvidence && !r.crash_logger_top_modules.empty()) {
     EvidenceItem e{};
     e.confidence_level = r.crash_logger_pairing_ambiguous
       ? i18n::ConfidenceLevel::kLow
@@ -101,7 +106,7 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.crash_logger_object_refs.empty()) {
+  if (useLogEvidence && !r.crash_logger_object_refs.empty()) {
     EvidenceItem e{};
     e.confidence_level = (!r.crash_logger_pairing_ambiguous && r.crash_logger_object_refs[0].relevance_score >= 14)
       ? i18n::ConfidenceLevel::kMedium
@@ -132,7 +137,7 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.crash_logger_unattributed_objects.empty()) {
+  if (useLogEvidence && !r.crash_logger_unattributed_objects.empty()) {
     // Spawned actors and other forms created at runtime have no plugin to
     // blame, but they say what the game was handling.
     EvidenceItem e{};
@@ -178,10 +183,10 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.crash_logger_cpp_exception_type.empty() ||
-      !r.crash_logger_cpp_exception_info.empty() ||
-      !r.crash_logger_cpp_exception_throw_location.empty() ||
-      !r.crash_logger_cpp_exception_module.empty()) {
+  if (useLogEvidence && (!r.crash_logger_cpp_exception_type.empty() ||
+                         !r.crash_logger_cpp_exception_info.empty() ||
+                         !r.crash_logger_cpp_exception_throw_location.empty() ||
+                         !r.crash_logger_cpp_exception_module.empty())) {
     std::vector<std::wstring> parts;
     if (!r.crash_logger_cpp_exception_type.empty()) {
       parts.push_back(L"Type: " + r.crash_logger_cpp_exception_type);
