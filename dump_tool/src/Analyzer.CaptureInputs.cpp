@@ -1336,6 +1336,7 @@ void IntegrateCrashLoggerLog(
     return;
   }
 
+  const bool processMismatch = out.pid != 0u && ids.process_id != 0u && out.pid != ids.process_id;
   out.crash_logger_log_path = logPath->wstring();
   out.crash_logger_pairing_log_time_from_name = pairing.selected_name_time != 0;
   out.crash_logger_pairing_time_delta_ms = pairing.time_delta_ms;
@@ -1344,14 +1345,20 @@ void IntegrateCrashLoggerLog(
   out.crash_logger_pairing_nearby_competitor_count = pairing.nearby_competitor_count;
   out.crash_logger_pairing_selected_kind = pairing.selected_kind;
   out.crash_logger_pairing_same_directory = pairing.selected_same_directory;
-  out.crash_logger_pairing_ambiguous = pairing.ambiguous;
-  out.crash_logger_pairing_confidence = pairing.ambiguous
+  out.crash_logger_process_mismatch = processMismatch;
+  out.crash_logger_pairing_ambiguous = pairing.ambiguous || processMismatch;
+  out.crash_logger_pairing_confidence = out.crash_logger_pairing_ambiguous
     ? "low"
     : (pairing.time_delta_ms <= 10'000ull ? "high" : "medium");
   if (pairing.ambiguous) {
     out.diagnostics.push_back(
       L"[CrashLogger] ambiguous log pairing; nearby competing logs=" +
       std::to_wstring(pairing.nearby_competitor_count));
+  }
+  if (processMismatch) {
+    out.diagnostics.push_back(
+      L"[CrashLogger] log PID " + std::to_wstring(ids.process_id) +
+      L" differs from dump PID " + std::to_wstring(out.pid) + L". Excluding the log as evidence for this dump.");
   }
 
   if (!logUtf8) {

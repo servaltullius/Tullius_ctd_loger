@@ -2,6 +2,24 @@
   "version": 1,
   "guides": [
     {
+      "id": "ENGINE_LOCK_DEADLOCK",
+      "match": { "freeze_state": "engine_lock_deadlock" },
+      "title_en": "Game Engine Lock Deadlock",
+      "title_ko": "게임 엔진 잠금 교착",
+      "steps_en": [
+        "See the report for the game threads and locks involved in the deadlock.",
+        "No mod is shown to have caused this, so do not remove mods just because they appear on those threads' stacks.",
+        "Follow any engine fix advice in the report. If the freeze repeats and no fix is listed, look for an engine fix mod for your game version.",
+        "Share this report when asking for help."
+      ],
+      "steps_ko": [
+        "교착에 관련된 게임 스레드와 잠금은 리포트에서 확인하세요.",
+        "어느 모드가 일으켰다는 근거가 없으니, 해당 스레드의 스택에 보인다는 이유만으로 모드를 빼지 마세요.",
+        "리포트에 엔진 수정 방법이 있으면 그 안내를 따르세요. 안내가 없고 프리징이 반복되면 지금 게임 버전에 맞는 엔진 수정 모드를 찾아보세요.",
+        "도움을 요청할 때 이 리포트를 공유하세요."
+      ]
+    },
+    {
       "id": "D6DDDA_1597_AV",
       "match": { "exc_code": "0xC0000005", "signature_id": "D6DDDA_1597_AV" },
       "title_en": "D6DDDA Access-Violation Investigation (Skyrim 1.5.97)",

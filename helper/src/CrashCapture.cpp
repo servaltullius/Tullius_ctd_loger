@@ -63,8 +63,10 @@ namespace {
 
 namespace fault = skydiag::second_fault;
 
+constexpr DWORD kSecondFaultPublicationWaitMs = 100;
 std::atomic<CrashFilterWaitObserver> g_crashFilterWaitObserver{nullptr};
 std::atomic<void*> g_crashFilterWaitContext{nullptr};
+std::atomic<DWORD> g_secondFaultPublicationWaitMs{kSecondFaultPublicationWaitMs};
 
 void ObserveCrashFilterWait(CrashFilterWait wait) noexcept
 {
@@ -344,8 +346,11 @@ bool HasNewerCrashRecord(
 
 }  // namespace
 
-void SetCrashFilterWaitObserverForTests(CrashFilterWaitObserver observer, void* context) noexcept
+void SetCrashFilterWaitObserverForTests(
+  CrashFilterWaitObserver observer, void* context, DWORD publicationWaitMs) noexcept
 {
+  g_secondFaultPublicationWaitMs.store(
+    publicationWaitMs == 0 ? kSecondFaultPublicationWaitMs : publicationWaitMs, std::memory_order_relaxed);
   g_crashFilterWaitContext.store(context, std::memory_order_relaxed);
   g_crashFilterWaitObserver.store(observer, std::memory_order_release);
 }
@@ -1988,7 +1993,7 @@ RecoveryCheckOutcome CheckRecoveryBeforeDump(
   if ((early == FilterVerdict::kDeleteRecovered || early == FilterVerdict::kDeleteBenign) &&
       cfg.checkRecoveryBeforeCrashDump && SecondFaultHandlesReady(proc) && fault::ReadState(*proc.secondFault) == fault::kWriting) {
     // ClaimSlot marks the slot writing before publishing its owner.
-    const auto deadline = GetTickCount64() + 100u;
+    const auto deadline = GetTickCount64() + g_secondFaultPublicationWaitMs.load(std::memory_order_relaxed);
     AppendLogLine(outBase, L"Waiting for the second fault being published before releasing this capture.");
     ObserveCrashFilterWait(CrashFilterWait::kSecondFaultPublication);
     while (fault::ReadState(*proc.secondFault) == fault::kWriting) {
@@ -1996,6 +2001,7 @@ RecoveryCheckOutcome CheckRecoveryBeforeDump(
       if (now >= deadline || WaitForSingleObject(proc.secondFaultPosted, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) {
         break;
       }
+      ObserveCrashFilterWait(CrashFilterWait::kSecondFaultPublicationSignaled);
     }
   }
   if (early != FilterVerdict::kRetryNewerCrash && IsUnhandledExceptionSignaled(unhandled)) {

@@ -1000,11 +1000,28 @@ void ResolveIncidentSecondFault(
   }
 }
 
+void ApplyTroubleshootingGuide(
+  const TroubleshootingGuideDatabase& guides, bool hangLike, i18n::Language language, AnalysisResult& out)
+{
+  TroubleshootingMatchInput input{};
+  input.exc_code = out.exc_code;
+  input.signature_id = out.signature_match ? out.signature_match->id : "";
+  input.is_hang = hangLike;
+  input.is_loading = (out.state_flags & skydiag::kState_Loading) != 0u;
+  input.is_snapshot = (out.exc_code == 0 && !hangLike);
+  input.freeze_state = out.freeze_analysis.state_id;
+  if (auto result = guides.Match(input, language)) {
+    out.troubleshooting_title = std::move(result->title);
+    out.troubleshooting_steps = std::move(result->steps);
+  }
+}
+
 void AnalyzeFreezeConsensus(
   const std::wstring& dumpPath, void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& allModules, const AnalyzeOptions& opt,
   bool keepOutOfHistory, const std::filesystem::path& historyPath, const std::string& analysisTimestamp,
   const std::shared_ptr<const internal::stackwalk_internal::MinidumpMemoryView>& sharedDumpMemory,
-  SharedSignatureDbCache& sharedSigDb, FreezeSignalInput& freezeSignals, AnalysisResult& out)
+  SharedSignatureDbCache& sharedSigDb, const TroubleshootingGuideDatabase& guides,
+  FreezeSignalInput& freezeSignals, AnalysisResult& out)
 {
   freezeSignals.is_hang_like = out.is_hang_like;
   freezeSignals.is_snapshot_like = out.is_snapshot_like;
@@ -1073,6 +1090,9 @@ void AnalyzeFreezeConsensus(
     // which this cause does not call for.
     out.troubleshooting_title.clear();
     out.troubleshooting_steps.clear();
+  } else if (out.freeze_analysis.state_id == "engine_lock_deadlock") {
+    // The initial guide was selected before the freeze verdict was available.
+    ApplyTroubleshootingGuide(guides, freezeSignals.is_hang_like, opt.language, out);
   }
   if (out.freeze_analysis.has_analysis) {
     BuildEvidenceAndSummary(out, opt.language);
@@ -1153,6 +1173,17 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   // SkyrimDiag blackbox (optional)
   Mo2FolderCache sharedMo2FolderCache;
   ParseBlackboxStream(dumpBase, dumpSize, mo2Index, modulePaths, out, &sharedMo2FolderCache);
+  if (out.pid == 0u) {
+    void* miscPtr = nullptr;
+    ULONG miscSize = 0;
+    if (ReadStreamSized(dumpBase, dumpSize, MiscInfoStream, &miscPtr, &miscSize) && miscPtr &&
+        miscSize >= sizeof(MINIDUMP_MISC_INFO)) {
+      const auto* misc = static_cast<const MINIDUMP_MISC_INFO*>(miscPtr);
+      if (misc->SizeOfInfo >= sizeof(MINIDUMP_MISC_INFO) && (misc->Flags1 & MINIDUMP_MISC1_PROCESS_ID) != 0u) {
+        out.pid = misc->ProcessId;
+      }
+    }
+  }
   if (!out.is_second_fault_capture) {
     TryConsumeCleanExitEvidence(dumpPath, out);
   }
@@ -1301,22 +1332,13 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
 
   // Best-effort troubleshooting guide matching. Not for a forced close: the
   // player has nothing to do (ADR-0022).
+  TroubleshootingGuideDatabase guides;
   if (!keepOutOfHistory && !opt.data_dir.empty()) {
-    TroubleshootingGuideDatabase tsDb;
     const auto guidesPath = std::filesystem::path(opt.data_dir) / L"troubleshooting_guides.json";
-    if (!tsDb.LoadFromJson(guidesPath)) {
+    if (!guides.LoadFromJson(guidesPath)) {
       out.diagnostics.push_back(L"[Data] failed to load troubleshooting_guides.json");
     } else {
-      TroubleshootingMatchInput tsInput{};
-      tsInput.exc_code = out.exc_code;
-      tsInput.signature_id = out.signature_match ? out.signature_match->id : "";
-      tsInput.is_hang = hangLike;
-      tsInput.is_loading = (out.state_flags & skydiag::kState_Loading) != 0u;
-      tsInput.is_snapshot = (out.exc_code == 0 && !hangLike);
-      if (auto result = tsDb.Match(tsInput, opt.language)) {
-        out.troubleshooting_title = std::move(result->title);
-        out.troubleshooting_steps = std::move(result->steps);
-      }
+      ApplyTroubleshootingGuide(guides, hangLike, opt.language, out);
     }
   }
 
@@ -1338,7 +1360,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   FreezeSignalInput freezeSignals{};
   AnalyzeFreezeConsensus(
     dumpPath, dumpBase, dumpSize, allModules, opt, keepOutOfHistory, historyPath, analysisTimestamp,
-    sharedDumpMemory, sharedSigDb, freezeSignals, out);
+    sharedDumpMemory, sharedSigDb, guides, freezeSignals, out);
   if (out.process_exit.detected || (out.crash_logger_freeze_dump_fault && keepOutOfHistory)) {
     RunOptionalStep(L"crash history update", out, [&] { RemoveReclassifiedCrashHistoryEntry(historyPath, out); });
   } else if (addToCrashHistory) {

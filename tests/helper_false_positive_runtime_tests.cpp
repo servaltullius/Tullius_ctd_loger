@@ -1,6 +1,7 @@
 #include <Windows.h>
 
 #include <DbgHelp.h>
+#include <wct.h>
 
 #include <atomic>
 #include <chrono>
@@ -4354,7 +4355,7 @@ template <class Observer>
 class ScopedCrashFilterWaitObserver
 {
 public:
-  explicit ScopedCrashFilterWaitObserver(Observer observer) : observer_(observer)
+  explicit ScopedCrashFilterWaitObserver(Observer observer, DWORD publicationWaitMs = 0) : observer_(observer)
   {
     SetCrashFilterWaitObserverForTests([](CrashFilterWait wait, void* context) noexcept {
       auto& self = *static_cast<ScopedCrashFilterWaitObserver*>(context);
@@ -4363,7 +4364,7 @@ public:
       } catch (...) {
         self.failed_ = true;
       }
-    }, this);
+    }, this, publicationWaitMs);
   }
 
   ScopedCrashFilterWaitObserver(const ScopedCrashFilterWaitObserver&) = delete;
@@ -4728,6 +4729,7 @@ void TestRepeatedNoncontinuableChecksRecoveryBeforeDump()
 void TestSecondFaultAtRecoveryRelease()
 {
   enum class Case { kResumed, kWriting, kOptOutRepeat };
+  enum class PublicationStage { kBeforeWait, kAboutToWait, kHelperReturned };
   for (const auto which : {Case::kResumed, Case::kWriting, Case::kOptOutRepeat}) {
     SecondFaultHarness harness;
     harness.proc.unhandledHold = MakeSignalEvent(true);
@@ -4745,6 +4747,13 @@ void TestSecondFaultAtRecoveryRelease()
     });
     bool observed = false;
     bool claimedSlot = false;
+    bool sawPublicationWait = false;
+    bool publicationWaitSignaled = false;
+    const DWORD helperThreadId = GetCurrentThreadId();
+    const std::unique_ptr<void, decltype(&CloseThreadWaitChainSession)> waitChain(
+      which == Case::kWriting ? OpenThreadWaitChainSession(0, nullptr) : nullptr, CloseThreadWaitChainSession);
+    Require(which != Case::kWriting || waitChain, "Open a wait-chain session for publication");
+    std::atomic<PublicationStage> publicationStage{PublicationStage::kBeforeWait};
     auto observeWait = [&](CrashFilterWait wait) {
       if (wait == CrashFilterWait::kHeartbeatCheck && !claimedSlot) {
         // Claim the slot after the recovery check has accepted the channel.
@@ -4753,30 +4762,57 @@ void TestSecondFaultAtRecoveryRelease()
       }
       if (wait == CrashFilterWait::kSecondFaultPublication) {
         observed = !HasDumpFile(harness.outBase);
-        second::SetOwner(harness.slot, harness.kSequence);
-        harness.FinishPublication();
+        publicationStage.store(PublicationStage::kAboutToWait);
+        publicationStage.notify_one();
+      }
+      if (wait == CrashFilterWait::kSecondFaultPublicationSignaled) {
+        publicationWaitSignaled = true;
       }
     };
     std::optional<ScopedCrashFilterWaitObserver<decltype(observeWait)>> observer;
     if (which == Case::kWriting) {
-      observer.emplace(observeWait);
+      observer.emplace(observeWait, 10'000u);
     }
     std::thread plugin([&] {
-      if (which != Case::kWriting) {
+      if (which == Case::kWriting) {
+        publicationStage.wait(PublicationStage::kBeforeWait);
+        // The observer runs before WaitForSingleObject. WCT reports the
+        // thread as blocked even though it cannot describe the event itself.
+        while (publicationStage.load() == PublicationStage::kAboutToWait) {
+          WAITCHAIN_NODE_INFO node{};
+          DWORD nodeCount = 1;
+          BOOL cycle = FALSE;
+          if (!GetThreadWaitChain(waitChain.get(), 0, 0, helperThreadId, &nodeCount, &node, &cycle)) {
+            return;
+          }
+          if (nodeCount == 1 && node.ObjectType == WctThreadType && node.ObjectStatus == WctStatusBlocked) {
+            sawPublicationWait = true;
+            second::SetOwner(harness.slot, harness.kSequence);
+            harness.FinishPublication();
+            break;
+          }
+          SwitchToThread();
+        }
+        if (!sawPublicationWait) {
+          return;
+        }
+      } else {
         const char* marker = which == Case::kOptOutRepeat ?
           "checking whether the game recovers" : "unhandled-exception signal and hold ready";
         observed = WaitForRecoveryCheck(harness, marker) && !HasDumpFile(harness.outBase);
         harness.Publish();
       }
-      // For kWriting this counts from before the recovery check: only a bound
-      // for a helper that never settles B.
       if (WaitForSingleObject(harness.proc.secondFaultSettled, 60000) == WAIT_OBJECT_0) {
         second::MarkResumed(harness.slot, harness.kSequence);
       }
     });
     const bool handled = HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state);
+    publicationStage.store(PublicationStage::kHelperReturned);
+    publicationStage.notify_one();
     plugin.join();
     Require(!observer || !observer->Failed(), "The recovery-release wait observer completed");
+    Require(which != Case::kWriting || sawPublicationWait, "The helper blocks before the second fault is published");
+    Require(which != Case::kWriting || publicationWaitSignaled, "The Win32 publication wait returns WAIT_OBJECT_0");
     const auto& crash = harness.state.crashCaptured;
     Require(observed && handled && !crash.latched && crash.releasedOnBriefHeartbeat,
       "Recovered A is released after the lower filter resumes B");

@@ -4018,6 +4018,44 @@ void TestTroubleshootingStepsDoNotDisableCandidates()
   Require(violations == 0, "troubleshooting steps must not tell players to disable candidate mods");
 }
 
+void TestEngineLockDeadlockTroubleshooting()
+{
+  using skydiag::dump_tool::TroubleshootingGuideDatabase;
+  using skydiag::dump_tool::TroubleshootingMatchInput;
+  TroubleshootingGuideDatabase db;
+  Require(db.LoadFromJson(std::filesystem::path(__FILE__).parent_path().parent_path() / "dump_tool" / "data" /
+                          "troubleshooting_guides.json"),
+    "the bundled troubleshooting guides load");
+  const TroubleshootingMatchInput inputs[] = {
+    { .is_hang = true, .freeze_state = "engine_lock_deadlock" },
+    { .exc_code = 0xE06D7363u, .is_hang = true, .freeze_state = "engine_lock_deadlock" },
+    { .exc_code = 0xC0000005u, .signature_id = "D6DDDA_1597_AV", .is_hang = true, .freeze_state = "engine_lock_deadlock" },
+  };
+  for (const auto& input : inputs) {
+    for (const auto lang : kLanguages) {
+      const bool en = lang == i18n::Language::kEnglish;
+      const auto guide = db.Match(input, lang);
+      if (!guide) {
+        throw std::runtime_error("the engine deadlock gets its own guide");
+      }
+      Require(guide->title == (en ? L"Game Engine Lock Deadlock" : L"게임 엔진 잠금 교착"),
+        "the engine deadlock guide takes priority over exception and signature matches");
+      Require(guide->steps.size() == 4u, "the engine deadlock gets its own four-step guide");
+      const auto& steps = guide->steps;
+      Require(Contains(steps[0], en ? L"threads and locks" : L"스레드와 잠금") &&
+                Contains(steps[1], en ? L"do not remove mods" : L"모드를 빼지 마세요") &&
+                Contains(steps[2], en ? L"for your game version" : L"지금 게임 버전") &&
+                Contains(steps[3], en ? L"Share this report" : L"이 리포트를 공유"),
+        "the guide explains the report, preserves mods, and advises finding an engine fix and sharing the report");
+      for (const auto& step : steps) {
+        Require(!Contains(step, L"WCT") && !Contains(step, L"disable") && !Contains(step, L"Disable") &&
+                  (!en || step.size() <= 180),
+          "each step avoids WCT and mod removal instructions and fits the English display limit");
+      }
+    }
+  }
+}
+
 void TestRecommendationsDoNotDisableCandidates()
 {
   using skydiag::dump_tool::internal::BuildRecommendations;
@@ -4165,6 +4203,7 @@ int main()
     TestRecommendationsKeepDiagnosticActions();
     TestRecommendationsDoNotDisableCandidates();
     TestTroubleshootingStepsDoNotDisableCandidates();
+    TestEngineLockDeadlockTroubleshooting();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
     TestCrashLoggerFreezeDumpFaultAnswer();

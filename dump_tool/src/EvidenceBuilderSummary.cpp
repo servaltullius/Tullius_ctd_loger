@@ -685,6 +685,12 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
             L". (Confidence: " + crashNonHookSuspectConf + L")")
         : (L"크래시 위치가 " + who + L"(" + frameworkLabel + L")로 보고되었지만, " + suspectBasis + L"에서는 " + nonHookSuspectWho +
             L" 가 유력합니다. (신뢰도: " + crashNonHookSuspectConf + L")");
+    } else if (faultIsCrashLogger && r.crash_logger_process_mismatch) {
+      summary = en
+        ? (L"Crash is reported in " + who + L". The Crash Logger log belongs to another process (PID mismatch) "
+           L"and was excluded from this analysis. (Confidence: Low)")
+        : (L"크래시 위치는 " + who + L"입니다. Crash Logger 로그는 다른 프로세스(PID 불일치)의 로그라 "
+           L"이 사고의 근거로 사용하지 않았습니다. (신뢰도: 낮음)");
     } else if (faultIsCrashLogger && r.crash_logger_pairing_ambiguous) {
       summary = en
         ? (L"Crash is reported in " + who + L", most likely a secondary fault from Crash Logger probing memory while it reported another crash. "
