@@ -1050,6 +1050,38 @@ void TestManualCaptureOfAStalledGame()
   }
 }
 
+void TestManualWaitCycleOrder()
+{
+  const std::string yes = R"([{"tid":22,"isCycle":true}])";
+  const std::string no = R"([{"tid":22,"isCycle":false}])";
+  for (const auto lang : kLanguages) {
+    for (bool first : {false, true}) {
+      for (bool second : {false, true}) {
+        AnalysisResult r{};
+        r.dump_path = L"SkyrimDiag_Manual_20261110_120000_000.dmp";
+        r.has_wct = true;
+        r.wct_json_utf8 = std::string(R"({"capture":{"kind":"manual","secondsSinceHeartbeat":0.2,)"
+          R"("gameInForeground":true,"gameWindowResponsive":true,"thresholdSec":10},"threads":)") +
+          (first ? yes : no) + R"(,"capture_passes":2,"passes":[{"threads":)" + (first ? yes : no) +
+          R"(},{"threads":)" + (second ? yes : no) + "}]}";
+        BuildEvidenceAndSummary(r, lang);
+        Require(r.is_hang_like == (first && second) && r.is_snapshot_like == !(first && second),
+          "a single sample does not turn a responsive manual capture into a freeze");
+      }
+    }
+    for (const auto* age : {"9.9", "10.0", "17.0"}) {
+      AnalysisResult r{};
+      r.dump_path = L"SkyrimDiag_Manual_20261110_120000_000.dmp";
+      r.has_wct = true;
+      r.wct_json_utf8 = std::string(R"({"capture":{"kind":"manual","secondsSinceHeartbeat":)") + age +
+        R"(,"gameInForeground":false,"gameWindowResponsive":true,"isLoading":true,"thresholdSec":10},"threads":[]})";
+      BuildEvidenceAndSummary(r, lang);
+      Require(r.is_snapshot_like && !r.is_hang_like && r.quick_answer.kind != "freeze",
+        "an automatic threshold cannot promote an answering background window");
+    }
+  }
+}
+
 void TestHistoryShowsUtf8ModuleNames()
 {
   auto r = MakeCrashIn(L"SkyrimSE.exe", std::wstring(kGameDir) + L"SkyrimSE.exe");
@@ -1118,6 +1150,7 @@ int main()
     TestLoadingSnapshotGetsNoCrashAdvice();
     TestManualLoadingCaptureHasOneHeartbeatRule();
     TestManualCaptureOfAStalledGame();
+    TestManualWaitCycleOrder();
     TestHistoryShowsUtf8ModuleNames();
     TestLongDumpTextNeedsNoFixedBuffer();
   } catch (const std::exception& e) {

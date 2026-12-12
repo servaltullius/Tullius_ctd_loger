@@ -2049,8 +2049,31 @@ static void Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCell
   assert(distinctRefs[1].esp_name == "SecondBlock.esp" && distinctRefs[1].form_id == "0xBB000002");
 }
 
+static void Test_ProcessHeadersAndMergedReports()
+{
+  using skydiag::dump_tool::crashlogger_core::SelectCrashLoggerReportAscii;
+  const std::string a =
+    "CRASH TIME: 2097-07-13 12:00:01\r\nCrashLoggerSSE v1.27.0\r\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000123 Other.dll+123\r\n"
+    "Exception Thread ID: 33\r\nPROCESS INFO:\r\nProcess ID: 101\r\n\r\n";
+  const std::string b =
+    "CRASH TIME: 2097-07-13 12:00:02\r\nCrashLoggerSSE v1.27.0\r\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000123 Right.dll+123\r\n"
+    "Exception Thread ID: 23\r\nPROCESS INFO:\r\nProcess ID: 202\r\n\r\n";
+  const auto both = a + b;
+  const auto selected = SelectCrashLoggerReportAscii(both, 202, 23);
+  assert(selected.isolated && selected.text == b && !selected.ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(both, 101, 33).text == a);
+  assert(SelectCrashLoggerReportAscii(both, 303, 23).ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(both, 202, 22).ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(b + b, 202, 23).ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(b + "Process ID: 203\r\n", 202, 23).ids.conflicting_reports);
+  assert(!SelectCrashLoggerReportAscii("CrashLoggerSSE\nPROBABLE CALL STACK:\n", 202, 23).ids.conflicting_reports);
+}
+
 int main()
 {
+  Test_ProcessHeadersAndMergedReports();
   Test_ExtractEspRefs_LongHostileLinesStayLinear();
   Test_ThreadDumpProgress_TruncatedAndComplete();
   Test_CrashLoggerLocationContradictsDumpFault();

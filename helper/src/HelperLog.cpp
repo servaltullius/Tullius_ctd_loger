@@ -8,12 +8,13 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "HelperCommon.h"
 #include "SkyrimDiagHelper/LogRotation.h"
+#include "SkyrimDiagHelper/RegularFileStamp.h"
 #include "SkyrimDiagHelper/RetentionFiles.h"
 #include "SkyrimDiagHandle.h"
 #include "SkyrimDiagLongPath.h"
@@ -35,7 +36,7 @@ std::vector<std::wstring> g_sessionStartLines;
 std::filesystem::path g_sessionOutBase;
 std::filesystem::path g_preSessionOutBase;
 std::mutex g_logMutex;
-std::unordered_set<std::string> g_sessionDumpTokens;
+std::unordered_map<std::filesystem::path, RegularFileStamp> g_sessionDumps;
 std::mutex g_sessionDumpMutex;
 
 void ClearLogUnlocked(const std::filesystem::path& outBase)
@@ -253,10 +254,13 @@ void AppendLogLine(const std::filesystem::path& outBase, std::wstring_view line)
 void RecordSessionDump(std::wstring_view dumpPath) noexcept
 {
   try {
-    auto token = TryExtractTimestampToken(PathPartUtf8(std::filesystem::path(dumpPath).stem()));
-    if (token) {
+    const auto path = skydiag::PlainPath(std::filesystem::path(dumpPath)).lexically_normal();
+    if (path.extension() != L".dmp" || !TryExtractTimestampToken(PathPartUtf8(path.stem()))) {
+      return;
+    }
+    if (const auto stamp = ReadRegularFileStamp(path)) {
       std::lock_guard<std::mutex> lock(g_sessionDumpMutex);
-      g_sessionDumpTokens.insert(std::move(*token));
+      g_sessionDumps.insert_or_assign(path, *stamp);
     }
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): recording must never fail an already written dump
   }
@@ -265,17 +269,17 @@ void RecordSessionDump(std::wstring_view dumpPath) noexcept
 void ClearSessionDumpTokensForTests()
 {
   std::lock_guard<std::mutex> lock(g_sessionDumpMutex);
-  g_sessionDumpTokens.clear();
+  g_sessionDumps.clear();
 }
 
 static void KeepSessionHelperLogBesideDumpsImpl(const std::filesystem::path& outBase)
 {
-  std::unordered_set<std::string> tokens;
+  decltype(g_sessionDumps) dumps;
   {
     std::lock_guard<std::mutex> lock(g_sessionDumpMutex);
-    tokens = g_sessionDumpTokens;
+    dumps = g_sessionDumps;
   }
-  if (tokens.empty()) {
+  if (dumps.empty()) {
     return;
   }
   const auto logBytes = ReadSessionLogTail(outBase);
@@ -284,24 +288,17 @@ static void KeepSessionHelperLogBesideDumpsImpl(const std::filesystem::path& out
     return;
   }
 
-  std::error_code ec;
-  const auto entries = skydiag::ListDirectoryForIo(outBase, ec);
-  if (ec) {
-    return;
-  }
+  const auto outputDir = skydiag::PlainPath(outBase).lexically_normal();
   std::size_t keptCount = 0;
   std::wstring copies;
   std::wstring failures;
-  for (const auto& entry : entries) {
-    if (entry.directory || entry.path.extension() != L".dmp") {
+  for (const auto& [path, stamp] : dumps) {
+    // A released dump can be promoted or disappear before shutdown. Ignore
+    // the previous path, even if another file has since reused its name.
+    if (path != (outputDir / path.filename()).lexically_normal() || ReadRegularFileStamp(path) != stamp) {
       continue;
     }
-    const auto stem = entry.path.stem();
-    const auto token = TryExtractTimestampToken(PathPartUtf8(stem));
-    if (!token || !tokens.contains(*token)) {
-      continue;
-    }
-    const auto copyName = stem.native() + L"_HelperLog.txt";
+    const auto copyName = path.stem().native() + L"_HelperLog.txt";
     const bool kept = WriteTextFileUtf8(outBase / copyName, *logBytes);
     auto& names = kept ? copies : failures;
     if (!names.empty()) {
@@ -311,7 +308,7 @@ static void KeepSessionHelperLogBesideDumpsImpl(const std::filesystem::path& out
       ++keptCount;
       names += copyName;
     } else {
-      names += entry.path.filename().native();
+      names += path.filename().native();
     }
   }
   if (keptCount > 0) {

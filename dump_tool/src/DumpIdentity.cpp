@@ -1,7 +1,7 @@
 #include "DumpIdentity.h"
 
 #include <Windows.h>
-#include <bcrypt.h>
+#include "SkyrimDiagSha256.h"
 
 #include <algorithm>
 #include <array>
@@ -11,68 +11,12 @@
 #include <limits>
 #include <sstream>
 #include <utility>
-#include <vector>
 
 namespace skydiag::dump_tool {
 namespace {
 
-class BCryptAlgorithm final
-{
-public:
-  ~BCryptAlgorithm()
-  {
-    if (handle_) {
-      BCryptCloseAlgorithmProvider(handle_, 0);
-    }
-  }
-
-  BCRYPT_ALG_HANDLE* Put() noexcept { return &handle_; }
-  BCRYPT_ALG_HANDLE Get() const noexcept { return handle_; }
-
-private:
-  BCRYPT_ALG_HANDLE handle_ = nullptr;
-};
-
-class BCryptHash final
-{
-public:
-  ~BCryptHash()
-  {
-    if (handle_) {
-      BCryptDestroyHash(handle_);
-    }
-  }
-
-  BCRYPT_HASH_HANDLE* Put() noexcept { return &handle_; }
-  BCRYPT_HASH_HANDLE Get() const noexcept { return handle_; }
-
-private:
-  BCRYPT_HASH_HANDLE handle_ = nullptr;
-};
-
-bool BCryptSucceeded(NTSTATUS status) noexcept
-{
-  return status >= 0;
-}
-
-std::string HexLower(const std::vector<std::uint8_t>& bytes)
-{
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string out;
-  out.resize(bytes.size() * 2u);
-  for (std::size_t i = 0; i < bytes.size(); ++i) {
-    out[i * 2u] = kHex[(bytes[i] >> 4u) & 0x0fu];
-    out[i * 2u + 1u] = kHex[bytes[i] & 0x0fu];
-  }
-  return out;
-}
-
-void SetError(std::wstring* err, std::wstring message)
-{
-  if (err) {
-    *err = std::move(message);
-  }
-}
+using skydiag::sha256::HashBytes;
+using skydiag::sha256::SetError;
 
 struct DumpHandleMetadata
 {
@@ -152,6 +96,13 @@ std::string DumpIdentity::StorageMetadataKey() const
   return out.str();
 }
 
+std::string ContentSha256(std::string_view bytes)
+{
+  std::string digest;
+  HashBytes(bytes.data(), bytes.size(), &digest, nullptr);
+  return digest;
+}
+
 bool ComputeDumpIdentity(
   void* dumpFileHandle,
   const void* mappedBytes,
@@ -177,81 +128,8 @@ bool ComputeDumpIdentity(
     return false;
   }
 
-  BCryptAlgorithm algorithm;
-  if (!BCryptSucceeded(BCryptOpenAlgorithmProvider(
-        algorithm.Put(),
-        BCRYPT_SHA256_ALGORITHM,
-        nullptr,
-        0))) {
-    SetError(err, L"BCryptOpenAlgorithmProvider(SHA256) failed");
-    return false;
-  }
-
-  DWORD objectLength = 0;
-  DWORD resultLength = 0;
-  if (!BCryptSucceeded(BCryptGetProperty(
-        algorithm.Get(),
-        BCRYPT_OBJECT_LENGTH,
-        reinterpret_cast<PUCHAR>(&objectLength),
-        sizeof(objectLength),
-        &resultLength,
-        0)) ||
-      objectLength == 0u) {
-    SetError(err, L"BCrypt SHA256 object length query failed");
-    return false;
-  }
-
-  DWORD hashLength = 0;
-  if (!BCryptSucceeded(BCryptGetProperty(
-        algorithm.Get(),
-        BCRYPT_HASH_LENGTH,
-        reinterpret_cast<PUCHAR>(&hashLength),
-        sizeof(hashLength),
-        &resultLength,
-        0)) ||
-      hashLength != 32u) {
-    SetError(err, L"BCrypt SHA256 hash length query failed");
-    return false;
-  }
-
-  std::vector<std::uint8_t> hashObject(objectLength);
-  BCryptHash hash;
-  if (!BCryptSucceeded(BCryptCreateHash(
-        algorithm.Get(),
-        hash.Put(),
-        hashObject.data(),
-        static_cast<ULONG>(hashObject.size()),
-        nullptr,
-        0,
-        0))) {
-    SetError(err, L"BCryptCreateHash(SHA256) failed");
-    return false;
-  }
-
-  const auto* bytes = static_cast<const std::uint8_t*>(mappedBytes);
-  std::uint64_t offset = 0;
-  constexpr std::uint64_t kHashChunkBytes = 64ull * 1024ull * 1024ull;
-  while (offset < mappedSize) {
-    const auto take64 = (std::min)(kHashChunkBytes, mappedSize - offset);
-    const auto take = static_cast<ULONG>(take64);
-    if (!BCryptSucceeded(BCryptHashData(
-          hash.Get(),
-          const_cast<PUCHAR>(bytes + static_cast<std::size_t>(offset)),
-          take,
-          0))) {
-      SetError(err, L"BCryptHashData(SHA256) failed");
-      return false;
-    }
-    offset += take64;
-  }
-
-  std::vector<std::uint8_t> digest(hashLength);
-  if (!BCryptSucceeded(BCryptFinishHash(
-        hash.Get(),
-        digest.data(),
-        static_cast<ULONG>(digest.size()),
-        0))) {
-    SetError(err, L"BCryptFinishHash(SHA256) failed");
+  std::string digest;
+  if (!HashBytes(mappedBytes, mappedSize, &digest, err)) {
     return false;
   }
 
@@ -264,7 +142,7 @@ bool ComputeDumpIdentity(
     return false;
   }
 
-  out->sha256 = HexLower(digest);
+  out->sha256 = std::move(digest);
   out->size_bytes = metadataBefore.size_bytes;
   out->last_write_time_utc_100ns = metadataBefore.last_write_time_utc_100ns;
   if (err) {

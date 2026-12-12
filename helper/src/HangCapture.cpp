@@ -10,6 +10,7 @@
 
 #include "CaptureCommon.h"
 #include "CrashCapture.h"
+#include "FreezeCapture.h"
 #include "HelperLog.h"
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/HangDetect.h"
@@ -125,13 +126,17 @@ HangTickResult HandleHangTick(
     cfg, proc.shm->header, static_cast<std::uint64_t>(now.QuadPart),
     stateFlags, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
 
+  if (state->hangCaptureFailedThisEpisode && state->episodeHeartbeatQpc != heartbeatQpc) {
+    ResetHangCaptureEpisode(state, heartbeatQpc);
+  }
+
   if (!decision.isHang) {
     // Under the threshold, but is that a recovery? The threshold follows the
     // game's flags, which can change while the heartbeat stays stopped (a
     // load flag makes it 600 s). A captured or skipped episode is over only
     // when the heartbeat has moved; otherwise it would be released as
     // "recovered" and the exit would no longer see it.
-    const bool episodeOpen = state->hangCapturedThisEpisode || state->hangSkippedAsClosingThisEpisode;
+    const bool episodeOpen = state->HangCaptureAttempted() || state->hangSkippedAsClosingThisEpisode;
     if (episodeOpen && state->episodeHeartbeatQpc != 0u &&
         proc.shm->header.last_heartbeat_qpc == state->episodeHeartbeatQpc) {
       NoteGameClosingAfterCapture(proc, outBase, state);
@@ -147,6 +152,17 @@ HangTickResult HandleHangTick(
     // A captured hang that turns into the game's exit was a slow shutdown.
     NoteGameClosingAfterCapture(proc, outBase, state);
     return HangTickResult::kContinue;
+  }
+
+  if (state->hangCaptureFailedThisEpisode) {
+    if (state->gameQuitRequested || !proc.process || WaitForSingleObject(proc.process, 0) != WAIT_TIMEOUT ||
+        CrashSignalPending(proc)) {
+      state->nextHangRetryTick64 = 0;
+    }
+    if (!state->nextHangRetryTick64 || GetTickCount64() < state->nextHangRetryTick64) {
+      NoteGameClosingAfterCapture(proc, outBase, state);
+      return HangTickResult::kContinue;
+    }
   }
 
   // Common case: users Alt-Tab away while Skyrim is intentionally paused.
@@ -171,7 +187,7 @@ HangTickResult HandleHangTick(
   // A crash published meanwhile, or the process exit, is left to the helper
   // loop's next iteration: the crash capture comes first, and the exit tick
   // drains the crash record, classifies the exit and opens deferred viewers.
-  if (proc.process) {
+  if (proc.process && !state->hangCaptureFailedThisEpisode) {
     // The user may dismiss a plugin's error dialog and the game may exit
     // before the capture can see it.
     if (!state->modalDialogSeenThisEpisode && !skydiag::helper::CaptureModalDialogs(proc.pid).empty()) {
@@ -200,7 +216,7 @@ HangTickResult HandleHangTick(
   const auto [decision2, heartbeatQpc2] = skydiag::helper::EvaluateHangHeartbeat(
     cfg, proc.shm->header, static_cast<std::uint64_t>(now2.QuadPart),
     stateFlags2, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
-  if (!decision2.isHang) {
+  if (!decision2.isHang || (state->hangCaptureFailedThisEpisode && heartbeatQpc2 != heartbeatQpc)) {
     AppendLogLine(
       outBase,
       heartbeatQpc2 > heartbeatQpc
@@ -214,6 +230,7 @@ HangTickResult HandleHangTick(
   // A shutdown that outlasts the grace wait: the game is tearing down, not
   // frozen, and its dump would fail part way.
   if (SkipHangIfGameIsClosing(proc, outBase, decision2, state)) {
+    state->nextHangRetryTick64 = 0;
     return HangTickResult::kContinue;
   }
 
@@ -231,8 +248,15 @@ HangTickResult HandleHangTick(
 
   // The suppression check above can take a moment (a window probe); a crash
   // published by then is captured first.
-  if (proc.crashEvent && WaitForSingleObject(proc.crashEvent, 0) == WAIT_OBJECT_0) {
+  if (CrashSignalPending(proc)) {
+    state->nextHangRetryTick64 = 0;
     AppendLogLine(outBase, L"Hang confirmed but a crash event arrived; handling the crash first.");
+    return HangTickResult::kContinue;
+  }
+
+  if (state->hangCaptureFailedThisEpisode &&
+      (heartbeatQpc2 != proc.shm->header.last_heartbeat_qpc || WaitForSingleObject(proc.process, 0) != WAIT_TIMEOUT)) {
+    state->nextHangRetryTick64 = 0;
     return HangTickResult::kContinue;
   }
 

@@ -73,6 +73,137 @@ static void RemoveTempDirs()
   }
 }
 
+static void Test_OnlyPrunesFilesOwnedByTheSelectedCapture()
+{
+  using namespace skydiag::helper;
+  for (const bool byBytes : {false, true}) {
+    const auto dir = MakeTempDir();
+    const std::string old = "SkyrimDiag_Crash_20260101_030000";
+    const auto kept = old + "_123";
+    for (const auto& stem : {old, kept}) {
+      WriteFile(dir / (stem + ".dmp"), 16);
+      for (const auto* suffix : {"_HelperLog.txt", "_SkyrimDiagSummary.json", "_SkyrimDiagReport.txt",
+                                 "_SkyrimDiagBlackbox.jsonl", "_SkyrimDiagWct.json", "_PluginScan.json",
+                                 "_GpuDriverEvents.json"}) {
+        WriteFile(dir / (stem + suffix));
+      }
+    }
+    for (const auto* tail : {"_my_notes.txt", "_backup.dmp", "_123_my_backup.dmp", "_manual.etl",
+                             "_SkyrimDiagReport.txt.bak", "_HelperLog.txt.bak", "_20260102_090000.dmp"}) {
+      WriteFile(dir / (old + tail));
+    }
+    if (byBytes) {
+      PruneDumpsOverTotalBytes(dir, 16);
+    } else {
+      RetentionLimits limits{};
+      limits.maxCrashDumps = 1;
+      ApplyRetentionToOutputDir(dir, limits);
+    }
+    assert(!Exists(dir / (old + ".dmp")));
+    assert(Exists(dir / (kept + ".dmp")));
+    for (const auto* suffix : {"_HelperLog.txt", "_SkyrimDiagSummary.json", "_SkyrimDiagReport.txt",
+                               "_SkyrimDiagBlackbox.jsonl", "_SkyrimDiagWct.json", "_PluginScan.json",
+                               "_GpuDriverEvents.json"}) {
+      assert(!Exists(dir / (old + suffix)));
+      assert(Exists(dir / (kept + suffix)));
+    }
+    assert(CollectRegularFiles(dir).size() == 15);
+  }
+}
+
+static void Test_SweepSkipsReplacedAndLateFiles()
+{
+  using namespace skydiag::helper;
+  const auto dir = MakeTempDir();
+  const std::string old = "SkyrimDiag_Manual_20260101_030000_000";
+  const auto report = dir / (old + "_SkyrimDiagReport.txt");
+  const auto late = dir / (old + "_HelperLog.txt");
+  const auto dumped = dir / (old + ".dmp");
+  WriteFile(dumped);
+  WriteFile(report);
+  WriteFile(dir / "SkyrimDiag_Manual_20260101_030001_000.dmp");
+  RetentionInventory snapshot;
+  const auto files = CollectRegularFiles(dir, &snapshot);
+  const auto dumps = CollectFilesByPrefixAndExt(files, kManualDumpFiles.prefix, ".dmp");
+  WriteFile(report, 42);
+  WriteFile(late);
+  PruneDumpFilesFromCollected(dir, dumps, kManualDumpFiles.prefix, 1, false, true, false, &snapshot);
+  assert(!Exists(dumped));
+  assert(Exists(report) && Exists(late));
+  WriteFile(dumped, 91);
+  PruneDumpFilesFromCollected(dir, dumps, kManualDumpFiles.prefix, 1, false, true, false, &snapshot);
+  assert(Exists(dumped));
+}
+
+// A restored backup can have the same size and timestamp as the original.
+// The copy and the original are different files, even with identical bytes.
+static void Test_RetentionDoesNotRemoveAReplacementWithIdenticalMetadata()
+{
+  using namespace skydiag::helper;
+  const auto dir = MakeTempDir();
+  const auto old = dir / "SkyrimDiag_Manual_20260401_120000.dmp";
+  const auto backup = dir / "manual.backup";
+  WriteFile(old);
+  WriteFile(backup);
+  WriteFile(dir / "SkyrimDiag_Manual_20260401_120001.dmp");
+  std::filesystem::last_write_time(backup, std::filesystem::last_write_time(old));
+
+  RetentionInventory inventory;
+  const auto files = CollectRegularFiles(dir, &inventory);
+  const auto dumps = CollectFilesByPrefixAndExt(files, kManualDumpFiles.prefix, ".dmp");
+  std::filesystem::rename(old, dir / "original.copy");
+  std::filesystem::rename(backup, old);
+  PruneDumpFilesFromCollected(dir, dumps, kManualDumpFiles.prefix, 1, false, true, false, &inventory);
+  assert(Exists(old));
+}
+
+static void Test_ByteLimitOnlyUsesTheInitialListing()
+{
+  using namespace skydiag::helper;
+  const auto dir = MakeTempDir();
+  const auto old = dir / "SkyrimDiag_Crash_20260401_120000.dmp";
+  const auto kept = dir / "SkyrimDiag_Crash_20260401_120002.dmp";
+  const auto late = dir / "SkyrimDiag_Crash_20260401_120001.dmp";
+  const auto report = dir / "SkyrimDiag_Crash_20260401_120000_SkyrimDiagReport.txt";
+  WriteFile(old, 8);
+  WriteFile(kept, 8);
+  RetentionInventory inventory;
+  CollectRegularFiles(dir, &inventory);
+  WriteFile(late, 8);
+  WriteFile(report);
+  PruneDumpsOverTotalBytesFromInventory(dir, inventory, 8);
+  assert(!Exists(old) && Exists(kept) && Exists(late) && Exists(report));
+  assert(inventory.files.size() == 1 && inventory.files.contains(kept.filename()));
+}
+
+static void Test_RetentionIgnoresLinkedFiles()
+{
+  using namespace skydiag::helper;
+  const auto dir = MakeTempDir();
+  const auto saved = dir / "SkyrimDiag_Crash_20260401_120000.dmp";
+  const auto link = dir / "SkyrimDiag_Crash_20260401_120001.dmp";
+  const auto note = dir / "memo.txt";
+  WriteFile(saved);
+  WriteFile(note);
+  std::error_code ec;
+  std::filesystem::create_symlink(note, link, ec);
+#ifdef _WIN32
+  if (ec == std::errc::permission_denied || ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
+    return;  // Creating a symbolic link can require Developer Mode.
+  }
+#endif
+  assert(!ec);
+  RetentionLimits limits{};
+  limits.maxCrashDumps = 1;
+  ApplyRetentionToOutputDir(dir, limits);
+  assert(Exists(saved) && Exists(link) && Exists(note));
+  const auto companion = dir / "SkyrimDiag_Crash_20260401_120000_SkyrimDiagReport.txt";
+  std::filesystem::create_symlink(note, companion);
+  WriteFile(dir / "SkyrimDiag_Crash_20260401_120002.dmp");
+  ApplyRetentionToOutputDir(dir, limits);
+  assert(!Exists(saved) && Exists(link) && Exists(companion) && Exists(note));
+}
+
 static void Test_PrunesCrashDumpsAndArtifacts()
 {
   const auto dir = MakeTempDir();
@@ -401,8 +532,8 @@ static void Test_LockedLogLeavesItsArchivesAlone()
 static void Test_PrunesAroundNamesOutsideTheAnsiCodePage()
 {
   const auto dir = MakeTempDir();
-  const auto odd = dir / std::filesystem::u8path("SkyrimDiag_Crash_20260101_000009_\xE2\x98\x83.txt");
-  const auto oddDump = dir / std::filesystem::u8path("notes \xE2\x98\x83.dmp");
+  const auto odd = dir / std::filesystem::path(u8"SkyrimDiag_Crash_20260101_000009_\xE2\x98\x83.txt");
+  const auto oddDump = dir / std::filesystem::path(u8"notes \xE2\x98\x83.dmp");
   WriteFile(odd);
   WriteFile(oddDump);
 
@@ -461,18 +592,72 @@ static void SetAge(const std::filesystem::path& path, std::chrono::hours age)
 
 // Analysis copies and locks of dumps that are gone are removed; those of
 // dumps still there, recent ones, and folders that are not ours stay.
+static void Test_AnalysisCachePreservesUnknownFiles()
+{
+  const auto dir = MakeTempDir();
+  const auto cache = dir / ".skydiag-analysis";
+  const auto key = "0000000000000014.01dd000000000001";
+  const auto mixed = cache / std::string(64, 'a') / key;
+  const auto badKey = cache / std::string(64, 'b') / "0000000000000014.abcdefghijklmnop";
+  const auto foreign = cache / "other" / key;
+  const auto live = cache / std::string(64, 'c') / "000000000000000a.01dd000000000001";
+  WriteFile(dir / "user.DMP", 10);
+  for (const auto& generation : { mixed, badKey, foreign, live }) {
+    WriteFile(generation / "Summary.json");
+    SetAge(generation / "Summary.json", std::chrono::hours(48));
+    SetAge(generation, std::chrono::hours(48));
+  }
+  for (const auto& name : { "notes.txt", "Report.txt.tmp.1.2.3", "Report.txt.tmp.1.2.bak",
+                            "Blackbox.jsonl", "nested/Report.txt" }) {
+    WriteFile(mixed / name);
+    SetAge(mixed / name, std::chrono::hours(48));
+  }
+  WriteFile(mixed / "Wct.json");
+  SetAge(mixed, std::chrono::hours(48));
+  const auto otherLock = dir / ".skydiag-locks" / "other.lock";
+  const auto userFile = dir / ".skydiag-locks" / "SkyrimDiag_Hang_20260101_010101.lock";
+  WriteFile(otherLock, 0);
+  WriteFile(userFile, 5);
+  SetAge(otherLock, std::chrono::hours(48));
+  SetAge(userFile, std::chrono::hours(48));
+#ifndef _WIN32
+  const auto external = dir / "external";
+  WriteFile(external / "Summary.json");
+  SetAge(external / "Summary.json", std::chrono::hours(48));
+  SetAge(external, std::chrono::hours(48));
+  std::filesystem::create_directory_symlink(external, mixed.parent_path() / "000000000000003f.01dd000000000001");
+#endif
+  ApplyRetentionToOutputDir(dir, RetentionLimits{});
+  assert(!Exists(mixed / "Summary.json"));
+  assert(!Exists(mixed / "Report.txt.tmp.1.2.3"));
+  assert(!Exists(mixed / "Blackbox.jsonl"));
+  assert(Exists(mixed / "Wct.json"));
+  assert(Exists(mixed / "notes.txt"));
+  assert(Exists(mixed / "nested/Report.txt"));
+  assert(Exists(mixed / "Report.txt.tmp.1.2.bak"));
+  assert(Exists(badKey / "Summary.json"));
+  assert(Exists(foreign / "Summary.json"));
+  assert(Exists(live / "Summary.json"));
+  assert(Exists(otherLock));
+  assert(Exists(userFile));
+#ifndef _WIN32
+  assert(Exists(external / "Summary.json"));
+#endif
+}
+
 static void Test_PrunesAnalysisCachesWithoutTheirDump()
 {
   const auto dir = MakeTempDir();
   const std::string stem = "SkyrimDiag_Crash_20260101_000000_000";
   WriteFile(dir / (stem + ".dmp"), 10);
 
-  const auto live = dir / ".skydiag-analysis" / "aaaa" / "000000000000000a.01dd000000000001";
-  const auto orphan = dir / ".skydiag-analysis" / "bbbb" / "0000000000000014.01dd000000000001";
-  const auto recent = dir / ".skydiag-analysis" / "cccc" / "000000000000001e.01dd000000000001";
-  const auto foreign = dir / ".skydiag-analysis" / "dddd" / "not-a-key";
+  const auto live = dir / ".skydiag-analysis" / std::string(64, 'a') / "000000000000000a.01dd000000000001";
+  const auto orphan = dir / ".skydiag-analysis" / std::string(64, 'b') / "0000000000000014.01dd000000000001";
+  const auto recent = dir / ".skydiag-analysis" / std::string(64, 'c') / "000000000000001e.01dd000000000001";
+  const auto foreign = dir / ".skydiag-analysis" / std::string(64, 'd') / "not-a-key";
   for (const auto& generation : { live, orphan, recent, foreign }) {
     WriteFile(generation / "Summary.json");
+    SetAge(generation / "Summary.json", std::chrono::hours(48));
   }
   for (const auto& generation : { live, orphan, foreign }) {
     SetAge(generation, std::chrono::hours(48));
@@ -480,8 +665,8 @@ static void Test_PrunesAnalysisCachesWithoutTheirDump()
   const auto liveLock = dir / ".skydiag-locks" / (stem + ".lock");
   const auto orphanLock = dir / ".skydiag-locks" / "SkyrimDiag_Crash_20250101_000000_000.lock";
   const auto triage = dir / ".skydiag-triage" / "bbbb" / "0000000000000014.01dd000000000001.json";
-  WriteFile(liveLock);
-  WriteFile(orphanLock);
+  WriteFile(liveLock, 0);
+  WriteFile(orphanLock, 0);
   WriteFile(triage);
   SetAge(liveLock, std::chrono::hours(48));
   SetAge(orphanLock, std::chrono::hours(48));
@@ -490,7 +675,7 @@ static void Test_PrunesAnalysisCachesWithoutTheirDump()
 
   assert(Exists(live / "Summary.json"));
   assert(!Exists(orphan));
-  assert(!Exists(dir / ".skydiag-analysis" / "bbbb"));
+  assert(!Exists(dir / ".skydiag-analysis" / std::string(64, 'b')));
   assert(Exists(recent / "Summary.json"));
   assert(Exists(foreign / "Summary.json"));
   assert(Exists(liveLock));
@@ -519,6 +704,7 @@ static void Test_PrunesAnalysisCachesUnderALongOutputDir()
   assert(orphan.native().size() >= 260u);
   WriteFile(ExtendedLengthPath(orphan / "Summary.json"));
   WriteFile(ExtendedLengthPath(recent / "Summary.json"));
+  SetAge(ExtendedLengthPath(orphan / "Summary.json"), std::chrono::hours(48));
   SetAge(ExtendedLengthPath(orphan), std::chrono::hours(48));
   const auto oldLock = dir / ".skydiag-locks" / "SkyrimDiag_Manual_20261031_111106_520.lock";
   const auto newLock = dir / ".skydiag-locks" / "SkyrimDiag_Manual_20261031_111107_521.lock";
@@ -546,10 +732,11 @@ static void Test_PrunedDumpLeavesNoAnalysisCopy()
   const auto dir = MakeTempDir();
   WriteFile(dir / "SkyrimDiag_Crash_20260101_000000_000.dmp", 10);
   WriteFile(dir / "SkyrimDiag_Crash_20260102_000000_000.dmp", 11);
-  const auto oldCopy = dir / ".skydiag-analysis" / "aaaa" / "000000000000000a.01dd000000000001";
-  const auto newCopy = dir / ".skydiag-analysis" / "bbbb" / "000000000000000b.01dd000000000001";
+  const auto oldCopy = dir / ".skydiag-analysis" / std::string(64, 'a') / "000000000000000a.01dd000000000001";
+  const auto newCopy = dir / ".skydiag-analysis" / std::string(64, 'b') / "000000000000000b.01dd000000000001";
   WriteFile(oldCopy / "Summary.json");
   WriteFile(newCopy / "Summary.json");
+  SetAge(oldCopy / "Summary.json", std::chrono::hours(48));
   SetAge(oldCopy, std::chrono::hours(48));
   SetAge(newCopy, std::chrono::hours(48));
 
@@ -1116,6 +1303,11 @@ int main(int argc, char** argv)
 #ifdef _WIN32
   Test_PrunesDumpsAndArtifactsFromPlainLongOutputPaths();
 #endif
+  Test_OnlyPrunesFilesOwnedByTheSelectedCapture();
+  Test_SweepSkipsReplacedAndLateFiles();
+  Test_RetentionDoesNotRemoveAReplacementWithIdenticalMetadata();
+  Test_RetentionIgnoresLinkedFiles();
+  Test_ByteLimitOnlyUsesTheInitialListing();
   Test_PrunesCrashDumpsAndArtifacts();
   Test_PrunesOldestDumpsOverTheTotalBudget();
   Test_TotalBudgetUnderALongOutputDir();
@@ -1142,6 +1334,7 @@ int main(int argc, char** argv)
   Test_LockedLogLeavesItsArchivesAlone();
 #endif
   Test_PrunesAroundNamesOutsideTheAnsiCodePage();
+  Test_AnalysisCachePreservesUnknownFiles();
   Test_PrunesAnalysisCachesWithoutTheirDump();
   Test_PrunesAnalysisCachesUnderALongOutputDir();
   Test_PrunedDumpLeavesNoAnalysisCopy();

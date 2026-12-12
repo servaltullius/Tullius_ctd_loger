@@ -37,6 +37,12 @@ struct FreezeCaptureRequest
 struct FreezeCaptureResult
 {
   bool dumpWritten = false;
+  bool interruptedByCrash = false;
+  DWORD writeError = 0;
+  std::wstring wctFailureSummary;
+  // Empty if the separate JSON could not be saved. A written dump still
+  // carries the same WCT data in its own stream.
+  std::optional<std::filesystem::path> writtenWctPath;
   std::optional<std::uint64_t> modalDialogHeartbeatQpc;
   bool pssRequested = false;
   bool pssUsed = false;
@@ -47,10 +53,13 @@ struct FreezeCaptureResult
   skydiag::helper::RecaptureDecision recapture{};
 };
 
+// The crash event is manual-reset. Only the crash handler may consume it.
+bool CrashSignalPending(const skydiag::helper::AttachedProcess& proc) noexcept;
+
 // The part a hang capture and a manual capture share, in this order: the WCT
 // wait chains (and the dialog windows when asked), the plugin scan, a PSS
-// snapshot when enabled, the freeze recapture decision, the WCT file, then the
-// dump from the snapshot or the live process. Logs a failed WCT or dump; the
+// snapshot when enabled, the freeze recapture decision, the dump from the
+// snapshot or the live process, then the WCT file. Logs a failed WCT or dump; the
 // caller logs a written dump and does what follows it.
 FreezeCaptureResult CaptureFreezeDumpAndWct(
   const skydiag::helper::HelperConfig& cfg,
@@ -67,21 +76,10 @@ nlohmann::json FreezeManifestContext(
   bool inMenu,
   const FreezeCaptureResult& capture);
 
-void PrintFreezeCapturePaths(
-  const wchar_t* dumpLabel,
-  const std::wstring& dumpPath,
-  const std::filesystem::path& wctPath);
-
 void LogFreezeCapturePaths(
   const std::filesystem::path& outBase,
   const wchar_t* dumpLabel,
   const std::wstring& dumpPath,
-  const std::filesystem::path& wctPath,
-  const DumpObjectMemoryStats& objectMemory);
-
-void WriteFreezeManifest(
-  const std::filesystem::path& outBase,
-  const std::filesystem::path& manifestPath,
-  const nlohmann::json& manifest);
+  const FreezeCaptureResult& capture);
 
 }  // namespace skydiag::helper::internal

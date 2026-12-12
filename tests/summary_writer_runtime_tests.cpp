@@ -26,6 +26,7 @@
 #include "OutputWriterInternals.h"
 #include "OutputWriterPipeline.h"
 #include "SummarySchemaV2Checks.h"
+#include "SkyrimDiagShared.h"
 #include "Utf.h"
 
 namespace {
@@ -225,7 +226,7 @@ void TestRedactedOutputsHoldNoUserFolder()
   const std::wstring stem = L"SkyrimDiag_Crash_20261019_120000_123";
   // The manifest sits in the real temp folder, under the real profile.
   WriteText(outBase / L"SkyrimDiag_Incident_Crash_20261019_120000_123.json",
-    R"({"capture_kind":"crash","incident_id":"crash_20261019_120000_123_pid1","artifacts":{"dump":"x.dmp"}})");
+    R"({"capture_kind":"crash","incident_id":"crash_20261019_120000_123_pid1","artifacts":{"dump":"SkyrimDiag_Crash_20261019_120000_123.dmp"}})");
   const auto r = MakeFullResult(outBase);
 
   // Without redaction the probe user is everywhere: the fixture reaches the
@@ -457,6 +458,111 @@ void TestIncidentManifestMatchesHelperTimestamps()
 // A field of another type in a sidecar (a manifest from another version, a
 // damaged plugin scan) made nlohmann's value() throw: the analysis failed
 // with exit 3, or WriteOutputs with exit 4, leaving no summary or report.
+void TestHeartbeatDiagnostics()
+{
+  const auto dir = MakeTempDir(L"heartbeat");
+  auto r = MakeMinimalResult();
+  r.has_blackbox = true;
+  r.state_flags |= skydiag::kState_ListenerRejected;
+  r.blackbox_heartbeat_not_started = true;
+  const auto beforeFirstTask = BuildSummaryJson(r, dir, L"probe", true);
+  Require(beforeFirstTask.at("heartbeat").at("task_observed") == false,
+    "no task seen after the plugin initialized the heartbeat counter");
+  r.blackbox_heartbeat_not_started = false;
+  r.blackbox_last_heartbeat_ms = 1250.0;
+  Require(BuildSummaryJson(r, dir, L"probe", true).at("heartbeat").at("task_observed") == true,
+    "the heartbeat scheduler can run even when message registration failed and its event left the ring");
+  r.has_wct = true;
+  r.wct_json_utf8 = R"({"capture":{"kind":"manual","secondsSinceHeartbeat":0.2,
+    "gameInForeground":false,"gameWindowResponsive":true,"windowThreadId":77,"windowThreadCpu100ns":150000},
+    "capture_passes":2,"cycle_consensus":true,"repeated_cycle_tids":[77]})";
+  skydiag::dump_tool::EventRow hb{};
+  hb.type = static_cast<std::uint16_t>(skydiag::EventType::kHeartbeat);
+  hb.tid = 88;
+  hb.b = 77;
+  hb.t_ms = 1000.;
+  hb.c = 50000;
+  hb.d = skydiag::kHeartbeatCpuSample;
+  r.events.push_back(hb);
+  hb.t_ms += 60000.;
+  hb.c += 30000;
+  r.events.push_back(hb);
+  const auto summary = BuildSummaryJson(r, dir, L"probe", true);
+  const auto& h = summary.at("heartbeat");
+  Require(h.at("main_thread_id") == 77 && h.at("task_thread_id") == 88 && !h.at("task_on_main_thread") &&
+    h.at("sample_interval_ms") == 60000 && h.at("main_thread_cpu_delta_ms") == 3 &&
+    h.at("main_thread_cpu_since_sample_ms") == 7 && h.at("main_thread_repeated_wait_cycle") &&
+    h.at("window_responsive") && !h.at("in_foreground"), "separate game, UI job and window thread samples");
+  Require(BuildReportText(r, summary, true).find("task_thread_id=88") != std::string::npos,
+    "report the heartbeat thread next to main-thread activity");
+  r.events.back().tid = 77;
+  r.events.back().d = 0;
+  const auto legacy = BuildSummaryJson(r, dir, L"probe", true).at("heartbeat");
+  Require(legacy.at("task_on_main_thread") && !legacy.contains("main_thread_cpu_ms") &&
+    !legacy.contains("main_thread_cpu_since_sample_ms"), "a legacy event has no CPU measurement");
+  std::filesystem::remove_all(dir);
+}
+
+void TestIncidentBoundToCapture()
+{
+  const auto dir = MakeTempDir(L"incident");
+  const auto out = dir / L"reports";
+  std::filesystem::create_directories(out);
+  const std::wstring stem = L"SkyrimDiag_Manual_20261019_120000_123";
+  const auto dump = dir / (stem + L".dmp");
+  const auto filename = L"SkyrimDiag_Incident_Manual_20261019_120000_123.json";
+  const auto wrongKind = L"SkyrimDiag_Incident_Crash_20261019_120000_123.json";
+  const std::string local = R"({"capture_kind":"manual","pid":42,"artifacts":{"dump":"SkyrimDiag_Manual_20261019_120000_123.dmp"},"capture_profile":{"base_mode":"local"}})";
+  WriteText(dir / filename, local);
+  WriteText(dir / wrongKind, R"({"capture_kind":"crash","pid":42})");
+  WriteText(out / filename, R"({"capture_kind":"manual","pid":42,"capture_profile":{"base_mode":"output"}})");
+  const auto analyze = [&] {
+    auto r = MakeMinimalResult();
+    r.dump_path = dump.wstring();
+    r.pid = 42;
+    skydiag::dump_tool::LoadIncidentCaptureProfile(r.dump_path, out.wstring(), r);
+    return r;
+  };
+  const auto selected = analyze();
+  Require(selected.incident_capture_profile_base_mode == "local", "look for the matching kind beside the dump first");
+  WriteText(dir / filename, R"({"capture_kind":"manual","pid":43,"capture_profile":{"base_mode":"another"}})");
+  const auto frozen = BuildSummaryJson(selected, out, stem, true);
+  Require(frozen["incident"]["capture_profile"]["base_mode"] == "local" &&
+    frozen["incident"]["manifest_sha256"] == skydiag::dump_tool::ContentSha256(local) &&
+    frozen["analysis_inputs"]["incident_candidates"].size() == 3u,
+    "analysis and summary use the same bytes even if the manifest is replaced");
+  Require(analyze().incident_capture_profile_base_mode == "output", "discard a known wrong PID");
+  WriteText(out / filename, R"({"capture_kind":"manual","pid":42,"artifacts":{"dump":"unrelated.dmp"}})");
+  const auto missing = analyze();
+  Require(missing.incident_capture_kind.empty(), "never use the wrong artifact or a different capture kind");
+  WriteText(dir / filename, local);
+  Require(!BuildSummaryJson(missing, out, stem, false).contains("incident"), "do not retroactively load a late manifest");
+  const auto checkOutcome = [&](const char* raw, const char* status, bool written) {
+    auto manifest = nlohmann::json::parse(local);
+    manifest["recapture_evaluation"] = nlohmann::json::parse(raw);
+    WriteText(dir / filename, manifest.dump());
+    const auto captured = analyze();
+    const auto output = BuildSummaryJson(captured, out, stem, true);
+    const auto& recapture = output.at("incident").at("recapture_evaluation");
+    Require(recapture.at("status") == status && recapture.at("triggered") == written &&
+            captured.incident_recapture_triggered == written, "policy match vs verified capture result");
+    const auto report = BuildReportText(captured, output, true);
+    Require(report.find(std::string("RecaptureStatus: ") + status) != std::string::npos &&
+            (report.find("RecaptureDump: ") != std::string::npos) == written, "show only confirmed recapture filenames");
+    if (std::string_view(status) == "failed") {
+      Require(report.find("RecaptureWin32Error: 112") != std::string::npos &&
+              report.find("RecaptureAttempted: 1") != std::string::npos, "preserve the writer failure");
+    }
+  };
+  checkOutcome(R"({"triggered":true})", "unconfirmed", false);
+  checkOutcome(R"({"status":"written","written":true,"dump":""})", "unconfirmed", false);
+  checkOutcome(R"({"status":"failed","triggered":true,"attempted":true,"win32_error":112})", "failed", false);
+  checkOutcome(R"({"status":"written","written":true,"dump":"capture_Richer.dmp"})", "written", true);
+  WriteText(dir / filename, R"({"capture_kind":"hang","pid":42})");
+  Require(analyze().incident_capture_kind.empty(), "ignore a contradictory capture kind");
+  std::filesystem::remove_all(dir);
+}
+
 void TestSidecarFieldsOfAnotherTypeKeepTheOutput()
 {
   const auto outBase = MakeTempDir(L"sidecar_types");
@@ -502,6 +608,8 @@ int main()
     TestWctCompanionDialogText();
     TestUnparsablePluginScanPreview();
     TestIncidentManifestMatchesHelperTimestamps();
+    TestIncidentBoundToCapture();
+    TestHeartbeatDiagnostics();
   } catch (const std::exception& ex) {
     std::cerr << "summary_writer_runtime_tests failed: " << ex.what() << "\n";
     return 1;

@@ -110,32 +110,12 @@ void SettleHeldHangDumpAtExit(
             + dump.filename().wstring());
     return;
   }
-  if (HangViewerOpensAtExit(cfg, *state) && state->pendingHangViewerDumpPath == hang.heldDump.dumpPath) {
-    return;  // LaunchDeferredViewersAfterExit hands it to the viewer
-  }
   ReleaseHeldHangDump(
     cfg, outBase,
     state->slowShutdownAtExit ? L"a slow shutdown, KeepSlowShutdownHangDumps=1" : L"the game exited", &hang);
 }
 
 }  // namespace
-
-void SettleHeldHangDumpAfterExitViewer(
-  const HelperConfig& cfg,
-  const std::filesystem::path& outBase,
-  bool viewerLaunched,
-  HelperLoopState* state)
-{
-  if (!state || state->hangState.heldDump.dumpPath.empty() ||
-      state->hangState.heldDump.dumpPath != state->pendingHangViewerDumpPath) {
-    return;
-  }
-  if (viewerLaunched) {
-    state->hangState.heldDump = HeldHangDump{};  // the viewer analyzes it
-    return;
-  }
-  ReleaseHeldHangDump(cfg, outBase, L"the hang viewer did not open", &state->hangState);
-}
 
 void LaunchDeferredViewersAfterExit(
   const HelperConfig& cfg,
@@ -159,13 +139,6 @@ void LaunchDeferredViewersAfterExit(
       deferredDumpPath,
       outBase,
       L"crash_deferred_exit");
-    state->crashViewerLaunchedAtExit = launch == DumpToolViewerLaunchResult::kLaunched;
-    if (launch != DumpToolViewerLaunchResult::kLaunched && state->promotedDumpAwaitsViewer) {
-      // A promoted dump was left to this viewer; without it there would be no report.
-      AppendLogLine(outBase, L"The crash viewer did not open; starting the analysis of the released crash's dump.");
-      StartDumpToolHeadlessIfConfigured(cfg, deferredDumpPath, outBase);
-    }
-    state->promotedDumpAwaitsViewer = false;
     if (launch == DumpToolViewerLaunchResult::kLaunched) {
       AppendLogLine(
         outBase,
@@ -210,7 +183,6 @@ void LaunchDeferredViewersAfterExit(
       outBase,
       launched ? L"Auto-opened DumpTool viewer for latest hang dump after process exit."
                : L"Hang viewer auto-open attempt failed after process exit.");
-    SettleHeldHangDumpAfterExitViewer(cfg, outBase, launched, state);
   }
 }
 
@@ -317,7 +289,7 @@ bool HandleProcessExitTick(
       } else if (IsCloseOfUnresponsiveGame(
                    exitCode,
                    crashOnRecord,
-                   hang.hangCapturedThisEpisode,
+                   hang.HangCaptureAttempted(),
                    hang.modalDialogSeenThisEpisode,
                    heartbeat.stalled,
                    // Each suppression saw the window answering (the grace one
@@ -329,7 +301,7 @@ bool HandleProcessExitTick(
           evidence += L", no heartbeat for "
             + std::to_wstring(static_cast<std::uint64_t>(heartbeat.secondsSince)) + L" s";
         }
-        if (hang.hangCapturedThisEpisode) {
+        if (hang.HangCaptureAttempted()) {
           evidence += hang.hangCaptureFailedThisEpisode ? L", hang capture failed" : L", hang captured";
         }
         if (exitCode == kExitCodeClosedAsNotResponding) {
@@ -389,7 +361,7 @@ bool HandleProcessExitTick(
         heartbeat.secondsSince >= static_cast<double>(hang.captureThresholdSecThisEpisode);
       state->slowShutdownAtExit = IsSlowShutdownAtExit(
         exitCode,
-        hang.hangCapturedThisEpisode,
+        hang.HangCaptureAttempted(),
         hang.captureMayBeSlowShutdownThisEpisode || hang.closingSeenAfterCaptureThisEpisode,
         stalledSinceCapture,
         hang.modalDialogSeenThisEpisode);

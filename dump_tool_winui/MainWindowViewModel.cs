@@ -50,6 +50,8 @@ internal sealed partial class MainWindowViewModel
     public string DumpFileName => Path.GetFileName(CurrentDumpPath?.Replace('\\', '/')) ?? string.Empty;
     public (string Kind, string Title) IncidentHeading => CurrentSummary switch
     {
+        { QuickAnswer.Kind: "other_process" } =>
+            ("other_process", T("Check the dump source", "덤프 대상 확인")),
         { IsFilteredCleanExit: true } or { QuickAnswer.Kind: "clean_exit" } =>
             ("clean_exit", T("Normal exit", "정상 종료")),
         { IsForcedClose: true } or { QuickAnswer.Kind: "forced_close" } =>
@@ -182,6 +184,19 @@ internal sealed partial class MainWindowViewModel
             ? T("No summary sentence produced.", "요약 문장이 생성되지 않았습니다.")
             : summary.SummarySentence;
 
+        if (summary.QuickAnswer is { Kind: "other_process" } other)
+        {
+            BucketText = IncidentHeading.Title;
+            ModuleText = summary.ModulePlusOffset;
+            ModNameText = CrashLoggerContextSummary = CrashContextSummary = string.Empty;
+            ShowCorrelationBadge = false;
+            CorrelationBadgeText = string.Empty;
+            QuickPrimaryLabel = IncidentHeading.Title;
+            QuickPrimaryValue = other.Headline;
+            QuickConfidenceValue = string.Empty;
+            return;
+        }
+
         BucketText = summary.IsFilteredCleanExit
             ? T("Classification: CLEAN_EXIT (not CTD)", "분류: 정상 종료 (CTD 아님)")
             : summary.IsForcedClose
@@ -255,7 +270,7 @@ internal sealed partial class MainWindowViewModel
         {
             QuickConfidenceValue = BuildAgreementSummary(summary);
         }
-        else if (summary.QuickAnswer is { HasFreezeModuleCause: true } freezeAnswer)
+        else if (summary.SelectedFreezeModule is { } freezeAnswer)
         {
             QuickConfidenceValue = GetFreezeSuspectConfidence(freezeAnswer, T("Unrated", "미평가"));
         }
@@ -288,9 +303,50 @@ internal sealed partial class MainWindowViewModel
             _ => unknown,
         };
 
+    private SuspectItem DescribeCandidateRow(CandidateRow row, AnalysisSummary summary)
+    {
+        if (row.Actionable is { } candidate)
+            return new SuspectItem(DescribeEvidenceAgreement(candidate), candidate.Label, BuildCandidateReason(candidate));
+        if (row.ObjectRef is { } reference)
+            return new SuspectItem(
+                summary.CrashLoggerPairingAmbiguous
+                    ? T("ESP ref (low, log may be another crash's)", "ESP 참조 (낮음, 다른 크래시의 로그일 수 있음)")
+                    : MapRelevanceToConfidence(reference.RelevanceScore),
+                reference.EspName, BuildEspRefReason(reference));
+        if (row.Kind == "suspect")
+            return row.Stack!;
+        if (row.Kind == "stack_context")
+            return row.Stack! with
+            {
+                Confidence = T("Not a candidate", "후보 아님"),
+                Reason = T("Not a cause candidate: ", "원인 후보 아님: ") + row.Stack.Reason,
+            };
+
+        // A freeze_module always takes its confidence from the quick answer.
+        var answer = summary.QuickAnswer!;
+        var confidence = GetFreezeSuspectConfidence(answer, T("Unrated", "미평가"));
+        if (row.Stack is { } stack)
+            return stack with
+            {
+                Confidence = confidence,
+                Reason = T(
+                    "The quick answer names this module; it is also on the stack.",
+                    "빠른 답이 지목한 모듈입니다. 스택에도 보입니다."),
+            };
+
+        var module = string.IsNullOrWhiteSpace(answer.SuspectMod) ||
+                     string.Equals(answer.SuspectMod, answer.SuspectFile, StringComparison.OrdinalIgnoreCase)
+            ? answer.SuspectFile
+            : $"{answer.SuspectMod} ({answer.SuspectFile})";
+        return new SuspectItem(confidence, module, T(
+            "The quick answer points to this module based on other evidence, such as another thread or an error dialog.",
+            "빠른 답은 다른 스레드나 오류 창 등의 근거를 바탕으로 이 모듈을 지목했습니다."));
+    }
+
     private void PopulateSuspects(AnalysisSummary summary)
     {
         Suspects.Clear();
+        if (summary.QuickAnswer?.Kind == "other_process") return;
         if (summary.IsProcessExitCrash)
         {
             Suspects.Add(new SuspectItem(
@@ -310,77 +366,11 @@ internal sealed partial class MainWindowViewModel
                     "The finalized clean-exit evidence matches this exact dump. No mod is blamed.",
                     "최종 정상 종료 증거가 이 덤프와 정확히 일치하므로 모드 원인을 지목하지 않습니다.")));
         }
-        else if (summary.ActionableCandidates.Count > 0)
-        {
-            foreach (var candidate in summary.ActionableCandidates.Take(5))
-            {
-                Suspects.Add(new SuspectItem(
-                    DescribeEvidenceAgreement(candidate),
-                    BuildCandidateDisplayName(candidate),
-                    BuildCandidateReason(candidate)));
-            }
-        }
         else
         {
-            var freezeAnswer = summary.QuickAnswer is { HasFreezeModuleCause: true } answer ? answer : null;
-            SuspectItem? freezeStackSuspect = null;
-            if (freezeAnswer is not null)
+            foreach (var row in summary.CandidateRows)
             {
-                freezeStackSuspect = summary.Suspects.FirstOrDefault(suspect =>
-                    string.Equals(suspect.ModuleFilename, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase));
-                var confidence = GetFreezeSuspectConfidence(freezeAnswer, T("Unrated", "미평가"));
-                if (freezeStackSuspect is not null)
-                {
-                    Suspects.Add(freezeStackSuspect with
-                    {
-                        Confidence = confidence,
-                        Reason = T(
-                            "The quick answer names this module; it is also on the stack.",
-                            "빠른 답이 지목한 모듈입니다. 스택에도 보입니다."),
-                    });
-                }
-                else
-                {
-                    var module = string.IsNullOrWhiteSpace(freezeAnswer.SuspectMod) ||
-                                 string.Equals(freezeAnswer.SuspectMod, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase)
-                        ? freezeAnswer.SuspectFile
-                        : $"{freezeAnswer.SuspectMod} ({freezeAnswer.SuspectFile})";
-                    Suspects.Add(new SuspectItem(confidence, module, T(
-                        "The quick answer points to this module based on other evidence, such as another thread or an error dialog.",
-                        "빠른 답은 다른 스레드나 오류 창 등의 근거를 바탕으로 이 모듈을 지목했습니다.")));
-                }
-            }
-
-            foreach (var espRef in summary.CrashLoggerRefs.Where(r => !r.IsLocation).Take(3))
-            {
-                Suspects.Add(new SuspectItem(
-                    summary.CrashLoggerPairingAmbiguous
-                        ? T("ESP ref (low, log may be another crash's)", "ESP 참조 (낮음, 다른 크래시의 로그일 수 있음)")
-                        : MapRelevanceToConfidence(espRef.RelevanceScore),
-                    espRef.EspName,
-                    BuildEspRefReason(espRef)));
-            }
-            if (!summary.IsFreezeWithoutQuickAnswerSuspect && !summary.IsFreezeWithNonModuleCause)
-            {
-                foreach (var suspect in summary.Suspects)
-                {
-                    if (Suspects.Count >= 7)
-                    {
-                        break;
-                    }
-                    if (freezeAnswer is not null &&
-                        string.Equals(suspect.ModuleFilename, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-                    Suspects.Add(freezeAnswer is not null && freezeStackSuspect is null
-                        ? suspect with
-                        {
-                            Confidence = T("Not a candidate", "후보 아님"),
-                            Reason = T("Not a cause candidate: ", "원인 후보 아님: ") + suspect.Reason,
-                        }
-                        : suspect);
-                }
+                Suspects.Add(DescribeCandidateRow(row, summary));
             }
         }
         if (Suspects.Count == 0 && summary.IsFreezeWithNonModuleCause)

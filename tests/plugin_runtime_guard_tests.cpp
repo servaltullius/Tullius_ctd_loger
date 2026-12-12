@@ -4,9 +4,14 @@
 #include <utility>
 
 #include "SkyrimDiag/CrashHandler.h"
+#include "SkyrimDiag/PluginRegistration.h"
 #include "SkyrimDiag/CrashHookConfig.h"
 #include "SkyrimDiag/CrashLoggerSkipLog.h"
 #include "SkyrimDiagCrashLoggerDumpFault.h"
+#include "SkyrimDiagHelperProgress.h"
+#ifdef _WIN32
+#include "SkyrimDiagThreadActivity.h"
+#endif
 #include "SourceGuardTestUtils.h"
 
 using skydiag::tests::source_guard::AssertContains;
@@ -29,8 +34,73 @@ void TestCrashLoggerReservedStackMargin()
   static_assert(HasRoomForCrashLoggerProbe(low + 0xa000u, low, largerGuarantee));
 }
 
+void TestRegistrationOutcomes()
+{
+  using namespace skydiag::plugin;
+  struct FakeMessaging {
+    int calls = 0;
+    bool enabled = false;
+    bool RegisterListener(void (*)()) { ++calls; return enabled; }
+  } api;
+  void (*listener)() = [] {};
+  assert(RegisterMessaging(static_cast<FakeMessaging*>(nullptr), listener) == MessagingStatus::NoInterface);
+  assert(RegisterMessaging(&api, listener) == MessagingStatus::Rejected && api.calls == 1);
+  api.enabled = true;
+  assert(RegisterMessaging(&api, listener) == MessagingStatus::Registered && api.calls == 2);
+  DataLoadedGate gate;
+  assert(gate.Enter());
+  assert(!gate.Enter());
+}
+
+void TestProgressReporting()
+{
+  using namespace skydiag::progress;
+  using Event = Monitor::Event;
+  Monitor monitor;
+  assert(monitor.Observe(100000, {}) == Event::None);
+  for (const auto stage : {Stage::Starting, Stage::Monitoring, Stage::Dump, Stage::Trace,
+                           Stage::Shutdown, Stage::GrassCache}) {
+    const auto limit = TimeoutMs(stage) + 100;
+    const Sample sample{stage, 100};
+    assert(monitor.Observe(limit - 1, sample) == Event::None);
+    assert(monitor.Observe(limit, sample) == Event::None);
+    assert(monitor.Observe(limit + 2000, sample) == Event::Delayed);
+    assert(monitor.Observe(limit + 5000, sample) == Event::None);
+    assert(monitor.Observe(limit + 5001, {stage, limit + 5000}) == Event::Recovered);
+  }
+  static_assert(TimeoutMs(Stage::Dump) > TimeoutMs(Stage::Monitoring));
+  static_assert(TimeoutMs(Stage::Trace) > TimeoutMs(Stage::Monitoring));
+#ifdef _WIN32
+  const auto pid = GetCurrentProcessId();
+  assert(skydiag::ThreadCpu100ns(pid, GetCurrentThreadId()).has_value());
+  assert(!skydiag::ThreadCpu100ns(pid + 1, GetCurrentThreadId()));
+  assert(!skydiag::ThreadCpu100ns(pid, 0));
+  const auto name = skydiag::protocol::MakeKernelName(pid, kSuffix);
+  {
+    Publisher reporting(pid);
+    assert(reporting.Available() && Read(name.c_str()).stage == Stage::Starting);
+    Publish(Stage::Monitoring);
+    {
+      const ScopedStage dump(Stage::Dump);
+      assert(Read(name.c_str()).stage == Stage::Dump);
+      {
+        const ScopedStage trace(Stage::Trace);
+        assert(Read(name.c_str()).stage == Stage::Trace);
+      }
+      assert(Read(name.c_str()).stage == Stage::Dump);
+    }
+    assert(Read(name.c_str()).stage == Stage::Monitoring);
+    Publish(Stage::Shutdown);
+    assert(Read(name.c_str()).stage == Stage::Shutdown);
+  }
+  assert(Read(name.c_str()).stage == Stage::Unknown);
+#endif
+}
+
 int main()
 {
+  TestRegistrationOutcomes();
+  TestProgressReporting();
   TestCrashLoggerReservedStackMargin();
   {
     using skydiag::plugin::CrashLoggerSkipLog;
@@ -384,6 +454,10 @@ int main()
          "Resource hook must not read LooseFileStream members at their compile-time (AE) offsets.");
 
   const std::string onDataLoadedBody = ExtractFunctionBody(pluginMain, "void OnDataLoaded(");
+  AssertOrdered(onDataLoadedBody, "gate.Enter()", "RegisterEventSinks(", "one registration per process");
+  AssertContains(onDataLoadedBody, "NoteUnavailable(skydiag::kState_MenuSinkUnavailable)", "menu failure in dump");
+  AssertContains(pluginMain, "kState_MessagingMissing", "missing messaging diagnostic");
+  AssertContains(pluginMain, "kState_ListenerRejected", "rejected listener diagnostic");
   AssertContains(
     onDataLoadedBody,
     "RegisterEventSinks(",
@@ -1178,7 +1252,7 @@ int main()
     "The watchdog must take its retry decisions from HelperWatchdogPolicy.");
   AssertOrdered(
     watchdogBody,
-    "policy.Tick(GetTickCount64(), IsHelperSingletonPresent(pid))",
+    "policy.Tick(GetTickCount64(), present)",
     "policy.NoteLaunch(GetTickCount64(), confirmed);",
     "The watchdog must report every launch's outcome to the policy.");
   AssertContains(

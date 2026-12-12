@@ -4,31 +4,14 @@
 
 namespace skydiag::helper {
 
-// Policy helper to avoid duplicate analysis runs.
-//
-// - If a viewer window will open right now, prefer doing analysis in the viewer
-//   (single analysis path, less confusion).
-// - If analysis is required for internal workflows (e.g. crash recapture), run it
-//   even if the viewer will open.
-inline bool ShouldRunHeadlessDumpAnalysis(
-  const HelperConfig& cfg,
-  bool viewerWillOpenNow,
-  bool analysisRequired)
+// Process creation (including a successful viewer launch) says nothing
+// about publication. Only an existing writer for the dump suppresses a run.
+inline bool ShouldRunHeadlessDumpAnalysis(const HelperConfig& cfg, bool analysisAlreadyRunning)
 {
-  if (!cfg.autoAnalyzeDump) {
-    return false;
-  }
-  if (analysisRequired) {
-    return true;
-  }
-  return !viewerWillOpenNow;
+  return cfg.autoAnalyzeDump && !analysisAlreadyRunning;
 }
 
-// Under Wine/Proton the WinUI viewer fails during startup (Windows App Runtime
-// needs WinRT pieces Wine does not provide) but its process usually lives past
-// the launch check, so the helper would treat it as opened and skip headless
-// analysis, leaving a dump without any report. Turn viewer auto-open off so
-// every capture takes the headless path. Returns true when a setting changed.
+// The WinUI viewer cannot run on Wine/Proton. The CLI can still create a report.
 inline bool ApplyWineViewerPolicy(HelperConfig* cfg, bool runningUnderWine)
 {
   if (!cfg || !runningUnderWine || cfg->autoOpenViewerUnderWine) {

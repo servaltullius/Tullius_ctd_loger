@@ -28,8 +28,8 @@ void StartHelperLogSession(const std::filesystem::path& outBase);
 // folder fallback); written once by StartHelperLogSession.
 void QueueSessionStartLogLine(std::wstring line);
 void AppendLogLine(const std::filesystem::path& outBase, std::wstring_view line);
-// Remember the timestamp of a successfully written dump. Renames and
-// recaptures keep the timestamp of the incident.
+// Record a published dump and its identity. Register the final path again
+// after a release or promotion, never infer ownership from a timestamp.
 void RecordSessionDump(std::wstring_view dumpPath) noexcept;
 void ClearSessionDumpTokensForTests();
 // Call once after the capture loop and retention worker have shut down.

@@ -772,7 +772,11 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     // CrashLogger catches access violations from its own memory probes while
     // writing a report, so a fault inside it usually belongs to a crash it was
     // already reporting rather than to CrashLogger.
-    if (r.crash_logger_process_mismatch) {
+    if (r.crash_logger_conflicting_reports) {
+      r.recommendations.push_back(en
+        ? L"Several conflicting reports share the same file. Compare the dump with an original, separate Crash Logger log."
+        : L"한 파일에 사고 기록이 섞여 있습니다. 해당 사고의 Crash Logger 원본 로그 한 건과 덤프를 대조해 주세요.");
+    } else if (r.crash_logger_process_mismatch) {
       r.recommendations.push_back(en
         ? L"[Interpretation] The exception is inside CrashLogger. The Crash Logger log belongs to another process "
           L"(PID mismatch) and was excluded from this analysis."

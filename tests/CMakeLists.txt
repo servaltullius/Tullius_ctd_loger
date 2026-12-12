@@ -953,6 +953,10 @@ add_test(
 add_executable(skydiag_quality_corpus_runner
   quality_corpus_runner.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CandidateConsensus.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CandidateRows.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseCore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFiles.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseObjects.cpp"
 )
 
 target_include_directories(skydiag_quality_corpus_runner PRIVATE
@@ -990,6 +994,14 @@ add_test(
   NAME skydiag_share_text_fixture_tests
   COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/share_text_fixture_tests.py"
 )
+
+add_test(
+  NAME skydiag_candidate_rows_contract_tests
+  COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/candidate_rows_contract_tests.py"
+    --runner "$<TARGET_FILE:skydiag_quality_corpus_runner>"
+)
+set_tests_properties(skydiag_candidate_rows_contract_tests skydiag_share_text_fixture_tests
+  PROPERTIES RESOURCE_LOCK skydiag_share_text_harness)
 
 add_test(
   NAME skydiag_game_function_names_generator_tests
@@ -1081,10 +1093,21 @@ set_tests_properties(skydiag_event_detail_guard_tests PROPERTIES
 )
 
 if(WIN32)
+  add_test(
+    NAME skydiag_windows_build_path_tests
+    COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/windows_build_path_tests.py"
+  )
+
   add_executable(skydiag_minidump_fixture_writer
     minidump_fixture_writer.cpp
   )
   target_link_libraries(skydiag_minidump_fixture_writer PRIVATE Dbghelp)
+
+  add_test(
+    NAME skydiag_cli_input_contract_tests
+    COMMAND "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/cli_input_contract_tests.py"
+      "$<TARGET_FILE:SkyrimDiagDumpToolCli>" "$<TARGET_FILE:skydiag_minidump_fixture_writer>"
+  )
 
   add_library(skydiag_helper_runtime_test_support STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/AddressLibraryFile.cpp"
@@ -1151,6 +1174,7 @@ if(WIN32)
       skydiag_shared
       nlohmann_json::nlohmann_json
       Advapi32
+      Bcrypt
       User32
       Dbghelp
       Version

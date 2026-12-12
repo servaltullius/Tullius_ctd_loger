@@ -7,9 +7,12 @@ internal sealed class DumpToolInvocationOptions
     public string? Language { get; set; }
     public bool Headless { get; set; }
     public bool Debug { get; set; }
+    public int? WaitAnalysisPid { get; set; }
     // null: neither --allow-online-symbols nor --no-online-symbols, so the
     // analyzer follows SKYRIMDIAG_ALLOW_ONLINE_SYMBOLS as the CLI does.
     public bool? AllowOnlineSymbols { get; set; }
+    public bool OnlineSymbolsEnabled => AllowOnlineSymbols ??
+        (Environment.GetEnvironmentVariable("SKYRIMDIAG_ALLOW_ONLINE_SYMBOLS")?.ToLowerInvariant() is "1" or "true" or "yes" or "on");
 
     // The analyzer's tokens (I18nCore ParseLanguageTokenAscii): ko, kor, korean.
     public static bool IsKoreanLanguageToken(string? token) =>
@@ -24,6 +27,16 @@ internal sealed class DumpToolInvocationOptions
         for (var i = 0; i < args.Count; i++)
         {
             var a = args[i];
+
+            if (string.Equals(a, "--wait-analysis-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
+            {
+                if (int.TryParse(args[i + 1], out var pid))
+                {
+                    options.WaitAnalysisPid = pid > 0 ? pid : null;
+                    ++i;
+                }
+                continue;
+            }
 
             if (string.Equals(a, "--out-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
             {

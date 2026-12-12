@@ -58,6 +58,8 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EvidenceBuilderUtil.Timeline.cpp
   src/CandidateConsensus.cpp
   src/CandidateConsensus.h
+  src/CandidateRows.cpp
+  src/CandidateRows.h
   src/FreezeCandidateConsensus.cpp
   src/FreezeCandidateConsensus.h
   src/GameLockWait.cpp
@@ -112,6 +114,7 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/Utf.h
   src/OutputWriter.cpp
   src/OutputWriter.Summary.cpp
+  src/OutputWriter.Candidates.cpp
   src/OutputWriter.Report.cpp
   src/OutputWriter.h
   src/OutputWriterInternals.cpp

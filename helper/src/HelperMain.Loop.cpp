@@ -1,4 +1,5 @@
 #include "HelperMainInternal.h"
+#include "SkyrimDiagHelperProgress.h"
 
 #include <ctime>
 #include <filesystem>
@@ -6,6 +7,8 @@
 #include <string>
 
 #include "CrashCapture.h"
+#include "DumpToolLaunch.h"
+#include "FreezeCapture.h"
 #include "HelperLog.h"
 #include "HookPageRecord.h"
 #include "ManualCapture.h"
@@ -30,6 +33,9 @@ bool TryTriggerManualCapture(
   std::wstring_view source,
   ULONGLONG* lastManualCaptureTick)
 {
+  if (CrashSignalPending(proc) || (proc.process && WaitForSingleObject(proc.process, 0) != WAIT_TIMEOUT)) {
+    return false;
+  }
   if (lastManualCaptureTick && ShouldDebounceManualCapture(GetTickCount64(), *lastManualCaptureTick)) {
     return false;
   }
@@ -177,12 +183,7 @@ void RunHelperLoop(
   }
 
   for (;;) {
-    LogSkippedCrashLoggerExceptions(proc, outBase, state->skippedCrashLoggerExceptions);
-    PumpManualCaptureInputs(cfg, proc, outBase, loadStats, *adaptiveLoadingThresholdSec);
-
-    FinalizePendingCrashAnalysisIfReady(cfg, proc, outBase, &state->pendingCrashAnalysis, &state->crashRecapture);
-    MaybeStopPendingCrashEtwCapture(cfg, proc, outBase, /*force=*/false, &state->pendingCrashEtw);
-
+    skydiag::progress::Publish(skydiag::progress::Stage::Monitoring);
     // Drain a published crash record before polling process exit. The process
     // handle and crash event commonly become signaled in the same scheduler
     // slice; giving the event first chance preserves the live address space
@@ -200,8 +201,29 @@ void RunHelperLoop(
           &state->pendingCrashViewerDumpPath);
     DrainSecondFault(cfg, proc, outBase, state->crashCaptured);
     if (handledCrash) {
+      state->hangState.nextHangRetryTick64 = 0;
       continue;
     }
+    if (state->crashCaptured.latched) {
+      // Discard a simultaneous hotkey rather than replaying it on the
+      // process held at the exception or as it exits.
+      ManualCaptureKeys().ConsumePress();
+      MSG pendingHotkey{};
+      while (PeekMessageW(&pendingHotkey, nullptr, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
+      }
+    } else {
+      PumpManualCaptureInputs(cfg, proc, outBase, loadStats, *adaptiveLoadingThresholdSec);
+    }
+    if (CrashSignalPending(proc)) {
+      continue;
+    }
+    LogSkippedCrashLoggerExceptions(proc, outBase, state->skippedCrashLoggerExceptions);
+    PollDumpToolProcesses();
+    FinalizePendingCrashAnalysisIfReady(cfg, proc, outBase, &state->pendingCrashAnalysis, &state->crashRecapture);
+    if (CrashSignalPending(proc)) {
+      continue;
+    }
+    MaybeStopPendingCrashEtwCapture(cfg, proc, outBase, /*force=*/false, &state->pendingCrashEtw);
     // After the crash event's first chance: a wpr call here can block for a
     // while.
     MaybeFinalizePendingHangEtwCapture(cfg, outBase, /*force=*/false, &state->hangState.pendingEtw);
@@ -275,6 +297,7 @@ void RunHelperLoop(
           &state->pendingCrashViewerDumpPath);
     DrainSecondFault(cfg, proc, outBase, state->crashCaptured);
     if (handledCrashAfterWait) {
+      state->hangState.nextHangRetryTick64 = 0;
       continue;
     }
     if (proc.shm && ShouldHoldHangDetectionForCapturedCrash(
@@ -326,6 +349,7 @@ void ShutdownLoopState(
   }
 
   ReleasePendingCrashAnalysisAtShutdown(outBase, state);
+  PollDumpToolProcesses(/*shutdown=*/true);
   // Its crash generations can no longer be signaled again once the game is
   // gone. A helper stopped while the game runs leaves them to a later helper
   // (and retention).

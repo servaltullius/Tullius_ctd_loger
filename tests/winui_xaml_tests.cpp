@@ -587,10 +587,10 @@ static void TestWinUiSkipsLocationRefsAndGroupsFreezeActions()
   const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
   const auto summary = ReadAllText(repoRoot / "dump_tool_winui" / "AnalysisSummary.cs");
   RequireContains(summary, "public bool IsLocation", "Crash Logger refs must know whether they are a location.");
-  RequireContains(summary, "CrashLoggerPairingAmbiguous ? null : CrashLoggerRefs.FirstOrDefault(r => !r.IsLocation)",
-    "The culprit ref skips locations and an ambiguous pairing.");
-  RequireContains(summary, "(crashLoggerPairingAmbiguous ? null : crashLoggerRefs.FirstOrDefault(r => !r.IsLocation)?.EspName)",
-    "The inferred mod skips locations and an ambiguous pairing.");
+  // share_text_fixture_tests exercises the actual module name, classification
+  // and shared text for location-only, uncertain and rejected references.
+  RequireContains(summary, "\"candidate_rows\"", "The viewer must consume the analyzer's ordered candidates.");
+  RequireContains(summary, "ReadBool(pairingNode, \"process_mismatch\")", "A rejected log must stay excluded.");
   RequireContains(summary, "ReadBool(pairingNode, \"ambiguous\")", "The viewer must read crash_logger.pairing.ambiguous.");
   const auto vm = ReadMainWindowViewModelText(repoRoot);
   RequireNotContains(vm, "CrashLoggerRefs[0]", "Culprit displays must go through CulpritRef.");

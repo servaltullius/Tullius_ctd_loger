@@ -9,8 +9,8 @@ predictions. A small C++ runner calls the production BuildCandidateConsensus(),
 checks each scenario's exact candidate contract, and writes synthetic summaries.
 Only those generated summaries are passed to analyze_bucket_quality.py.
 
-This is still a deterministic behavior test, NOT a measurement of real-world
-accuracy. Release gate step 7 owns that separate claim and reports "not measured"
+This tests deterministic behavior. Release gate step 8 measures real-world
+accuracy separately and reports "not measured"
 without a reviewed real-incident corpus. See tests/data/quality_corpus/README.md.
 """
 

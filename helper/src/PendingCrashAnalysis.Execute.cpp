@@ -10,6 +10,7 @@
 #include "CaptureCommon.h"
 #include "CrashCapture.h"
 #include "DumpToolLaunch.h"
+#include "FreezeCapture.h"
 #include "HelperLog.h"
 #include "IncidentManifest.h"
 #include "SkyrimDiagHelper/Config.h"
@@ -95,24 +96,24 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
   const PendingCrashRecaptureContext& context)
 {
   CrashRecaptureArtifacts written{};
-  std::error_code manifestEc;
-  if (!context.manifestPath.empty() && ExistsForIo(context.manifestPath, manifestEc)) {
-    std::wstring manifestErr;
-    if (!TryUpdateIncidentManifestRecaptureEvaluation(
-          context.manifestPath,
-          context.recaptureDecision,
-          &manifestErr)) {
-      AppendLogLine(outBase, L"Incident manifest recapture evaluation update failed: " + manifestErr);
-    }
-  }
+  auto record = [&](RecaptureOutcome outcome) {
+    outcome.bucketSeenCount = context.bucketSeenCount;
+    RecordIncidentRecaptureOutcome(outBase, task.manifestPath, &context.recaptureDecision, outcome);
+  };
 
   bool recaptureDumpWritten = false;
   if (context.recaptureDecision.shouldRecapture) {
+    if (CrashSignalPending(proc)) {
+      record({ "skipped", "new_crash" });
+      return written;
+    }
     std::wstring aliveErr;
     if (IsProcessStillAlive(proc.process, &aliveErr)) {
       // The crash's own timestamp, so retention keeps the recapture with it.
       const auto crashTs = skydiag::helper::CrashRecaptureTimestamp(task.dumpPath);
-      const std::wstring tsFull = crashTs.empty() ? Timestamp() : std::wstring(crashTs.begin(), crashTs.end());
+      const auto tsFull = AvailableCaptureTimestamp(
+        outBase, kCrashDumpPrefix, crashTs.empty() ? Timestamp() : std::wstring(crashTs.begin(), crashTs.end()),
+        RecaptureSuffixForTarget(context.recaptureDecision.targetProfile));
       const auto recaptureDumpFs =
         outBase / (kCrashDumpPrefix.data() + tsFull +
                    RecaptureSuffixForTarget(context.recaptureDecision.targetProfile) +
@@ -136,7 +137,13 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
       const std::size_t dumpShmSize = hasStableShm ? stableShm.size() : proc.shmSize;
       const std::uint32_t recaptureStateFlags = dumpShm ? dumpShm->header.state_flags : 0u;
 
+      if (CrashSignalPending(proc) || !IsProcessStillAlive(proc.process, &aliveErr)) {
+        record({ "skipped", CrashSignalPending(proc) ? "new_crash" : "process_exited" });
+        return written;
+      }
+      record({ "writing", "requested" });
       std::wstring fullDumpErr;
+      DWORD writeError = ERROR_SUCCESS;
       if (!skydiag::helper::WriteDumpWithStreams(
             proc.process,
             proc.pid,
@@ -148,11 +155,16 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
             /*isCrash=*/true,
             dumpProfile,
             /*isProcessSnapshot=*/false,
-            &fullDumpErr)) {
+            &fullDumpErr,
+            nullptr,
+            nullptr,
+            &writeError)) {
+        record({ "failed", "dump_write_failed", {}, writeError });
         AppendLogLine(outBase, L"Crash recapture failed: " + fullDumpErr);
       } else {
         recaptureDumpWritten = true;
         written.dump = recaptureDumpFs;
+        record({ "written", "dump_published", written.dump });
         const std::string targetProfileAscii =
           skydiag::helper::RecaptureTargetProfileToString(context.recaptureDecision.targetProfile);
         const std::wstring targetProfileW(targetProfileAscii.begin(), targetProfileAscii.end());
@@ -164,6 +176,9 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
           nlohmann::json ctx = nlohmann::json::object();
           ctx["reason"] = "auto_recapture";
           ctx["source_dump"] = WideToUtf8(std::filesystem::path(task.dumpPath).filename().wstring());
+          if (!crashTs.empty()) {
+            ctx["source_incident_id"] = "crash_" + crashTs + "_pid" + std::to_string(proc.pid);
+          }
           ctx["source_bucket_key"] = context.summaryInfo.bucketKey;
           ctx["source_summary_schema"] = context.summaryInfo.schemaVersion;
           const auto recaptureManifestPath =
@@ -182,17 +197,22 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
             &context.recaptureDecision,
             cfg,
             cfg.incidentManifestIncludeConfigSnapshot);
-          WriteTextFileUtf8(recaptureManifestPath, DumpJsonForFile(manifest));
-          written.manifest = recaptureManifestPath;
-          AppendLogLine(
-            outBase,
-            L"Crash recapture incident manifest written: " + recaptureManifestPath.wstring());
+          if (WriteIncidentManifest(outBase, recaptureManifestPath, manifest, L"Crash recapture incident manifest")) {
+            written.manifest = recaptureManifestPath;
+          }
         }
-        StartDumpToolHeadlessIfConfigured(cfg, recaptureDumpPath, outBase);
+        StartDumpToolHeadlessIfConfigured(cfg, recaptureDumpPath, outBase, L"crash_recapture");
       }
     } else {
+      record({ "skipped", !proc.process ? "missing_process" :
+        WaitForSingleObject(proc.process, 0) == WAIT_OBJECT_0 ? "process_exited" : "process_wait_failed" });
       AppendLogLine(outBase, L"Crash recapture skipped: " + aliveErr);
     }
+  } else {
+    record({ "skipped", !cfg.enableAutoRecaptureOnUnknownCrash ? "disabled" :
+      !cfg.autoAnalyzeDump ? "analysis_disabled" :
+      cfg.dumpMode == DumpMode::kFull ? "already_full" :
+      context.recaptureDecision.reasons.empty() ? "no_weak_signal" : "below_threshold" });
   }
 
   if (recaptureDumpWritten) {

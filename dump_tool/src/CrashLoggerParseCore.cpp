@@ -194,7 +194,7 @@ CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8)
   const auto firstException = logUtf8.find(kUnhandledExceptionPrefix);
   if (firstException != std::string_view::npos &&
       logUtf8.find(kUnhandledExceptionPrefix, firstException + kUnhandledExceptionPrefix.size()) != std::string_view::npos) {
-    return {};
+    return {0, 0, true};
   }
 
   constexpr std::string_view kThreadId = "Exception Thread ID:";
@@ -215,8 +215,12 @@ CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8)
     if (inHeader && line.starts_with(kThreadId) && !exceptionTid) {
       exceptionTid = ParseDecimalId(line.substr(kThreadId.size()));
     }
-    if (inProcessInfo && line.starts_with(kProcessId) && !processId) {
-      processId = ParseDecimalId(line.substr(kProcessId.size()));
+    if (inProcessInfo && line.starts_with(kProcessId)) {
+      const auto pid = ParseDecimalId(line.substr(kProcessId.size()));
+      if (processId && *processId != pid) {
+        return {0, 0, true};
+      }
+      processId = pid;
     }
     if (inProcessInfo && exceptionTid && line.starts_with(kCrashThreadId) &&
         ParseDecimalId(line.substr(kCrashThreadId.size())) != *exceptionTid) {
@@ -224,6 +228,50 @@ CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8)
     }
   }
   return { processId.value_or(0), exceptionTid.value_or(0) };
+}
+
+CrashLoggerReport SelectCrashLoggerReportAscii(
+  std::string_view text, std::uint32_t processId, std::uint32_t exceptionTid)
+{
+  const auto ids = ParseCrashLoggerIdsAscii(text);
+  if (!ids.conflicting_reports) {
+    return {text, ids};
+  }
+  constexpr CrashLoggerReport unresolved{{}, {0, 0, true}};
+  if (!processId || !exceptionTid) {
+    return unresolved;
+  }
+  // A second exception line on its own is not a trustworthy boundary.
+  // Require complete reports with individual, usable process headers.
+  std::vector<std::size_t> starts;
+  std::string_view remaining = text;
+  std::string_view line;
+  while (NextLineAscii(remaining, line)) {
+    if (StartsWithCaseInsensitiveAscii(TrimLeftAscii(line), "CRASH TIME:")) {
+      if (starts.size() >= 16) return unresolved;
+      starts.push_back(static_cast<std::size_t>(line.data() - text.data()));
+    }
+  }
+  if (starts.size() < 2 || text.substr(0, starts.front()).find(kUnhandledExceptionPrefix) != std::string_view::npos) {
+    return unresolved;
+  }
+  starts.push_back(text.size());
+  auto selected = unresolved;
+  for (std::size_t i = 1; i < starts.size(); ++i) {
+    const auto section = text.substr(starts[i - 1], starts[i] - starts[i - 1]);
+    const auto candidate = ParseCrashLoggerIdsAscii(section);
+    if (candidate.conflicting_reports || !candidate.process_id ||
+        !ParseCrashLoggerExceptionLineAscii(section) || !LooksLikeCrashLoggerLogTextCore(section)) {
+      return unresolved;
+    }
+    if (candidate.process_id == processId) {
+      if (selected.isolated || candidate.exception_tid != exceptionTid) {
+        return unresolved;
+      }
+      selected = {section, candidate, true};
+    }
+  }
+  return selected;
 }
 
 namespace {

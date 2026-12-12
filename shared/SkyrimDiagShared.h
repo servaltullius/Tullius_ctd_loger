@@ -13,6 +13,10 @@ inline constexpr std::uint32_t kEventCapacity = 1u << 16;  // 65536
 inline constexpr std::uint32_t kResourceCapacity = 256;
 inline constexpr std::uint32_t kResourcePathMaxBytes = 260;  // UTF-8, null-terminated (best-effort)
 
+// Heartbeat payload: a = flags, b = game main TID, c = cumulative main
+// thread CPU time in 100 ns ticks when d has this tag. Old captures have d=0.
+inline constexpr std::uint64_t kHeartbeatCpuSample = 0x43505531u;
+
 enum class EventType : std::uint16_t {
   kInvalid = 0,
 
@@ -81,6 +85,11 @@ enum StateFlags : std::uint32_t {
   kState_Frozen = 1u << 0,
   kState_Loading = 1u << 1,  // loading screen/menu detected
   kState_InMenu = 1u << 2,   // any menu open detected
+  // Additive availability flags. Older v4 readers ignore unknown bits.
+  kState_MessagingMissing = 1u << 3,
+  kState_ListenerRejected = 1u << 4,
+  kState_MenuSinkUnavailable = 1u << 5,
+  kState_HelperProgressDelayed = 1u << 6,
 };
 
 inline bool TryClaimCrashIncidentOwnership(
@@ -166,7 +175,7 @@ struct SharedHeader {
   std::uint64_t qpc_freq = 0;
   std::uint64_t start_qpc = 0;
 
-  volatile std::uint64_t last_heartbeat_qpc = 0;  // updated only on main thread
+  volatile std::uint64_t last_heartbeat_qpc = 0;  // last SKSE UI task (can be a worker on AE)
   volatile std::uint32_t state_flags = 0;
 
   volatile std::uint32_t write_index = 0;  // monotonically increases

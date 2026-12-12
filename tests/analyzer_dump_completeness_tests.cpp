@@ -206,12 +206,18 @@ int main()
 
     WriteDump(dump, {100});
     WriteManifest(manifest, dump.filename().string(), false, "crash_recapture");
-    CheckDump(dump, Language::kEnglish, false, 0, false);
+    // A conflicting recapture kind cannot hide the original dump's
+    // missing exception thread, even when the artifact basename matches.
+    CheckDump(dump, Language::kEnglish, true, 1);
     std::filesystem::remove(manifest);
     for (const auto suffix : {L"_Richer.dmp", L"_Full.dmp"}) {
       const auto recapture = dir / (dump.stem().wstring() + suffix);
       WriteDump(recapture, {100});
       CheckDump(recapture, Language::kEnglish, false, 0);
+      const auto ownManifest = dir / L"SkyrimDiag_Incident_CrashRecapture_20260101_120000_000.json";
+      WriteManifest(ownManifest, recapture.filename().string(), false, "crash_recapture");
+      CheckDump(recapture, Language::kEnglish, false, 0, false);
+      std::filesystem::remove(ownManifest);
     }
     const auto manual = dir / L"SkyrimDiag_Manual_20260101_120001_000.dmp";
     WriteDump(manual, {100}, std::nullopt);

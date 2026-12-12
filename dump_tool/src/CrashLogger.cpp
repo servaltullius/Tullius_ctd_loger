@@ -16,6 +16,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace skydiag::dump_tool {
@@ -262,7 +263,8 @@ bool LooksLikeCrashLoggerLogText(std::string_view utf8Prefix)
   return crashlogger_core::LooksLikeCrashLoggerLogTextCore(utf8Prefix);
 }
 
-std::vector<std::filesystem::path> BuildCrashLoggerCandidateDirs(const std::optional<std::filesystem::path>& mo2BaseDir)
+std::vector<std::filesystem::path> BuildCrashLoggerCandidateDirs(
+  const std::optional<std::filesystem::path>& mo2BaseDir, std::unordered_set<std::wstring>& viewerDirs)
 {
   std::vector<std::filesystem::path> dirs;
   std::error_code ec;
@@ -299,6 +301,12 @@ std::vector<std::filesystem::path> BuildCrashLoggerCandidateDirs(const std::opti
         dirs.push_back(d);
       }
     }
+  }
+
+  // The viewer can enumerate the adjacent folder and these standard
+  // directories without learning the user's MO2 or custom absolute paths.
+  for (const auto& dir : dirs) {
+    viewerDirs.insert(CrashLoggerDirectoryKey(dir));
   }
 
   // MO2 base (optional): <base>\overwrite\... and <base>\profiles\<name>\...
@@ -512,13 +520,16 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   CrashLoggerPairingMetadata* pairingMetadata,
   bool crashCapture,
   const Mo2FolderCache* mo2FolderCache,
-  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread)
+  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread,
+  std::uint32_t dumpPid,
+  std::uint32_t exceptionTid)
 {
   if (pairingMetadata) {
     *pairingMetadata = {};
   }
   const std::uint64_t targetTime = BestEffortDumpTimestampFileTimeUtc(dumpPath);
-  auto dirs = BuildCrashLoggerCandidateDirs(mo2BaseDir);
+  std::unordered_set<std::wstring> viewerDirs;
+  auto dirs = BuildCrashLoggerCandidateDirs(mo2BaseDir, viewerDirs);
 
   // Search an explicitly co-located log and use that provenance as a
   // deterministic tie-breaker after timestamp distance and filename-derived
@@ -561,8 +572,20 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
     std::wstring stablePath;
     bool beforeDump = false;
     std::uint64_t nameTime = 0;  // 0: the time came from the last write
+    bool excluded = false;
+    bool incomplete = false;
+    bool unreadable = false;
+  };
+  const auto incompatible = [&](const std::string& bytes) {
+    const auto ids = crashlogger_core::SelectCrashLoggerReportAscii(bytes, dumpPid, exceptionTid).ids;
+    return ids.conflicting_reports || (dumpPid && ids.process_id && dumpPid != ids.process_id);
   };
   std::vector<PairCandidate> candidates;
+  std::unordered_set<std::wstring> seenPaths;
+  std::vector<std::string> visibleInputs;
+  constexpr auto kPrefixBytes = std::size_t{256} * 1024u;
+  constexpr auto kMaxCandidateBytes = std::uint64_t{16} * 1024u * 1024u;
+  std::uint64_t fingerprintBudget = std::uint64_t{32} * 1024u * 1024u;
   const DumpIncidentKind dumpKind = crashCapture ? DumpIncidentKind::kCrash : ClassifyDumpIncidentKind(dumpPath);
   const std::wstring dumpParentLower = WideLower(dumpPath.parent_path().wstring());
 
@@ -580,6 +603,7 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
 
   std::error_code ec;
   for (const auto& dir : uniqueDirs) {
+    const bool standard = viewerDirs.contains(CrashLoggerDirectoryKey(dir));
     ec.clear();
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
       const auto& ent = *it;
@@ -652,7 +676,7 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
       }
 
       std::wstring prefixErr;
-      auto prefix = ReadLogBytes(p, std::size_t{256} * 1024u, LogReadMode::kPrefix, &prefixErr);
+      auto prefix = ReadLogBytes(p, kPrefixBytes, LogReadMode::kPrefix, &prefixErr);
       if (!prefix) {
         continue;
       }
@@ -663,12 +687,47 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
       const std::wstring stablePath = WideLower(p.lexically_normal().wstring());
       // The same file reached through two spellings of its folder is one
       // candidate, not a nearby competitor.
-      if (std::any_of(candidates.begin(), candidates.end(),
-            [&](const PairCandidate& c) { return c.stablePath == stablePath; })) {
+      if (!seenPaths.insert(stablePath).second) {
         continue;
       }
-      candidates.push_back({ p, diff, artifactKind, sameDirectory, stablePath, ft <= targetTime, nameTime });
+      // Even beyond the per-file hash budget, additions, removals and
+      // changed headers must invalidate the viewer's cached choice. Hash
+      // bytes already read, without another pass over large files.
+      if (pairingMetadata && (sameDirectory || standard)) {
+        const auto key = std::string(sameDirectory ? "local\n" : "documents\n") + WideToUtf8(p.filename().wstring()) +
+          "\n" + std::to_string(nameTime ? 0u : ft) + "\n" + ContentSha256(*prefix);
+        visibleInputs.push_back(ContentSha256(key));
+      }
+      // Record the inputs even for a rejected log: replacing it with a
+      // matching one should invalidate a saved analysis. Bound the extra
+      // reads on a folder with many large logs. The winner is always hashed
+      // from the bytes actually parsed in IntegrateCrashLoggerLog.
+      bool complete = prefix->size() < kPrefixBytes;
+      if (pairingMetadata && pairingMetadata->candidates.size() < 32u) {
+        if (!complete && fingerprintBudget > 0) {
+          const auto limit = (std::min)(fingerprintBudget, kMaxCandidateBytes);
+          if (auto all = ReadWholeFileUtf8(p, nullptr, limit)) {
+            fingerprintBudget -= all->size();
+            prefix = std::move(all);
+            complete = true;
+          }
+        }
+        pairingMetadata->candidates.push_back(
+          {p.filename().wstring(), complete ? ContentSha256(*prefix) : std::string{}, sameDirectory});
+      }
+      candidates.push_back({ p, diff, artifactKind, sameDirectory, stablePath, ft <= targetTime, nameTime,
+                             complete && incompatible(*prefix), !complete });
     }
+  }
+
+  if (pairingMetadata && !visibleInputs.empty()) {
+    std::sort(visibleInputs.begin(), visibleInputs.end());
+    std::string joined;
+    joined.reserve(visibleInputs.size() * 64u);
+    for (const auto& key : visibleInputs) {
+      joined += key;
+    }
+    pairingMetadata->visible_inventory_sha256 = ContentSha256(joined);
   }
 
   if (candidates.empty()) {
@@ -689,11 +748,70 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
       b.stablePath);
   });
 
+  // A second report can start well past the 256 KiB prefix. Never let
+  // an unreadable or mixed winner hide the next compatible report.
+  // Check incomplete candidates in rank order, with one full log's worth
+  // of extra I/O across the entire directory. Small complete alternatives
+  // remain eligible even when that budget is spent.
+  bool foundWinner = false;
+  std::uint64_t validationBudget = kMaxReadWholeFileBytes;
+  for (auto& c : candidates) {
+    if (!c.incomplete && (c.excluded || foundWinner)) {
+      continue;
+    }
+    const auto limit = c.incomplete ? validationBudget : kMaxReadWholeFileBytes;
+    auto bytes = limit ? ReadWholeFileUtf8(c.path, nullptr, limit) : std::nullopt;
+    if (!bytes || !LooksLikeCrashLoggerLogText(*bytes)) {
+      c.unreadable = true;
+      continue;
+    }
+    if (c.incomplete) {
+      validationBudget -= bytes->size();
+    }
+    c.excluded = incompatible(*bytes);
+    if (!foundWinner && !c.excluded) {
+      foundWinner = true;
+      if (pairingMetadata) {
+        pairingMetadata->selected_bytes = std::move(bytes);
+      }
+    }
+  }
+  const auto unavailable = std::erase_if(candidates, [](const PairCandidate& c) { return c.unreadable; });
+  if (pairingMetadata) {
+    pairingMetadata->unreadable_count = static_cast<std::uint32_t>(unavailable);
+  }
+  if (candidates.empty()) {
+    if (err) *err = L"No candidate could be verified within the log read limit.";
+    return std::nullopt;
+  }
+
+  // Exclusions must precede ambiguity and runner-up calculations. When
+  // every log is excluded retain the nearest one solely to explain why.
+  const auto rejected = std::count_if(candidates.begin(), candidates.end(),
+    [](const PairCandidate& c) { return c.excluded; });
+  if (pairingMetadata) {
+    pairingMetadata->excluded_count = static_cast<std::uint32_t>(rejected);
+  }
+  if (static_cast<std::size_t>(rejected) == candidates.size()) {
+    candidates.resize(1u);
+    if (pairingMetadata) {
+      auto rejectedBytes = ReadWholeFileUtf8(candidates.front().path, nullptr);
+      // If a writer replaced this log, never attribute those unranked
+      // bytes to the dump. A later open will detect the new input.
+      if (!rejectedBytes || !incompatible(*rejectedBytes)) {
+        if (err) *err = L"Rejected log changed during analysis.";
+        return std::nullopt;
+      }
+      pairingMetadata->selected_bytes = std::move(rejectedBytes);
+    }
+  } else if (rejected) {
+    std::erase_if(candidates, [](const PairCandidate& c) { return c.excluded; });
+  }
   const auto& best = candidates.front();
   if (pairingMetadata) {
     pairingMetadata->time_delta_ms = best.diff / 10'000ull;
     pairingMetadata->eligible_candidate_count = static_cast<std::uint32_t>(
-      std::min<std::size_t>(candidates.size(), std::numeric_limits<std::uint32_t>::max()));
+      std::min<std::size_t>(best.excluded ? 0u : candidates.size(), std::numeric_limits<std::uint32_t>::max()));
     pairingMetadata->selected_same_directory = best.sameDirectory;
     pairingMetadata->selected_before_dump = best.beforeDump;
     pairingMetadata->selected_name_time = best.nameTime;

@@ -9,6 +9,7 @@ if errorlevel 1 (
 )
 
 set "SRC=%CD%"
+call "%SRC%\scripts\build-path.cmd"
 
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSROOT="

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HangCapture.h"
+#include "HelperCommon.h"
 
 #include <Windows.h>
 
@@ -57,6 +58,7 @@ HangTickResult ExecuteConfirmedHangCapture(
   const skydiag::helper::HangDecision& decision,
   std::uint32_t stateFlags,
   std::wstring* pendingHangViewerDumpPath,
-  HangCaptureState* state);
+  HangCaptureState* state,
+  const std::wstring& ts = Timestamp());
 
 }  // namespace skydiag::helper::internal

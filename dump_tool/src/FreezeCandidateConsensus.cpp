@@ -524,7 +524,10 @@ FreezeAnalysisResult BuildFreezeCandidateConsensus(const FreezeSignalInput& inpu
   // as stuck, as before.
   const bool heartbeatFresh = input.wct && input.wct->has_capture && input.wct->thresholdSec > 0u &&
     input.wct->secondsSinceHeartbeat < internal::kNotHangHeartbeatAgeSec;
-  const bool loaderStallPossible = loadingSignal && (input.is_hang_like || !heartbeatFresh);
+  const bool manualSnapshot = input.wct && input.wct->capture_kind == "manual" && !input.is_hang_like &&
+    input.wct->gameWindow.inForegroundKnown && !input.wct->gameWindow.inForeground &&
+    input.wct->gameWindow.responsiveKnown && input.wct->gameWindow.responsive;
+  const bool loaderStallPossible = loadingSignal && !manualSnapshot && (input.is_hang_like || !heartbeatFresh);
 
   const bool modalWait = input.modal_dialog_wait.has_value() && input.modal_dialog_wait->detected;
   const MainThreadLockOwnerInfo* lockOwner =

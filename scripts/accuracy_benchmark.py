@@ -11,8 +11,8 @@ real or test incident whose cause a person confirmed, scored three ways:
   game EXE
 
 A view "leads" with the first module or mod it tells the user to check. For
-our analyzer that is the first actionable candidate, else the first suspect:
-this candidate ranking is what the analysis behind the report decides.
+our analyzer that is the first candidate shown in the viewer. Rows marked
+as stack context do not count as predictions.
 
 The quick answer, the first lines a player reads, is scored apart as two more
 views (tullius_only_quick_answer, tullius_with_crash_logger_quick_answer): it
@@ -26,14 +26,16 @@ plugin caused it (a game or setup problem, e.g. the 2026-10-13 ContentCatalog
 CTD); then the right answer is to lead with no plugin. A case can also name
 the known-cause signature our analyzer should report. Reviewers can separately
 label the quick answer's case ID and/or its expected English action text.
-Only labelled fields enter the guidance scores. Text ignores whitespace differences.
+Only labelled fields enter the guidance scores. If a mechanism was verified
+but no mod attribution is known, supply only --expect-quick-case or another
+guidance label. Such cases do not enter any mod attribution denominator.
 
 The corpus holds analysis summaries, not dumps: keep it outside the repo (the
 summaries carry mod lists and paths) and keep the dumps where they are.
 
   python scripts/accuracy_benchmark.py add-case --corpus <dir> --id <id> \
-      --kind ctd|freeze --dump <dmp> [--crash-logger-log <log>] \
-      (--expect-module <dll or mod> ... | --expect-none) \
+      --kind ctd|freeze --origin incident|controlled --dump <dmp> [--crash-logger-log <log>] \
+      [--expect-module <dll or mod> ... | --expect-none] \
       [--expect-known-cause <signature id>] [--expect-quick-case <case id>] \
       [--expect-quick-action <English text>] [--note <text>] \
       --cli build-win/bin/SkyrimDiagDumpToolCli.exe
@@ -42,12 +44,18 @@ summaries carry mod lists and paths) and keep the dumps where they are.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from analyze_bucket_quality import IncidentIdentity, incident_groups, incident_identity, other_process, sha256_hex
+from candidate_rows import MATCH_FIELDS, CandidateRows, user_visible_candidates
+from write_analyzer_build import analyzer_build_id
 
 # The candidate ranking (and Crash Logger read on its own) ...
 CANDIDATE_VIEWS = ("tullius_only", "tullius_with_crash_logger", "crash_logger")
@@ -56,6 +64,7 @@ QUICK_ANSWER_VIEWS = ("tullius_only_quick_answer", "tullius_with_crash_logger_qu
 VIEWS = CANDIDATE_VIEWS + QUICK_ANSWER_VIEWS
 VIEW_GROUPS = {"candidate_ranking": CANDIDATE_VIEWS, "quick_answer": QUICK_ANSWER_VIEWS}
 SCHEMA_VERSION = 2
+ORIGINS = ("incident", "controlled", "unclassified")
 
 # Mirrors IsSystemishModuleAsciiLower / IsGameExeModuleAsciiLower in
 # dump_tool/src/CrashLoggerParseCore.cpp: frames a reader skips.
@@ -124,21 +133,16 @@ def crash_logger_view(log_text: str | None) -> dict[str, Any]:
 
 
 def candidate_labels(candidate: dict[str, Any]) -> list[str]:
-    keys = ("module_filename", "display_name", "primary_identifier", "mod_name", "inferred_mod_name",
-            "secondary_label", "plugin_name")
-    return [norm(candidate[k]) for k in keys if isinstance(candidate.get(k), str) and candidate[k].strip()]
+    return [norm(candidate[k]) for k in MATCH_FIELDS if isinstance(candidate.get(k), str) and candidate[k].strip()]
 
 
 def tullius_view(summary: dict[str, Any]) -> dict[str, Any]:
-    """Actionable candidates first (what the report leads with), then suspects."""
+    """Grade the same ordered candidates as the reviewed-corpus gate."""
     ranked: list[list[str]] = []
-    for key in ("actionable_candidates", "suspects"):
-        for candidate in summary.get(key) or []:
-            if not isinstance(candidate, dict):
-                continue
-            labels = candidate_labels(candidate)
-            if labels and not any(set(labels) & set(seen) for seen in ranked):
-                ranked.append(labels)
+    for candidate in user_visible_candidates(summary):
+        labels = candidate_labels(candidate)
+        if labels:
+            ranked.append(labels)
     signature = summary.get("signature_match") or {}
     return {
         "ranked": ranked,
@@ -173,11 +177,15 @@ def _hit(labels: list[str] | str, expected: set[str]) -> bool:
 
 
 def score_view(view: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any]:
-    expected = {norm(m) for m in truth.get("modules", []) if str(m).strip()}
-    expect_none = bool(truth.get("none"))
+    modules = truth.get("modules", [])
+    expected = {norm(m) for m in modules if isinstance(m, str) and m.strip()} if isinstance(modules, list) else set()
+    expect_none = truth.get("none") is True
     lead = view.get("lead")
     has_lead = bool(lead)
-    if expect_none:
+    if not expected and not expect_none:
+        # Confirming a type of hang does not establish that no mod caused it.
+        outcome, top3 = "unlabelled", None
+    elif expect_none:
         outcome = "wrong" if has_lead else "correct"
         top3 = None
     else:
@@ -208,32 +216,33 @@ def score_view(view: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def score_corpus(corpus: Path) -> dict[str, Any]:
-    manifest = json.loads((corpus / "manifest.json").read_text(encoding="utf-8"))
-    cases_out: list[dict[str, Any]] = []
+def _origin(case: dict[str, Any]) -> str:
+    """Read explicit labels and the two note prefixes used by the original corpus."""
+    if "origin" in case:
+        return case["origin"] if case["origin"] in ORIGINS else "unclassified"
+    note = norm(case.get("note", ""))
+    if note.startswith("real:"):
+        return "incident"
+    if note.startswith(("crash test ", "crash test:")):
+        return "controlled"
+    return "unclassified"
+
+
+def _metrics(cases_out: list[dict[str, Any]]) -> dict[str, Any]:
     totals = {view: {"cases": 0, "correct": 0, "wrong": 0, "abstain": 0, "top3_cases": 0, "top3_hits": 0,
                      "known_cause_cases": 0, "known_cause_hits": 0} for view in VIEWS}
-    for case in manifest.get("cases", []):
-        base = corpus / "cases" / case["id"]
-        truth = case["ground_truth"]
-        views: dict[str, dict[str, Any]] = {}
-        for name in ("tullius_only", "tullius_with_crash_logger"):
-            summary = json.loads((base / f"{name}_summary.json").read_text(encoding="utf-8"))
-            views[name] = tullius_view(summary)
-            views[f"{name}_quick_answer"] = quick_answer_view(summary)
-        views["crash_logger"] = json.loads((base / "crash_logger_view.json").read_text(encoding="utf-8"))
-        scored = {name: score_view(view, truth) for name, view in views.items()}
-        for name, result in scored.items():
+    for case in cases_out:
+        for name, result in case["views"].items():
             t = totals[name]
-            t["cases"] += 1
-            t[result["outcome"]] += 1
+            if result["outcome"] != "unlabelled":
+                t["cases"] += 1
+                t[result["outcome"]] += 1
             if result["top3"] is not None:
                 t["top3_cases"] += 1
                 t["top3_hits"] += 1 if result["top3"] else 0
             if "known_cause_hit" in result:
                 t["known_cause_cases"] += 1
                 t["known_cause_hits"] += 1 if result["known_cause_hit"] else 0
-        cases_out.append({"id": case["id"], "kind": case.get("kind", ""), "truth": truth, "views": scored})
 
     def rate(n: int, d: int) -> float | None:
         return round(n / d, 3) if d else None
@@ -241,6 +250,7 @@ def score_corpus(corpus: Path) -> dict[str, Any]:
     overall = {
         name: {
             "cases": t["cases"],
+            "unlabelled": len(cases_out) - t["cases"],
             "top1_accuracy": rate(t["correct"], t["cases"]),
             "wrong_lead_rate": rate(t["wrong"], t["cases"]),
             "abstain_rate": rate(t["abstain"], t["cases"]),
@@ -262,15 +272,165 @@ def score_corpus(corpus: Path) -> dict[str, Any]:
                 guidance[field] = {**counts, "accuracy": rate(counts["correct"], labelled)}
         if guidance:
             overall[name]["guidance"] = guidance
+    return overall
+
+
+def _case_identity(summaries: dict[str, dict[str, Any]]) -> tuple[IncidentIdentity, str]:
+    plain = incident_identity(summaries["tullius_only"])
+    paired = incident_identity(summaries["tullius_with_crash_logger"])
+    if any(other_process(summary) for summary in summaries.values()):
+        return plain, "non-game process dump"
+    if plain.digest and paired.digest and plain.digest != paired.digest:
+        return plain, "dump SHA-256 mismatch"
+    if plain.root and paired.root and plain.root != paired.root:
+        return plain, "incident root mismatch"
+    if plain.invalid_link or paired.invalid_link:
+        return plain, "invalid incident root"
+    if (plain.recapture or paired.recapture) and not (plain.root and paired.root):
+        return plain, "unverified recapture"
+    return max((plain, paired), key=lambda item: (bool(item.root), bool(item.digest), bool(item.legacy))), ""
+
+
+def _paired_log(summary: dict[str, Any]) -> tuple[str, str, str | None]:
+    logger = summary.get("crash_logger")
+    if not isinstance(logger, dict):
+        return "", "", None
+    log_path = logger.get("log_path")
+    name = PureWindowsPath(log_path).name if isinstance(log_path, str) and log_path else ""
+    pairing = logger.get("pairing")
+    # None means the CLI used the entire log. An empty digest on an isolated
+    # report is an error, never permission to read the first stack in the file.
+    isolated = isinstance(pairing, dict) and pairing.get("report_isolated")
+    report_hash = sha256_hex(logger.get("report_sha256")) if isolated else None
+    return name, sha256_hex(logger.get("log_sha256")), report_hash
+
+
+def _log_verification(case: dict[str, Any], summary: dict[str, Any], view: dict[str, Any]) -> str:
+    name, digest, report_hash = _paired_log(summary)
+    recorded = sha256_hex(view.get("log_sha256"))
+    if not (name or digest or recorded or report_hash is not None or view.get("report_sha256")
+            or case.get("crash_logger_log") or view.get("ranked") or view.get("lead")):
+        return "no_log"
+    if CandidateRows(summary).excluded:
+        return "rejected"
+    if not digest or not recorded:
+        return "unverified"
+    if digest != recorded:
+        return "mismatch"
+    if report_hash is not None:
+        section = sha256_hex(view.get("report_sha256"))
+        if not section or not report_hash:
+            return "unverified"
+        if report_hash != section:
+            return "mismatch"
+    elif view.get("report_sha256"):
+        return "mismatch"
+    return "verified"
+
+
+def _conflicting_labels(cases: list[dict[str, Any]]) -> bool:
+    # Missing guidance is not a contrary label. Compare only independent
+    # answers to the same question, ignoring the ordering of module aliases.
+    labels: dict[str, set] = {"modules": set(), "known_cause": set(), "case": set(), "action": set()}
+    for case in cases:
+        truth = case["truth"]
+        values = truth.get("modules")
+        modules = (frozenset(norm(m) for m in values if isinstance(m, str) and m.strip())
+                   if isinstance(values, list) else None)
+        if modules:
+            labels["modules"].add(modules)
+        if truth.get("none") is True:
+            labels["modules"].add(None)
+        if truth.get("known_cause"):
+            labels["known_cause"].add(truth["known_cause"].strip())
+        for field in ("case", "action"):
+            text = truth.get("quick_answer", {}).get(field)
+            if text:
+                labels[field].add(" ".join(text.split()))
+    return any(len(values) > 1 for values in labels.values())
+
+
+def _select_cases(cases: list[dict[str, Any]], identities: list[IncidentIdentity]) -> list[dict[str, Any]]:
+    groups, recaptures, conflicting_roots = incident_groups(identities)
+    selected = []
+    for group in groups:
+        copies = [cases[i] for i in group]
+        conflict = ""
+        if identities[group[0]].digest in conflicting_roots:
+            conflict = "conflicting incident roots"
+        elif len({case["origin"] for case in copies}) > 1:
+            conflict = "conflicting origins"
+        elif _conflicting_labels(copies):
+            conflict = "conflicting ground truth"
+        if conflict:
+            for case in copies:
+                case["excluded_reason"] = conflict
+            continue
+        eligible = [i for i in group if not cases[i]["excluded_reason"]]
+        if not eligible:
+            continue
+
+        def preference(i: int) -> tuple:
+            truth = cases[i]["truth"]
+            return (bool(truth.get("modules") or truth.get("none")), i not in recaptures,
+                    len(truth.get("quick_answer", {})), bool(truth.get("known_cause")), cases[i]["id"])
+
+        best = max(eligible, key=preference)
+        selected.append(cases[best])
+        for i in eligible:
+            if i != best:
+                cases[i]["excluded_reason"] = "duplicate incident"
+                cases[i]["duplicate_of"] = cases[best]["id"]
+    return selected
+
+
+def score_corpus(corpus: Path) -> dict[str, Any]:
+    manifest = json.loads((corpus / "manifest.json").read_text(encoding="utf-8"))
+    cases_out: list[dict[str, Any]] = []
+    identities: list[IncidentIdentity] = []
+    builds: Counter[str] = Counter()
+    for case in manifest.get("cases", []):
+        base = corpus / "cases" / case["id"]
+        truth = case["ground_truth"]
+        views: dict[str, dict[str, Any]] = {}
+        summaries = {}
+        for name in ("tullius_only", "tullius_with_crash_logger"):
+            summary = json.loads((base / f"{name}_summary.json").read_text(encoding="utf-8"))
+            summaries[name] = summary
+            builds[norm(summary.get("analyzer_build") or "") or "unknown"] += 1
+            views[name] = tullius_view(summary)
+            views[f"{name}_quick_answer"] = quick_answer_view(summary)
+        views["crash_logger"] = json.loads((base / "crash_logger_view.json").read_text(encoding="utf-8"))
+        identity, reason = _case_identity(summaries)
+        identities.append(identity)
+        status = _log_verification(case, summaries["tullius_with_crash_logger"], views["crash_logger"])
+        if status not in {"verified", "no_log"}:
+            reason = f"Crash Logger log: {status}"
+        scored = {name: score_view(view, truth) for name, view in views.items()}
+        cases_out.append({"id": case["id"], "kind": case.get("kind", ""), "origin": _origin(case),
+                          "identity_kind": identity.kind, "log_verification": status, "excluded_reason": reason,
+                          "truth": truth, "views": scored})
+    selected = _select_cases(cases_out, identities)
+    by_origin = {}
+    for origin in ORIGINS:
+        cohort = [case for case in selected if case["origin"] == origin]
+        if cohort:
+            by_origin[origin] = _metrics(cohort)
+    current = analyzer_build_id(Path(__file__).resolve().parents[1])
     return {
         "schema_version": SCHEMA_VERSION,
         "view_groups": {group: list(views) for group, views in VIEW_GROUPS.items()},
-        "overall": overall,
+        "analyzer_builds": dict(builds),
+        "matches_current_analyzer": set(builds) == {current},
+        "by_origin": by_origin,
+        "overall": _metrics(selected),  # Kept for existing JSON consumers.
+        "cases_scored": len(selected),
+        "excluded_cases": dict(Counter(case["excluded_reason"] for case in cases_out if case["excluded_reason"])),
         "cases": cases_out,
     }
 
 
-def print_table(report: dict[str, Any]) -> None:
+def _print_metrics(metrics: dict[str, Any]) -> None:
     def fmt(v: float | None) -> str:
         return "-" if v is None else f"{v:.0%}"
     titles = {
@@ -279,20 +439,34 @@ def print_table(report: dict[str, Any]) -> None:
     }
     for group, names in VIEW_GROUPS.items():
         print(titles[group])
-        print(f"  {'view':38} {'cases':>5} {'top1':>6} {'wrong':>6} {'abstain':>8} {'top3':>6} {'cause':>6}")
+        print(f"  {'view':38} {'labelled':>8} {'top1':>6} {'wrong':>6} {'abstain':>8} {'top3':>6} {'cause':>6}")
         for name in names:
-            o = report["overall"][name]
-            print(f"  {name:38} {o['cases']:>5} {fmt(o['top1_accuracy']):>6} {fmt(o['wrong_lead_rate']):>6} "
+            o = metrics[name]
+            print(f"  {name:38} {o['cases']:>8} {fmt(o['top1_accuracy']):>6} {fmt(o['wrong_lead_rate']):>6} "
                   f"{fmt(o['abstain_rate']):>8} {fmt(o['top3_recall']):>6} {fmt(o['known_cause_rate']):>6}")
             for field, counts in o.get("guidance", {}).items():
                 print(f"    reviewed {field}: {fmt(counts['accuracy'])}  correct={counts['correct']}  "
                       f"wrong={counts['wrong']}  missing={counts['missing']}")
         print()
+
+
+def print_table(report: dict[str, Any]) -> None:
+    print("Summary counts by analyzer build", report["analyzer_builds"])
+    print(f"Scored {report['cases_scored']}/{len(report['cases'])} cases")
+    if not report["matches_current_analyzer"]:
+        print("Some summaries have an older or unknown build. Current analyzer accuracy is unverified.")
+    for origin, metrics in report["by_origin"].items():
+        counts = metrics["tullius_only"]
+        print(f"--- {origin} --- {counts['cases']} with attribution labels, {counts['unlabelled']} without")
+        _print_metrics(metrics)
     for case in report["cases"]:
+        if case["excluded_reason"]:
+            print(f"{case['id']} excluded: {case['excluded_reason']}")
+            continue
         for group, names in VIEW_GROUPS.items():
             marks = "  ".join(f"{name}={case['views'][name]['outcome']}({case['views'][name]['lead'] or '-'})"
                               for name in names)
-            print(f"{case['id']} [{group}]: {marks}")
+            print(f"{case['id']} [{case['origin']}, {group}]: {marks}")
             for name in names:
                 guidance = case["views"][name].get("guidance")
                 if guidance:
@@ -319,30 +493,74 @@ def run_analyzer(
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
-def check_paired_log(summary: dict[str, Any], expected: Path | None) -> None:
-    """The analyzer finds the Crash Logger log on its own; it must be the log
-    the crash_logger view reads, or the views describe different incidents."""
-    crash_logger = summary.get("crash_logger")
-    log_path = crash_logger.get("log_path", "") if isinstance(crash_logger, dict) else ""
-    paired = PureWindowsPath(log_path).name if isinstance(log_path, str) and log_path else ""
+def _isolated_report(raw: bytes, digest: str) -> bytes:
+    # Mirror SelectCrashLoggerReportAscii's line boundaries on the original
+    # bytes, including indentation and CRLF. The CLI selects the report by PID
+    # and thread ID. Its digest tells us which stack the other view actually saw.
+    if not digest:
+        raise SystemExit("cannot verify isolated Crash Logger report: missing or invalid report_sha256")
+    starts = [m.start() for m in re.finditer(rb"^[ \t]*CRASH TIME:", raw, re.IGNORECASE | re.MULTILINE)]
+    if not 2 <= len(starts) <= 16:
+        raise SystemExit("cannot verify isolated Crash Logger report boundaries")
+    matches = []
+    for start, end in zip(starts, [*starts[1:], len(raw)]):
+        section = raw[start:end]
+        if hashlib.sha256(section).hexdigest() == digest:
+            matches.append(section)
+    if len(matches) != 1:
+        raise SystemExit("isolated Crash Logger report SHA-256 does not identify exactly one report")
+    return matches[0]
+
+
+def check_paired_log(summary: dict[str, Any], expected: Path | None) -> dict[str, Any]:
+    """Hash and parse one read of the requested bytes. The analyzer locates
+    its log independently, and its redacted filename is only diagnostic."""
+    paired, digest, report_hash = _paired_log(summary)
     wanted = expected.name if expected else ""
-    if paired.lower() != wanted.lower():
+    selection = CandidateRows(summary)
+    if expected and selection.excluded:
+        reason = "process ID mismatch" if selection.mismatch else "conflicting or excluded evidence"
+        raise SystemExit(f"the analyzer rejected Crash Logger log {wanted!r} due to {reason}")
+    if bool(paired or digest or report_hash is not None) != bool(expected):
         raise SystemExit(f"the analyzer paired Crash Logger log {paired or '(none)'!r}, "
                          f"but --crash-logger-log is {wanted or '(none)'!r}")
+    if not expected:
+        return crash_logger_view(None)
+    if not digest:
+        raise SystemExit(f"cannot verify Crash Logger log {paired!r}: missing or invalid log_sha256. "
+                         "Reanalyze with a current CLI.")
+    try:
+        raw = expected.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"cannot read Crash Logger log {wanted!r}: {exc}") from exc
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != digest:
+        raise SystemExit(f"Crash Logger SHA-256 mismatch between the analyzer's {paired!r} "
+                         f"and --crash-logger-log {wanted!r}. Use a byte-identical copy.")
+    content = _isolated_report(raw, report_hash) if report_hash is not None else raw
+    view = crash_logger_view(content.decode("utf-8-sig", errors="replace"))
+    view["log_sha256"] = actual
+    if report_hash is not None:
+        view["report_sha256"] = report_hash
+    return view
 
 
 def add_case(args: argparse.Namespace) -> int:
     corpus: Path = args.corpus
-    if not args.expect_none and not args.expect_module:
-        raise SystemExit("give --expect-module (one or more) or --expect-none")
     if args.expect_none and args.expect_module:
         raise SystemExit("--expect-none and --expect-module are exclusive")
+    if any(not m.strip() for m in args.expect_module):
+        raise SystemExit("--expect-module needs a nonempty label")
+    if args.expect_known_cause is not None and not args.expect_known_cause.strip():
+        raise SystemExit("--expect-known-cause needs a nonempty label")
     guidance = {}
     for field, label in (("case", args.expect_quick_case), ("action", args.expect_quick_action)):
         if label is not None:
             if not label.strip():
                 raise SystemExit(f"--expect-quick-{field} needs a nonempty label")
             guidance[field] = label.strip()
+    if not (args.expect_none or args.expect_module or guidance or args.expect_known_cause):
+        raise SystemExit("give an attribution label, a verified quick answer, or a known cause")
     case_dir = corpus / "cases" / args.id
     if case_dir.exists() and not args.replace:
         raise SystemExit(f"case {args.id} exists; pass --replace to rebuild it")
@@ -350,26 +568,33 @@ def add_case(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="skydiag_bench_") as tmp:
         for name, with_cl in (("tullius_only", False), ("tullius_with_crash_logger", True)):
             summaries[name] = run_analyzer(args.cli, args.dump, Path(tmp) / name, with_cl)
-    check_paired_log(summaries["tullius_with_crash_logger"], args.crash_logger_log)
+    logger_view = check_paired_log(summaries["tullius_with_crash_logger"], args.crash_logger_log)
+    _, problem = _case_identity(summaries)
+    if problem:
+        raise SystemExit(f"cannot compare analyzer runs: {problem}")
+    manifest_path = corpus / "manifest.json"
+    manifest = (json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file()
+                else {"schema_version": SCHEMA_VERSION, "cases": []})
     case_dir.mkdir(parents=True, exist_ok=True)
     for name, summary in summaries.items():
         (case_dir / f"{name}_summary.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    log_text = args.crash_logger_log.read_text(encoding="utf-8", errors="replace") if args.crash_logger_log else None
     (case_dir / "crash_logger_view.json").write_text(
-        json.dumps(crash_logger_view(log_text), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        json.dumps(logger_view, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    manifest_path = corpus / "manifest.json"
-    manifest = (json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file()
-                else {"schema_version": SCHEMA_VERSION, "cases": []})
-    truth: dict[str, Any] = {"none": True} if args.expect_none else {"modules": args.expect_module}
+    truth: dict[str, Any] = {}
+    if args.expect_none:
+        truth["none"] = True
+    elif args.expect_module:
+        truth["modules"] = [m.strip() for m in args.expect_module]
     if args.expect_known_cause:
-        truth["known_cause"] = args.expect_known_cause
+        truth["known_cause"] = args.expect_known_cause.strip()
     if guidance:
         truth["quick_answer"] = guidance
     entry = {
         "id": args.id,
         "kind": args.kind,
+        "origin": args.origin,
         "dump": args.dump.name,
         "crash_logger_log": args.crash_logger_log.name if args.crash_logger_log else "",
         "ground_truth": truth,
@@ -389,6 +614,8 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--corpus", type=Path, required=True)
     add.add_argument("--id", required=True)
     add.add_argument("--kind", choices=("ctd", "freeze"), required=True)
+    add.add_argument("--origin", choices=ORIGINS, default="unclassified",
+                     help="incident for an actual failure, controlled for a deliberately triggered test")
     add.add_argument("--dump", type=Path, required=True)
     add.add_argument("--crash-logger-log", type=Path)
     add.add_argument("--expect-module", action="append", default=[])

@@ -8,10 +8,20 @@
 #include "DumpToolLaunch.h"
 #include "HelperCommon.h"
 #include "HelperLog.h"
+#include "IncidentManifest.h"
 #include "PendingCrashAnalysisInternal.h"
 #include "SkyrimDiagHelper/Config.h"
 
 namespace skydiag::helper::internal {
+
+void SkipPendingRecapture(
+  const std::filesystem::path& outBase, PendingCrashAnalysis* task, std::string_view reason)
+{
+  if (task && task->recapturePending) {
+    task->recapturePending = false;
+    RecordIncidentRecaptureOutcome(outBase, task->manifestPath, nullptr, { "skipped", reason });
+  }
+}
 
 void ClearPendingCrashAnalysis(PendingCrashAnalysis* task)
 {
@@ -30,9 +40,11 @@ void ClearPendingCrashAnalysis(PendingCrashAnalysis* task)
   }
   task->active = false;
   task->dumpPath.clear();
+  task->manifestPath.clear();
   task->startedAtTick64 = 0;
   task->timeoutMs = 0;
   task->recaptureExpired = false;
+  task->recapturePending = false;
 }
 
 void DetachPendingCrashAnalysis(PendingCrashAnalysis* task)
@@ -46,15 +58,18 @@ void DetachPendingCrashAnalysis(PendingCrashAnalysis* task)
   }
   task->active = false;
   task->dumpPath.clear();
+  task->manifestPath.clear();
   task->startedAtTick64 = 0;
   task->timeoutMs = 0;
   task->recaptureExpired = false;
+  task->recapturePending = false;
 }
 
 bool StartPendingCrashAnalysisTask(
   const skydiag::helper::HelperConfig& cfg,
   const std::wstring& dumpPath,
   const std::filesystem::path& outBase,
+  const std::filesystem::path& writtenManifestPath,
   PendingCrashAnalysis* task,
   std::wstring* err)
 {
@@ -65,19 +80,26 @@ bool StartPendingCrashAnalysisTask(
     return false;
   }
   if (task->active) {
+    SkipPendingRecapture(outBase, task, "superseded");
+    ForgetDumpToolAnalysis(task->process);
     ClearPendingCrashAnalysis(task);
   }
 
   HANDLE processHandle = nullptr;
   if (!StartDumpToolHeadlessAsync(cfg, dumpPath, outBase, &processHandle, err)) {
+    if (cfg.enableAutoRecaptureOnUnknownCrash) {
+      RecordIncidentRecaptureOutcome(outBase, writtenManifestPath, nullptr, { "skipped", "analysis_launch_failed" });
+    }
     return false;
   }
   task->active = true;
   task->dumpPath = dumpPath;
+  task->manifestPath = writtenManifestPath;
   task->process = processHandle;
   task->startedAtTick64 = GetTickCount64();
   task->timeoutMs = CrashAnalysisTimeoutMs(cfg);
   task->recaptureExpired = false;
+  task->recapturePending = cfg.enableAutoRecaptureOnUnknownCrash;
   if (err) {
     err->clear();
   }
@@ -108,6 +130,7 @@ void FinalizePendingCrashAnalysisIfReady(
       // write a CTD report for a dump that was discarded.
       if (cfg.enableAutoRecaptureOnUnknownCrash) {
         task->recaptureExpired = true;
+        SkipPendingRecapture(outBase, task, "analysis_timeout");
         AppendLogLine(
           outBase,
           L"Crash headless analysis still running after its recapture window; leaving it to finish the report "
@@ -126,6 +149,7 @@ void FinalizePendingCrashAnalysisIfReady(
   }
   if (w == WAIT_FAILED) {
     AppendLogLine(outBase, L"Crash headless analysis wait failed: " + std::to_wstring(GetLastError()));
+    SkipPendingRecapture(outBase, task, "analysis_wait_failed");
     ClearPendingCrashAnalysis(task);
     return;
   }
@@ -133,11 +157,13 @@ void FinalizePendingCrashAnalysisIfReady(
   DWORD exitCode = 0;
   if (!GetExitCodeProcess(task->process, &exitCode)) {
     AppendLogLine(outBase, L"Crash headless analysis exit code read failed: " + std::to_wstring(GetLastError()));
+    SkipPendingRecapture(outBase, task, "analysis_status_unavailable");
     ClearPendingCrashAnalysis(task);
     return;
   }
   if (exitCode != 0) {
     AppendLogLine(outBase, L"Crash headless analysis finished with non-zero exit code: " + std::to_wstring(exitCode));
+    SkipPendingRecapture(outBase, task, "analysis_failed");
     ClearPendingCrashAnalysis(task);
     return;
   }
@@ -152,9 +178,17 @@ void FinalizePendingCrashAnalysisIfReady(
     return;
   }
 
+  if (!HasPublishedDumpAnalysis(task->dumpPath, outBase)) {
+    SkipPendingRecapture(outBase, task, "outputs_unverified");
+    AppendLogLine(outBase, L"Crash recapture skipped: no matching summary and report for " +
+      std::filesystem::path(task->dumpPath).filename().wstring());
+    ClearPendingCrashAnalysis(task);
+    return;
+  }
   PendingCrashRecaptureContext recaptureContext{};
   std::wstring summaryErr;
   if (!TryEvaluateCrashRecapture(cfg, *task, outBase, &recaptureContext, &summaryErr)) {
+    SkipPendingRecapture(outBase, task, recaptureContext.summaryInfo.forcedClose ? "forced_close" : "summary_unavailable");
     AppendLogLine(
       outBase,
       (recaptureContext.summaryInfo.forcedClose ? L"Crash recapture policy: " : L"Crash summary parse failed for recapture policy: ")

@@ -12,7 +12,7 @@ namespace skydiag::dump_tool {
 struct QuickAnswer
 {
   // crash / freeze / loading / snapshot / clean_exit / forced_close /
-  // process_exit_crash / slow_shutdown / unknown. Empty when not built.
+  // process_exit_crash / slow_shutdown / other_process / unknown. Empty when not built.
   std::string kind;
   // Which part of the analysis the answer comes from, for tests and tools:
   // candidate / suspect / fault_module / object_ref / hook_stub_race /

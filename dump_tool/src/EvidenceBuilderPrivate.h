@@ -17,18 +17,7 @@
 
 namespace skydiag::dump_tool::internal {
 
-struct WctInfo
-{
-  int threads = 0;
-  int cycles = 0;
-  bool has_capture = false;
-  std::string capture_kind;
-  double secondsSinceHeartbeat = 0.0;
-  std::uint32_t thresholdSec = 0;
-  bool isLoading = false;
-  WctGameWindowState gameWindow{};
-  bool suggestsHang = false;
-};
+using WctInfo = WctFreezeSummary;
 
 struct CaptureType
 {

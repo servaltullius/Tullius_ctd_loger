@@ -290,6 +290,25 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   r.second_fault_lead = false;
   r.second_fault_note_last = false;
 
+  if (r.target_status == "other") {
+    r.is_crash_like = r.is_hang_like = r.is_snapshot_like = r.is_manual_capture = false;
+    r.suspects.clear();
+    r.actionable_candidates.clear();
+    r.quick_answer = {};
+    auto& answer = r.quick_answer;
+    answer.kind = "other_process";
+    answer.case_id = "other_process";
+    answer.headline = en
+      ? L"This dump is from " + r.target_image + L". No Skyrim or SKSE module was identified."
+      : r.target_image + L"의 덤프입니다. Skyrim 또는 SKSE 모듈을 확인할 수 없습니다.";
+    answer.action = en
+      ? L"Open the dump from the Skyrim session you want to diagnose. Native details are available below."
+      : L"진단할 Skyrim 세션의 덤프를 열어 주세요. 이 파일의 원본 정보는 상세 분석에서 확인할 수 있습니다.";
+    r.summary_sentence = answer.headline;
+    r.recommendations.push_back(answer.action);
+    return;
+  }
+
   // A missing master stops the game while it loads plugins at startup. A
   // session that finished loading a save or cell had its masters, so the
   // scanned list is stale or not the one the game used: a clue, not a cause.

@@ -21,6 +21,7 @@ set(headers
   include/SkyrimDiag/HelperWatchdog.h
   include/SkyrimDiag/OwnedJThread.h
   include/SkyrimDiag/PerformanceCounter.h
+  include/SkyrimDiag/PluginRegistration.h
   include/SkyrimDiag/ResourceLog.h
   include/SkyrimDiag/SharedMemory.h)
 

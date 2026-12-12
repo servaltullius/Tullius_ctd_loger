@@ -417,6 +417,13 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     // from the dump's WCT stream and have no length limit.
     std::wstring details = L"threads=" + std::to_wstring(wct->threads) +
       L", cycleThreads=" + std::to_wstring(wct->cycles);
+    if (wct->transient_cycle) {
+      details += en ? L". A wait cycle appeared in just one sample. It does not establish a freeze."
+                    : L". 한 번만 관측된 순환 대기는 프리징 판정에서 제외했습니다.";
+    } else if (wct->single_sample_cycle) {
+      details += en ? L". Only one wait sample was available. The cycle could not be confirmed."
+                    : L". 대기 상태를 한 번만 기록해 순환이 계속됐는지 확인할 수 없습니다.";
+    }
     if (wct->has_capture && wct->thresholdSec > 0u) {
       details = L"capture=" + WidenBytes(wct->capture_kind) + L", " + details +
         L", heartbeatAge=" + FormatDecimal(wct->secondsSinceHeartbeat, 1) +

@@ -385,6 +385,23 @@ void ParseBlackboxStream(
   out.blackbox_start_qpc = snap->header.start_qpc;
   out.blackbox_qpc_freq = snap->header.qpc_freq;
   out.state_flags = snap->header.state_flags;
+  const bool en = out.language == i18n::Language::kEnglish;
+  if (out.state_flags & skydiag::kState_MessagingMissing) {
+    out.diagnostics.emplace_back(en ? L"[Plugin] SKSE messaging was unavailable. Menu and save/load events are missing."
+                                    : L"[플러그인] SKSE 메시지 인터페이스가 없어 메뉴와 저장·불러오기 이벤트를 기록할 수 없습니다.");
+  }
+  if (out.state_flags & skydiag::kState_ListenerRejected) {
+    out.diagnostics.emplace_back(en ? L"[Plugin] SKSE listener registration failed. Menu and save/load events are missing."
+                                    : L"[플러그인] SKSE 리스너 등록에 실패해 메뉴와 저장·불러오기 이벤트를 기록할 수 없습니다.");
+  }
+  if (out.state_flags & skydiag::kState_MenuSinkUnavailable) {
+    out.diagnostics.emplace_back(en ? L"[Plugin] Menu event registration failed. Loading and menu state may be incomplete."
+                                    : L"[플러그인] 메뉴 이벤트 등록에 실패해 로딩 및 메뉴 상태가 불완전할 수 있습니다.");
+  }
+  if (out.state_flags & skydiag::kState_HelperProgressDelayed) {
+    out.diagnostics.emplace_back(en ? L"[Helper] The capture loop was delayed. Check the session log for its last stage."
+                                    : L"[헬퍼] 수집 처리가 지연됐습니다. 세션 로그에서 마지막 진행 단계를 확인하세요.");
+  }
   out.blackbox_crash_seq = snap->header.crash_seq;
   out.blackbox_exception_code = snap->header.crash.exception_code;
   out.blackbox_faulting_tid = snap->header.crash.faulting_tid;
@@ -1148,11 +1165,7 @@ bool DetermineHangLike(
     if (auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8)) {
       const bool wctHasCycle = wct->cycles > 0;
       if (wct->has_capture) {
-        capSaysHang =
-          wctHasCycle ||
-          (wct->capture_kind == "hang") ||
-          (wct->thresholdSec > 0u && wct->secondsSinceHeartbeat >= static_cast<double>(wct->thresholdSec)) ||
-          internal::IsManualCaptureOfStalledGame(wct->capture_kind, wct->secondsSinceHeartbeat, wct->gameWindow);
+        capSaysHang = wctHasCycle || wct->suggestsHang;
         hangLike = capSaysHang;
       } else {
         capSaysHang = wctHasCycle;
@@ -1289,6 +1302,7 @@ void IntegrateCrashLoggerLog(
       freezeDumpThread = CrashLoggerFreezeDumpThread{ out.exc_tid, true };
     }
   }
+  out.crash_logger_searched = true;
   CrashLoggerPairingMetadata pairing{};
   auto logPath = TryFindCrashLoggerLogForDump(
     dumpFs,
@@ -1299,11 +1313,31 @@ void IntegrateCrashLoggerLog(
     &pairing,
     out.is_second_fault_capture,
     mo2FolderCache,
-    freezeDumpThread);
-  std::wstring readErr;
-  auto logUtf8 = logPath ? ReadWholeFileUtf8(*logPath, &readErr) : std::nullopt;
-  const auto exceptionLine = logUtf8 ? crashlogger_core::ParseCrashLoggerExceptionLineAscii(*logUtf8) : std::nullopt;
-  const auto ids = logUtf8 ? crashlogger_core::ParseCrashLoggerIdsAscii(*logUtf8) : crashlogger_core::CrashLoggerIds{};
+    freezeDumpThread, out.pid, out.exc_tid);
+  out.crash_logger_candidates = std::move(pairing.candidates);
+  out.crash_logger_inventory_sha256 = std::move(pairing.visible_inventory_sha256);
+  if (pairing.excluded_count > 0) {
+    out.diagnostics.push_back(L"[CrashLogger] Ignored competing logs with incompatible process or report headers: " +
+      std::to_wstring(pairing.excluded_count));
+  }
+  if (pairing.unreadable_count > 0) {
+    out.diagnostics.push_back(L"[CrashLogger] Unreadable logs or logs beyond the validation limit: " +
+      std::to_wstring(pairing.unreadable_count));
+  }
+  auto logUtf8 = std::move(pairing.selected_bytes);
+  crashlogger_core::CrashLoggerIds ids{};
+  if (logUtf8) {
+    out.crash_logger_log_sha256 = ContentSha256(*logUtf8);
+    const auto report = crashlogger_core::SelectCrashLoggerReportAscii(*logUtf8, out.pid, out.exc_tid);
+    ids = report.ids;
+    if (report.isolated) {
+      out.crash_logger_report_sha256 = ContentSha256(report.text);
+      *logUtf8 = std::string(report.text);
+      out.crash_logger_report_isolated = true;
+    }
+  }
+  const auto exceptionLine = logUtf8 && !ids.conflicting_reports
+    ? crashlogger_core::ParseCrashLoggerExceptionLineAscii(*logUtf8) : std::nullopt;
   const bool matchingCrashReport = pairing.selected_kind == "crash" && exceptionLine &&
     (ids.exception_tid == 0u || ids.exception_tid == out.exc_tid) &&
     crashlogger_core::CrashLoggerLocationIs(
@@ -1318,6 +1352,9 @@ void IntegrateCrashLoggerLog(
       L"[CrashLogger] hardware fault on a Crash Logger thread (Crash Logger return address near the stack base) "
       L"during a nearby automatic freeze dump.");
   } else if (pairing.nearby_automatic_freeze_dump && hasCrashLoggerSoftwareStack && !matchingCrashReport) {
+    out.crash_logger_log_sha256.clear();
+    out.crash_logger_report_sha256.clear();
+    out.crash_logger_report_isolated = false;
     out.crash_logger_freeze_dump_exception = true;
     const wchar_t* ownership = L"matching [CURRENT THREAD] ID";
     if (startsInCrashLogger) {
@@ -1346,10 +1383,15 @@ void IntegrateCrashLoggerLog(
   out.crash_logger_pairing_selected_kind = pairing.selected_kind;
   out.crash_logger_pairing_same_directory = pairing.selected_same_directory;
   out.crash_logger_process_mismatch = processMismatch;
-  out.crash_logger_pairing_ambiguous = pairing.ambiguous || processMismatch;
+  out.crash_logger_conflicting_reports = ids.conflicting_reports;
+  out.crash_logger_pairing_ambiguous = pairing.ambiguous || processMismatch || ids.conflicting_reports;
   out.crash_logger_pairing_confidence = out.crash_logger_pairing_ambiguous
     ? "low"
     : (pairing.time_delta_ms <= 10'000ull ? "high" : "medium");
+  if (ids.conflicting_reports) {
+    out.diagnostics.push_back(L"[CrashLogger] Conflicting reports in the same log. Excluded as evidence.");
+    return;
+  }
   if (pairing.ambiguous) {
     out.diagnostics.push_back(
       L"[CrashLogger] ambiguous log pairing; nearby competing logs=" +
@@ -1362,7 +1404,7 @@ void IntegrateCrashLoggerLog(
   }
 
   if (!logUtf8) {
-    out.diagnostics.push_back(L"[CrashLogger] failed to read log: " + readErr);
+    out.diagnostics.push_back(L"[CrashLogger] log bytes unavailable.");
     return;
   }
 

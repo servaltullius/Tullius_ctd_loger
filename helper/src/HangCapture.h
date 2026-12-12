@@ -49,14 +49,13 @@ constexpr std::uint32_t HangEtwCaptureSeconds(std::uint32_t etwMaxDurationSec) n
 // freeze in a menu that lasts until the game exits with code 0 was a slow
 // shutdown, and its dump is removed before an analysis puts it in
 // crash_history.json (unless KeepSlowShutdownHangDumps). It is analyzed when
-// the heartbeat comes back, when the game exits otherwise (by the exit viewer
-// when one opens), or when the helper stops first. Only a capture that may be
+// the heartbeat comes back, when the game exits otherwise (before launching
+// the viewer), or when the helper stops first. Only a capture that may be
 // a slow shutdown is held (MayBeSlowShutdown); any other is analyzed at once.
 struct HeldHangDump
 {
   std::wstring dumpPath;
-  // Run the headless analysis when it is released (AutoAnalyzeDump and no
-  // viewer that analyzes it).
+  // Run the headless analysis when it is released (AutoAnalyzeDump).
   bool analyze = false;
 };
 
@@ -79,11 +78,20 @@ constexpr bool MayBeSlowShutdown(std::uint32_t stateFlags, bool isLoading, bool 
   return (stateFlags & skydiag::kState_InMenu) != 0u && (stateFlags & skydiag::kState_Loading) == 0u && !isLoading;
 }
 
+// An initial attempt, then two retries. No sleeping in the capture loop.
+inline constexpr std::uint32_t kMaxHangDumpAttempts = 3u;
+
 struct HangCaptureState
 {
   bool hangCapturedThisEpisode = false;
-  // The dump write failed during this episode's capture attempt.
+  // The last attempt failed. A zero retry tick means the failure is final.
   bool hangCaptureFailedThisEpisode = false;
+  std::uint32_t hangDumpAttempts = 0;
+  std::uint64_t nextHangRetryTick64 = 0;
+  bool HangCaptureAttempted() const noexcept
+  {
+    return hangCapturedThisEpisode || hangCaptureFailedThisEpisode;
+  }
   // A dialog was visible during hang detection or capture in this episode
   // (e.g. a plugin's error dialog that may end the game once dismissed).
   bool modalDialogSeenThisEpisode = false;

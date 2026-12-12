@@ -7,33 +7,18 @@
 using skydiag::helper::HelperConfig;
 using skydiag::helper::ShouldRunHeadlessDumpAnalysis;
 
-static void Test_AutoAnalyzeDisabled_NeverRuns()
+static void Test_AutomaticReportsUseOneWriter()
 {
   HelperConfig cfg{};
-  cfg.autoAnalyzeDump = false;
-  assert(!ShouldRunHeadlessDumpAnalysis(cfg, /*viewerWillOpenNow=*/false, /*analysisRequired=*/false));
-  assert(!ShouldRunHeadlessDumpAnalysis(cfg, /*viewerWillOpenNow=*/true, /*analysisRequired=*/true));
-}
-
-static void Test_ViewerWillOpen_SkipsHeadlessByDefault()
-{
-  HelperConfig cfg{};
-  cfg.autoAnalyzeDump = true;
-  assert(!ShouldRunHeadlessDumpAnalysis(cfg, /*viewerWillOpenNow=*/true, /*analysisRequired=*/false));
-}
-
-static void Test_NoViewer_RunsHeadless()
-{
-  HelperConfig cfg{};
-  cfg.autoAnalyzeDump = true;
-  assert(ShouldRunHeadlessDumpAnalysis(cfg, /*viewerWillOpenNow=*/false, /*analysisRequired=*/false));
-}
-
-static void Test_AnalysisRequired_OverridesViewerSkip()
-{
-  HelperConfig cfg{};
-  cfg.autoAnalyzeDump = true;
-  assert(ShouldRunHeadlessDumpAnalysis(cfg, /*viewerWillOpenNow=*/true, /*analysisRequired=*/true));
+  for (const bool viewer : { false, true }) {
+    cfg.autoOpenViewerOnCrash = cfg.autoOpenViewerOnHang = cfg.autoOpenViewerOnManualCapture = viewer;
+    cfg.autoAnalyzeDump = false;
+    assert(!ShouldRunHeadlessDumpAnalysis(cfg, false));
+    assert(!ShouldRunHeadlessDumpAnalysis(cfg, true));
+    cfg.autoAnalyzeDump = true;
+    assert(ShouldRunHeadlessDumpAnalysis(cfg, false));
+    assert(!ShouldRunHeadlessDumpAnalysis(cfg, true));
+  }
 }
 
 static void Test_Wine_DisablesViewerAutoOpenSoCapturesGetReports()
@@ -47,8 +32,7 @@ static void Test_Wine_DisablesViewerAutoOpenSoCapturesGetReports()
   assert(!cfg.autoOpenViewerOnCrash);
   assert(!cfg.autoOpenViewerOnHang);
   assert(!cfg.autoOpenViewerOnManualCapture);
-  // With no viewer opening, every capture takes the headless report path.
-  assert(ShouldRunHeadlessDumpAnalysis(cfg, /*viewerWillOpenNow=*/false, /*analysisRequired=*/false));
+  assert(ShouldRunHeadlessDumpAnalysis(cfg, false));
 
   // Already off: nothing to change.
   assert(!skydiag::helper::ApplyWineViewerPolicy(&cfg, /*runningUnderWine=*/true));
@@ -75,10 +59,7 @@ int main()
 {
   Test_Wine_DisablesViewerAutoOpenSoCapturesGetReports();
   Test_Windows_And_WineOverride_KeepViewerSettings();
-  Test_AutoAnalyzeDisabled_NeverRuns();
-  Test_ViewerWillOpen_SkipsHeadlessByDefault();
-  Test_NoViewer_RunsHeadless();
-  Test_AnalysisRequired_OverridesViewerSkip();
+  Test_AutomaticReportsUseOneWriter();
   return 0;
 }
 

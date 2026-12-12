@@ -723,6 +723,14 @@ struct AnalysisResult
   std::wstring fault_module_external_software;
 
   // Optional: Crash Logger SSE/AE integration (best-effort)
+  bool use_crash_logger = true;
+  bool crash_logger_searched = false;
+  bool crash_logger_conflicting_reports = false;
+  bool crash_logger_report_isolated = false;
+  std::string crash_logger_log_sha256;
+  std::string crash_logger_report_sha256;
+  std::vector<AnalysisInputFile> crash_logger_candidates;
+  std::string crash_logger_inventory_sha256;
   std::wstring crash_logger_log_path;
   std::wstring crash_logger_version;
   std::uint64_t crash_logger_pairing_time_delta_ms = 0;
@@ -895,6 +903,7 @@ struct AnalysisResult
   bool symbol_cache_ready = false;
   bool symbol_runtime_degraded = false;
   bool incident_capture_profile_present = false;
+  std::optional<IncidentSnapshot> incident_snapshot;
   std::string incident_capture_kind;               // crash / hang / manual / crash_recapture
   bool incident_unhandled_exception_signal = false;
   std::optional<bool> incident_process_exited_during_dump;
@@ -928,10 +937,10 @@ struct AnalysisResult
   std::uint64_t second_fault_qpc = 0;
   std::optional<double> second_fault_time_ms;  // On the blackbox clock.
   std::vector<EventRow> events;
-  // Last main-thread heartbeat on the event clock (-1 = unknown). In a freeze
-  // this is when the main thread stopped.
+  // Last SKSE UI task on the event clock (-1 = unknown). On AE this
+  // can be a worker, so it need not be the last main-thread activity.
   double blackbox_last_heartbeat_ms = -1.0;
-  // The plugin's heartbeat starts when the game's data is loaded.
+  // The initialized counter has not moved since the plugin started.
   bool blackbox_heartbeat_not_started = false;
 
   // Optional: recent resource loads (best-effort; nif/hkx/tri)
@@ -965,6 +974,8 @@ struct AnalysisResult
   bool has_wct = false;
   std::string wct_json_utf8;
 
+  std::string target_status;  // skyrim / other / unknown (incomplete module list)
+  std::wstring target_image;  // filename only
   bool is_crash_like = false;
   bool is_hang_like = false;
   bool is_snapshot_like = false;

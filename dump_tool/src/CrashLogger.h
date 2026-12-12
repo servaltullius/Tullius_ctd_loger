@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CrashLoggerParseCore.h"
+#include "DumpIdentity.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -41,6 +42,13 @@ struct CrashLoggerPairingMetadata
   std::uint64_t dump_time = 0;
   bool ambiguous = false;
   bool nearby_automatic_freeze_dump = false;
+  std::vector<AnalysisInputFile> candidates;
+  std::string visible_inventory_sha256;
+  std::uint32_t excluded_count = 0;
+  std::uint32_t unreadable_count = 0;
+  // The exact bytes used to validate the winner, including a rejected
+  // nearest log kept only for its mismatch diagnostic.
+  std::optional<std::string> selected_bytes;
 };
 
 struct CrashLoggerFreezeDumpThread {
@@ -63,7 +71,9 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   // dump, ADR-0036): a thread dump's log never pairs with it.
   bool crashCapture = false,
   const Mo2FolderCache* mo2FolderCache = nullptr,
-  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread = std::nullopt);
+  std::optional<CrashLoggerFreezeDumpThread> freezeDumpThread = std::nullopt,
+  std::uint32_t dumpPid = 0,
+  std::uint32_t exceptionTid = 0);
 
 // Upper bound for ReadWholeFileUtf8 so a corrupted or runaway log file cannot exhaust memory.
 inline constexpr std::uint64_t kMaxReadWholeFileBytes = std::uint64_t{ 64 } * 1024u * 1024u;

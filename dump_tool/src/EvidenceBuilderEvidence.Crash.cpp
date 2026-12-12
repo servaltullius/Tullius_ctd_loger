@@ -14,7 +14,7 @@ namespace skydiag::dump_tool::internal {
 void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
   const bool en = ctx.en;
-  const bool useLogEvidence = !r.crash_logger_process_mismatch;
+  const bool useLogEvidence = !r.crash_logger_process_mismatch && !r.crash_logger_conflicting_reports;
 
   // With B's own dump the second-fault item leads instead (EvidenceBuilder.cpp),
   // and says so when the log is B's; a log of another crash stays named.
@@ -45,7 +45,11 @@ void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const Evid
          L"ms, eligible=" + std::to_wstring(r.crash_logger_pairing_eligible_candidate_count))
       : (L" | 쌍짓기 시간차=" + std::to_wstring(r.crash_logger_pairing_time_delta_ms) +
          L"ms, 유효 후보=" + std::to_wstring(r.crash_logger_pairing_eligible_candidate_count));
-    if (r.crash_logger_process_mismatch) {
+    if (r.crash_logger_conflicting_reports) {
+      e.details += en
+        ? L" | Conflicting crash reports could not be linked to this dump. The log was excluded."
+        : L" | 한 파일에 섞인 사고 기록 중 이 덤프의 기록을 구분할 수 없어 로그를 제외했습니다.";
+    } else if (r.crash_logger_process_mismatch) {
       e.details += en
         ? L" | The log belongs to another process (PID mismatch) and was excluded from this analysis."
         : L" | 다른 프로세스(PID 불일치)의 로그라 이 사고의 근거로 사용하지 않았습니다.";

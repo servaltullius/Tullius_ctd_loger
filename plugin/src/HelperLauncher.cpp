@@ -7,6 +7,8 @@
 #include <spdlog/spdlog.h>
 
 #include "SkyrimDiag/HelperWatchdog.h"
+#include "SkyrimDiag/SharedMemory.h"
+#include "SkyrimDiagHelperProgress.h"
 #include "SkyrimDiagProtocol.h"
 
 namespace skydiag::plugin::internal {
@@ -166,6 +168,8 @@ void StartHelperWatchdogIfConfigured(
           // When to start the helper again, and when to stop trying
           // (HelperWatchdog.h).
           HelperWatchdogPolicy policy(GetTickCount64());
+          progress::Monitor activity;
+          const auto progressName = MakeKernelName(pid, progress::kSuffix);
           const auto logPolicyEvent = [&policy]() {
             switch (policy.LastEvent()) {
               case HelperWatchdogPolicy::Event::kHelperExitedEarly:
@@ -194,7 +198,25 @@ void StartHelperWatchdogIfConfigured(
 
           while (!stopToken.stop_requested()) {
             try {
-              const auto action = policy.Tick(GetTickCount64(), IsHelperSingletonPresent(pid));
+              const bool present = IsHelperSingletonPresent(pid);
+              const auto action = policy.Tick(GetTickCount64(), present);
+              const auto sample = present ? progress::Read(progressName.c_str()) : progress::Sample{};
+              const auto now = GetTickCount64();
+              const auto event = activity.Observe(now, sample);
+              if (event != progress::Monitor::Event::None) {
+                const bool delayed = event == progress::Monitor::Event::Delayed;
+                if (auto* shm = GetShared()) {
+                  auto* flags = reinterpret_cast<volatile LONG*>(&shm->header.state_flags);
+                  if (delayed) InterlockedOr(flags, static_cast<LONG>(kState_HelperProgressDelayed));
+                  else InterlockedAnd(flags, ~static_cast<LONG>(kState_HelperProgressDelayed));
+                }
+                if (delayed) {
+                  spdlog::warn("SkyrimDiag: helper present but progress delayed (stage={}, elapsedMs={}). No restart.",
+                               progress::Name(sample.stage), now - sample.tick);
+                } else if (event == progress::Monitor::Event::Recovered) {
+                  spdlog::info("SkyrimDiag: helper progress resumed (stage={})", progress::Name(sample.stage));
+                }
+              }
               logPolicyEvent();
               if (policy.GaveUp()) {
                 break;

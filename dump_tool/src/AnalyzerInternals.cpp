@@ -162,8 +162,10 @@ std::wstring FormatEventDetail(std::uint16_t type, std::uint64_t a, std::uint64_
     }
 
     case EventType::kHeartbeat: {
-      // a=state_flags
-      return L"flags=" + DecodeStateFlags(a);
+      auto detail = L"flags=" + DecodeStateFlags(a);
+      if (b) detail += L" mainTid=" + std::to_wstring(static_cast<std::uint32_t>(b));
+      if (d == skydiag::kHeartbeatCpuSample) detail += L" mainCpuMs=" + std::to_wstring(c / 10'000u);
+      return detail;
     }
 
     case EventType::kCellChange: {

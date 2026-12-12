@@ -67,12 +67,6 @@ struct HelperLoopState
   // Set by the exit tick (IsSlowShutdownAtExit) before it settles the held
   // hang dump and launches the deferred viewers, which both follow it.
   bool slowShutdownAtExit = false;
-  // A crash viewer was opened for the dump when the game exited; it runs its
-  // own analysis of that dump.
-  bool crashViewerLaunchedAtExit = false;
-  // A released crash's dump was made the crash dump at the exit and left to
-  // the exit's crash viewer to analyze (PromoteReleasedCrashDump).
-  bool promotedDumpAwaitsViewer = false;
   // The full recapture of the captured crash, cleaned up with it.
   CrashRecaptureArtifacts crashRecapture{};
   // Where Crash Logger writes its logs (ResolveCrashLoggerLogDirs), for the
@@ -202,14 +196,6 @@ void CleanupCrashArtifactsAfterZeroExit(
   const std::filesystem::path& outBase,
   HelperLoopState* state);
 void AppendExitClassificationLog(const std::filesystem::path& outBase, bool hadCapturedCrash);
-// The held hang dump (HeldHangDump) once the exit's hang viewer was started
-// for it: the viewer analyzes it, or, when the viewer did not open, its
-// analysis is started here.
-void SettleHeldHangDumpAfterExitViewer(
-  const HelperConfig& cfg,
-  const std::filesystem::path& outBase,
-  bool viewerLaunched,
-  HelperLoopState* state);
 
 // `crashOutlivesZeroExit`: DoesCapturedCrashOutliveZeroExit as the exit tick
 // read it (or a released crash the drain reported on the plugin's signal);

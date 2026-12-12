@@ -15,14 +15,14 @@ internal sealed partial class AnalysisSummary
     {
         return ParseObjectArray(root, "suspects", item =>
         {
-            var filename = ReadString(item, "module_filename");
-            var path = ReadString(item, "module_path");
+            var path = ReadString(item, "module_path").Trim();
+            var filename = FirstNonEmpty(ReadString(item, "module_filename"), Path.GetFileName(path.Replace('\\', '/')));
             return new SuspectItem(
                 ReadString(item, "confidence"),
-                FirstNonEmpty(filename, path, ReadString(item, "inferred_mod_name")),
+                FirstNonEmpty(filename, ReadString(item, "inferred_mod_name")),
                 ReadString(item, "reason"))
             {
-                ModuleFilename = FirstNonEmpty(filename, Path.GetFileName(path.Replace('\\', '/'))),
+                ModuleFilename = filename,
             };
         });
     }
@@ -68,10 +68,10 @@ internal sealed partial class AnalysisSummary
         return quickAnswerElement.ValueKind == JsonValueKind.Object &&
                !string.IsNullOrWhiteSpace(ReadString(quickAnswerElement, "headline"))
             ? new QuickAnswerItem(
-                ReadString(quickAnswerElement, "kind"),
-                ReadString(quickAnswerElement, "case"),
-                ReadString(quickAnswerElement, "suspect_mod"),
-                ReadString(quickAnswerElement, "suspect_file"),
+                ReadString(quickAnswerElement, "kind").Trim(),
+                ReadString(quickAnswerElement, "case").Trim(),
+                ReadString(quickAnswerElement, "suspect_mod").Trim(),
+                ReadString(quickAnswerElement, "suspect_file").Trim(),
                 ReadString(quickAnswerElement, "likelihood"),
                 ReadString(quickAnswerElement, "likelihood_text"),
                 ReadString(quickAnswerElement, "headline"),

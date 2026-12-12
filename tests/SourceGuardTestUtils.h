@@ -76,7 +76,7 @@ inline std::span<const wchar_t* const> SplitSourceParts(const std::wstring& name
     L"Analyzer.CaptureInputs.cpp", L"Analyzer.History.cpp",
   };
   static constexpr const wchar_t* outputWriter[] = {
-    L"OutputWriter.Summary.cpp", L"OutputWriter.Report.cpp",
+    L"OutputWriter.Summary.cpp", L"OutputWriter.Candidates.cpp", L"OutputWriter.Report.cpp",
   };
   static constexpr const wchar_t* evidence[] = {
     L"EvidenceBuilderEvidence.Context.cpp", L"EvidenceBuilderEvidence.Crash.cpp", L"EvidenceBuilderEvidence.Freeze.cpp",

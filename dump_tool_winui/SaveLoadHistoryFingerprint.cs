@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using static SkyrimDiagDumpToolWinUI.ViewerJson;
@@ -62,7 +63,13 @@ internal static class SaveLoadHistoryFingerprint
             var identity = ReadString(entry, "dump_identity_key");
             var dot = identity.IndexOf('.');
             var content = dot < 0 ? identity : identity[..dot];
-            if (excludeSha256.Length != 0 && content == excludeSha256)
+            // A recapture represents the entire incident. The view of its
+            // original must also exclude this row after the pair is merged.
+            var related = entry.TryGetProperty("related_dump_keys", out var keys) &&
+                          keys.ValueKind == JsonValueKind.Array &&
+                          keys.EnumerateArray().Any(key => key.ValueKind == JsonValueKind.String &&
+                              key.GetString()!.StartsWith(excludeSha256 + ".", StringComparison.Ordinal));
+            if (excludeSha256.Length != 0 && (content == excludeSha256 || related))
             {
                 continue;
             }

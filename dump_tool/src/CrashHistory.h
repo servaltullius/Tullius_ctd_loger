@@ -29,6 +29,9 @@ struct CrashHistoryEntry
   std::string loading_save_name;    // SaveLoadInfo::name, for reading the file
   std::string loading_fault_place;  // internal::SaveLoadFailurePlace
   std::string loading_attempt_key;  // SaveLoadInfo::attempt_key; empty from older writers
+  std::string root_incident_id;     // validated helper manifest only
+  bool is_recapture = false;
+  std::vector<std::string> related_dump_keys;
 };
 
 struct ModuleStats
@@ -66,6 +69,8 @@ struct SaveLoadCrashQuery
   // (history order) count as later.
   std::string dump_file;
   std::string dump_identity_key;
+  std::string root_incident_id;
+  bool is_recapture = false;
 };
 
 // ADR-0025: the failed loads of one save before the capture being analyzed.
@@ -103,7 +108,8 @@ public:
   void AddEntry(CrashHistoryEntry entry);
   std::size_t RemoveEntriesForDumpFile(
     std::string_view dumpFile,
-    std::string_view dumpIdentityKey = {});
+    std::string_view dumpIdentityKey = {},
+    std::string_view rootId = {}, bool recapture = false);
   std::vector<ModuleStats> GetModuleStats(std::size_t lastN = 0) const;
   BucketStats GetBucketStats(const std::string& bucketKey) const;
   std::vector<BucketCandidateStats> GetBucketCandidateStats(const std::string& bucketKey) const;
@@ -117,7 +123,8 @@ public:
   // no longer matches the history: the sum of FNV-1a 64 over each row's
   // dump_identity_key, loading_save_key, loading_fault_place,
   // loading_attempt_key and capture_unix, joined by U+001F.
-  std::string SaveLoadHistoryFingerprint(std::string_view excludeContentSha256) const;
+  std::string SaveLoadHistoryFingerprint(std::string_view excludeContentSha256,
+    std::string_view rootId = {}, bool recapture = false) const;
 
   std::size_t Size() const { return m_entries.size(); }
 

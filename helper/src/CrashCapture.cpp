@@ -1137,7 +1137,7 @@ void ProcessValidCrashDump(
   std::wstring* pendingCrashViewerDumpPath)
 {
   const auto etwPath = outBase / (kCrashDumpPrefix.data() + ts + L".etl");
-  const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Crash_" + ts + L".json");
+  std::filesystem::path writtenManifestPath;
   const std::filesystem::path dumpFs(dumpPath);
 
   std::wcout << L"[SkyrimDiagHelper] Crash dump written: " << dumpPath << L"\n";
@@ -1146,8 +1146,9 @@ void ProcessValidCrashDump(
     const std::string pluginScanJson = CollectPluginScanJson(pluginScanInputs, outBase);
     if (!pluginScanJson.empty()) {
       const auto pluginScanPath = dumpFs.parent_path() / (dumpFs.stem().wstring() + L"_PluginScan.json");
-      WriteTextFileUtf8(pluginScanPath, pluginScanJson);
-      AppendLogLine(outBase, L"Plugin scan sidecar written: " + pluginScanPath.wstring());
+      const bool written = WriteTextFileUtf8(pluginScanPath, pluginScanJson);
+      AppendLogLine(outBase,
+        (written ? L"Plugin scan sidecar written: " : L"Plugin scan sidecar write failed: ") + pluginScanPath.wstring());
     }
   }
   // A driver reset moments before the crash can be why it crashed (ADR-0029).
@@ -1166,7 +1167,7 @@ void ProcessValidCrashDump(
 
       pendingCrashEtw->active = true;
       pendingCrashEtw->etwPath = etwPath;
-      pendingCrashEtw->manifestPath = cfg.enableIncidentManifest ? manifestPath : std::filesystem::path{};
+      pendingCrashEtw->manifestPath.clear();
       pendingCrashEtw->startedAtTick64 = GetTickCount64();
       pendingCrashEtw->captureSeconds = cfg.etwCrashCaptureSeconds;
       pendingCrashEtw->cleanupPending = false;
@@ -1222,22 +1223,35 @@ void ProcessValidCrashDump(
       cfg,
       cfg.incidentManifestIncludeConfigSnapshot,
       &dumpCompleteness);
-    WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
-    AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
-  }
-
-  bool crashAnalysisQueued = false;
-  if (cfg.autoAnalyzeDump && cfg.enableAutoRecaptureOnUnknownCrash) {
-    std::wstring analyzeQueueErr;
-    if (StartPendingCrashAnalysisTask(cfg, dumpPath, outBase, pendingCrashAnalysis, &analyzeQueueErr)) {
-      crashAnalysisQueued = true;
-      AppendLogLine(outBase, L"Crash headless analysis queued for unknown-bucket recapture policy.");
-    } else {
-      AppendLogLine(outBase, L"Crash headless analysis queue failed: " + analyzeQueueErr);
+    const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Crash_" + ts + L".json");
+    if (WriteIncidentManifest(outBase, manifestPath, manifest)) {
+      writtenManifestPath = manifestPath;
+      if (etwStarted) {
+        pendingCrashEtw->manifestPath = manifestPath;
+      }
     }
   }
 
-  bool viewerNow = false;
+  // The viewer reuses the CLI's result. For a deferred crash, wait for
+  // zero-exit filtering before starting it unless the live policy needs it.
+  bool analysisRequested = false;
+  auto requestAnalysis = [&] {
+    if (analysisRequested || !cfg.autoAnalyzeDump) {
+      return;
+    }
+    analysisRequested = true;
+    std::wstring analyzeQueueErr;
+    if (StartPendingCrashAnalysisTask(cfg, dumpPath, outBase, writtenManifestPath, pendingCrashAnalysis, &analyzeQueueErr)) {
+      AppendLogLine(outBase, cfg.enableAutoRecaptureOnUnknownCrash
+        ? L"Crash headless analysis queued for unknown-bucket recapture policy."
+        : L"Crash headless analysis queued with tracked process lifetime.");
+    } else {
+      AppendLogLine(outBase, L"Crash headless analysis queue failed: " + analyzeQueueErr);
+    }
+  };
+  if (cfg.enableAutoRecaptureOnUnknownCrash) {
+    requestAnalysis();
+  }
   bool normalExitDuringWait = false;
   if (cfg.autoOpenViewerOnCrash && forcedClose.matched()) {
     // ADR-0022: the player closed the game; this is no CTD to pop up for.
@@ -1245,8 +1259,8 @@ void ProcessValidCrashDump(
     AppendLogLine(outBase, L"Skipped viewer auto-open: " + DescribeForcedCloseForLog(forcedClose) + L".");
   } else if (cfg.autoOpenViewerOnCrash) {
     if (!cfg.autoOpenCrashOnlyIfProcessExited) {
-      const auto launch = StartDumpToolViewer(cfg, dumpPath, outBase, L"crash");
-      viewerNow = (launch == DumpToolViewerLaunchResult::kLaunched);
+      requestAnalysis();
+      StartDumpToolViewer(cfg, dumpPath, outBase, L"crash");
     } else if (proc.process) {
       const DWORD waitExitMs = static_cast<DWORD>(std::min<std::uint32_t>(cfg.autoOpenCrashWaitForExitMs, 10000u));
       const DWORD wExit = WaitForExitRecordingSecondFault(proc, outBase, info, waitExitMs);
@@ -1271,8 +1285,9 @@ void ProcessValidCrashDump(
               + dumpFs.filename().wstring()
               + L").");
         } else {
+          requestAnalysis();
           const auto launch = StartDumpToolViewer(cfg, dumpPath, outBase, L"crash_exit");
-          viewerNow = (launch == DumpToolViewerLaunchResult::kLaunched);
+          const bool viewerNow = launch == DumpToolViewerLaunchResult::kLaunched;
           if (viewerNow) {
             AppendLogLine(
               outBase,
@@ -1318,18 +1333,8 @@ void ProcessValidCrashDump(
     }
   }
 
-  if (!crashAnalysisQueued && !normalExitDuringWait) {
-    if (ShouldRunHeadlessDumpAnalysis(cfg, viewerNow, false)) {
-      std::wstring analyzeQueueErr;
-      if (StartPendingCrashAnalysisTask(cfg, dumpPath, outBase, pendingCrashAnalysis, &analyzeQueueErr)) {
-        crashAnalysisQueued = true;
-        AppendLogLine(outBase, L"Crash headless analysis queued with tracked process lifetime.");
-      } else {
-        AppendLogLine(outBase, L"Crash headless analysis queue failed: " + analyzeQueueErr);
-      }
-    } else if (viewerNow && cfg.autoAnalyzeDump) {
-      AppendLogLine(outBase, L"Skipped headless analysis: viewer auto-open is enabled.");
-    }
+  if (!normalExitDuringWait) {
+    requestAnalysis();
   }
 
   (void)ProcessSecondFault(proc, outBase, info, "a_already_captured");
@@ -2207,8 +2212,6 @@ bool WriteCrashDumpWithRetries(
         break;
       }
       Sleep(kDumpRetryBackoffMs);
-      std::error_code retryEc;
-      std::filesystem::remove(dumpPath, retryEc);
       AppendLogLine(
         outBase,
         L"Retrying crash dump write (attempt " + std::to_wstring(attempt + 1)
@@ -2296,8 +2299,11 @@ void HandleCrashDumpWriteFailure(
       (werHintWriteFailed ? L"Could not write WER LocalDumps fallback hint: " : L"Wrote WER LocalDumps fallback hint: ")
         + (outBase / kWerFallbackHintFilename).wstring());
   }
-  std::error_code ec;
-  std::filesystem::remove(dumpPath, ec);
+  // Only the writer owns its .partial. The final path may belong to another capture.
+  if (IsRegularFileForIo(dumpPath)) {
+    AppendLogLine(outBase, L"Kept an existing dump at the failed destination: " +
+      std::filesystem::path(dumpPath).filename().wstring());
+  }
   if (lastCrashDumpPath) {
     lastCrashDumpPath->clear();
   }
@@ -2437,6 +2443,7 @@ void ReleaseFilteredCrashDump(
     // before the release is settled leaves no dump that reads as a crash.
     const std::wstring releasedPath = ReleasedDumpPathFor(dumpPath);
     if (MoveFileExW(dumpPath.c_str(), releasedPath.c_str(), 0)) {
+      RecordSessionDump(releasedPath);
       heldDumpPath = releasedPath;
     } else {
       AppendLogLine(
@@ -2693,7 +2700,7 @@ bool HandleCrashEventTick(
       break;
   }
 
-  const auto ts = Timestamp();
+  const auto ts = AvailableCaptureTimestamp(outBase, kCrashDumpPrefix, Timestamp());
   const auto dumpPath = (outBase / (kCrashDumpPrefix.data() + ts + L".dmp")).wstring();
   const auto dumpProfile = skydiag::helper::ResolveDumpProfile(
     cfg.dumpMode,
