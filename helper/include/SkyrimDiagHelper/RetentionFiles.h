@@ -7,9 +7,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
+#include "SkyrimDiagSecondFault.h"
+
 #include "SkyrimDiagHelper/CrashArtifactNames.h"
+#include "SkyrimDiagHelper/RegularFileStamp.h"
 #include "SkyrimDiagLongPath.h"
 
 namespace skydiag::helper {
@@ -127,17 +131,87 @@ struct DatedFile {
   std::string ts;
 };
 
-inline std::vector<std::filesystem::path> CollectRegularFiles(const std::filesystem::path& dir)
+// A sweep may run while the helper and analyzer are still writing. Only a
+// regular file in the original inventory, with unchanged metadata, is ours to
+// prune. Index by native filename so long and plain directory names agree.
+struct RetentionInventory
+{
+  std::unordered_map<std::filesystem::path, RegularFileStamp> files;
+  bool complete = false;
+
+  // Every phase uses the same listing minus files we actually removed.
+  // A new arrival during the sweep is only considered on the next pass.
+  std::vector<std::filesystem::path> Remaining(const std::filesystem::path& dir) const
+  {
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(files.size());
+    for (const auto& entry : files) {
+      paths.push_back(dir / entry.first);
+    }
+    return paths;
+  }
+};
+
+inline bool RemoveCapturedFile(const std::filesystem::path& file, RetentionInventory* inventory)
+{
+  if (!inventory) return RemoveRegularFile(file, nullptr);
+  const auto it = inventory->files.find(file.filename());
+  if (it == inventory->files.end() || !RemoveRegularFile(file, &it->second)) {
+    return false;
+  }
+  inventory->files.erase(it);
+  return true;
+}
+
+inline std::vector<std::filesystem::path> CollectRegularFiles(
+  const std::filesystem::path& dir, RetentionInventory* inventory = nullptr)
 {
   std::vector<std::filesystem::path> files;
   std::error_code iterEc;
-  for (const auto& entry : ListDirectoryForIo(dir, iterEc)) {
+  const auto entries = ListDirectoryForIo(dir, iterEc);
+  if (inventory) {
+    inventory->files.clear();
+    inventory->complete = !iterEc;
+    inventory->files.reserve(entries.size());
+  }
+  if (iterEc) {
+    return files;
+  }
+  for (const auto& entry : entries) {
     if (entry.directory) {
       continue;
+    }
+    const auto stamp = ReadRegularFileStamp(entry.path);
+    if (!stamp || (entry.lastWrite && (*entry.lastWrite != stamp->lastWrite || entry.size != stamp->size))) {
+      if (inventory) inventory->complete = false;
+      continue;
+    }
+    if (inventory) {
+      inventory->files.emplace(entry.path.filename(), *stamp);
     }
     files.push_back(entry.path);
   }
   return files;
+}
+
+inline bool IsManagedCaptureStem(std::string_view stem, std::string_view prefix, std::string_view ts)
+{
+  if (!stem.starts_with(prefix) || (ts.size() != 15 && ts.size() != 19)) {
+    return false;
+  }
+  stem.remove_prefix(prefix.size());
+  if (!stem.starts_with(ts)) {
+    return false;
+  }
+  stem.remove_prefix(ts.size());
+  if (stem.empty()) {
+    return true;
+  }
+  if (prefix == kCrashDumpPrefixAscii) {
+    return stem == "_Richer" || stem == "_Full";
+  }
+  return prefix == second_fault::kFilePrefix && stem.size() > 1 && stem[0] == '-' &&
+         stem.find_first_not_of("0123456789", 1) == std::string_view::npos;
 }
 
 inline std::string_view IncidentKindForDumpPrefix(std::string_view dumpPrefix)
@@ -166,9 +240,9 @@ inline std::vector<DatedFile> CollectFilesByPrefixAndExt(
       continue;
     }
 
-    const std::string stem = PathPartUtf8(p.stem());
+    const auto stem = std::string_view(name).substr(0, name.size() - ext.size());
     auto tsOpt = TryExtractTimestampToken(stem);
-    if (!tsOpt) {
+    if (!tsOpt || !IsManagedCaptureStem(stem, prefix, *tsOpt)) {
       continue;
     }
     out.push_back(DatedFile{ p, *tsOpt });

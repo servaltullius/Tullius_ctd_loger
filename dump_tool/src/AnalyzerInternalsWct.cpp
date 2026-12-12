@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "SkyrimDiagWctWait.h"
+#include "SkyrimDiagWctCycles.h"
 
 namespace skydiag::dump_tool::internal {
 namespace {
@@ -238,39 +239,20 @@ WctFreezeSummary BuildWctFreezeSummaryFromObject(const nlohmann::json& j)
   WctFreezeSummary summary{};
   summary.has = true;
   summary.capture_passes = JsonValueOr(j, "capture_passes", 0u);
-  summary.cycle_consensus = JsonValueOr(j, "cycle_consensus", false);
+  const auto cycles = AssessWctCycles(j);
+  summary.cycles = cycles.cycles;
+  summary.cycle_consensus = cycles.consensus;
+  summary.cycle_thread_ids = cycles.tids;
+  summary.transient_cycle = cycles.transient;
+  summary.single_sample_cycle = cycles.single_sample;
+  if (cycles.consensus) summary.repeated_cycle_tids = cycles.tids;
   summary.consistent_loading_signal = JsonValueOr(j, "consistent_loading_signal", false);
   summary.longest_wait_tid_consensus =
     LongestWaiterConsensusFromPasses(j).value_or(JsonValueOr(j, "longest_wait_tid_consensus", false));
 
-  const auto repeatedCycleIt = j.find("repeated_cycle_tids");
-  if (repeatedCycleIt != j.end() && repeatedCycleIt->is_array()) {
-    for (const auto& tidValue : *repeatedCycleIt) {
-      if (!tidValue.is_number_unsigned()) {
-        continue;
-      }
-      const auto tid = tidValue.get<std::uint32_t>();
-      if (tid != 0u) {
-        summary.repeated_cycle_tids.push_back(tid);
-      }
-    }
-  }
-
   const auto threadsIt = j.find("threads");
   if (threadsIt != j.end() && threadsIt->is_array()) {
     summary.threads = static_cast<int>(threadsIt->size());
-    for (const auto& t : *threadsIt) {
-      if (!t.is_object()) {
-        continue;
-      }
-      const auto tid = JsonValueOr(t, "tid", 0u);
-      if (JsonValueOr(t, "isCycle", false)) {
-        summary.cycles++;
-        if (tid != 0u) {
-          summary.cycle_thread_ids.push_back(tid);
-        }
-      }
-    }
     const auto waiter = FindLongestWaiter(*threadsIt);
     summary.longest_wait_tid = waiter.tid();
     summary.longest_wait_start_tick = waiter.wait_start_tick();
@@ -316,15 +298,17 @@ WctFreezeSummary BuildWctFreezeSummaryFromObject(const nlohmann::json& j)
     summary.thresholdSec = JsonValueOr(*capIt, "thresholdSec", 0u);
     summary.isLoading = JsonValueOr(*capIt, "isLoading", false);
     summary.gameWindow = ParseWctGameWindowState(*capIt);
+    summary.gameWindow.tid = JsonValueOr(*capIt, "windowThreadId", 0u);
+    summary.gameWindow.cpu100ns = JsonUnsigned(*capIt, "windowThreadCpu100ns");
+    const auto age = capIt->find("secondsSinceHeartbeat");
+    summary.heartbeat_age_known = age != capIt->end() && age->is_number() && summary.secondsSinceHeartbeat >= 0.;
     summary.pss_snapshot_requested = JsonValueOr(*capIt, "pss_snapshot_requested", false);
     summary.pss_snapshot_used = JsonValueOr(*capIt, "pss_snapshot_used", false);
     summary.pss_snapshot_capture_ms = JsonValueOr(*capIt, "pss_snapshot_capture_ms", 0u);
     summary.pss_snapshot_status = JsonValueOr(*capIt, "pss_snapshot_status", std::string{});
     summary.dump_transport = JsonValueOr(*capIt, "dump_transport", std::string{});
-    summary.suggestsHang =
-      (summary.capture_kind == "hang") ||
-      (summary.thresholdSec > 0u && summary.secondsSinceHeartbeat >= static_cast<double>(summary.thresholdSec)) ||
-      IsManualCaptureOfStalledGame(summary.capture_kind, summary.secondsSinceHeartbeat, summary.gameWindow);
+    summary.suggestsHang = CaptureSuggestsHang(
+      summary.capture_kind, summary.secondsSinceHeartbeat, summary.thresholdSec, summary.gameWindow);
   }
 
   return summary;

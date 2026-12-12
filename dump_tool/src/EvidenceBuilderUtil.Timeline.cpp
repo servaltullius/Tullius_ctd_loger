@@ -5,8 +5,6 @@
 #include <limits>
 #include <unordered_map>
 
-#include <nlohmann/json.hpp>
-
 #include "SkyrimDiagShared.h"
 #include "WctTypes.h"
 
@@ -14,45 +12,7 @@ namespace skydiag::dump_tool::internal {
 
 std::optional<WctInfo> TrySummarizeWct(std::string_view utf8)
 {
-  if (utf8.empty()) {
-    return std::nullopt;
-  }
-
-  WctInfo info{};
-  try {
-    const auto j = nlohmann::json::parse(utf8, nullptr, /*allow_exceptions=*/true);
-    if (!j.is_object()) {
-      return std::nullopt;
-    }
-    const auto it = j.find("threads");
-    if (it == j.end() || !it->is_array()) {
-      return std::nullopt;
-    }
-    info.threads = static_cast<int>(it->size());
-    for (const auto& t : *it) {
-      if (t.is_object() && t.contains("isCycle") && t["isCycle"].is_boolean() && t["isCycle"].get<bool>()) {
-        info.cycles++;
-      }
-    }
-
-    const auto capIt = j.find("capture");
-    if (capIt != j.end() && capIt->is_object()) {
-      info.has_capture = true;
-      info.capture_kind = capIt->value("kind", std::string{});
-      info.secondsSinceHeartbeat = capIt->value("secondsSinceHeartbeat", 0.0);
-      info.thresholdSec = capIt->value("thresholdSec", 0u);
-      info.isLoading = capIt->value("isLoading", false);
-      info.gameWindow = ParseWctGameWindowState(*capIt);
-      if ((info.thresholdSec > 0u && info.secondsSinceHeartbeat >= static_cast<double>(info.thresholdSec)) ||
-          IsManualCaptureOfStalledGame(info.capture_kind, info.secondsSinceHeartbeat, info.gameWindow)) {
-        info.suggestsHang = true;
-      }
-    }
-
-    return info;
-  } catch (...) {
-    return std::nullopt;
-  }
+  return TryParseWctFreezeSummary(utf8);
 }
 
 HitchSummary ComputeHitchSummary(const std::vector<EventRow>& events)

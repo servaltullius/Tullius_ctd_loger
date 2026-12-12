@@ -36,7 +36,7 @@ void UpdateManifestStatus(
         pending.etwPath,
         status,
         &updErr)) {
-    AppendLogLine(outBase, L"Incident manifest ETW update failed: " + updErr);
+    AppendLogLine(outBase, L"Incident manifest ETW update failed: " + updErr + L": " + pending.manifestPath.wstring());
   }
 }
 

@@ -558,8 +558,8 @@ void TestAutomaticFreezeDumpMarksCrashLoggerThreadFault()
     ntdll.base + 0x100u, false, true);
   Require(own.crash_logger_freeze_dump_fault, "a crash log of this very fault agrees with it");
 
-  // A nearer crash report is selected even when its PID differs. ADR-0045's
-  // classification depends on the same inputs as in 2f12c10.
+  // Reject the nearer report from a different process before applying
+  // ADR-0045. Neither its fault location nor its PID may influence the verdict.
   for (const bool matchingLocation : {false, true}) {
     const auto location = matchingLocation ? "CrashLogger.dll+0098195" : "BrokenMod.dll+0001234";
     const auto nearerLog = WriteFile(temp.path(), L"crash-2097-07-13-12-00-21.log",
@@ -579,13 +579,15 @@ void TestAutomaticFreezeDumpMarksCrashLoggerThreadFault()
       return result;
     };
     const auto hardware = analyzeNearerLog(false);
-    Require(hardware.crash_logger_process_id == 786u && hardware.crash_logger_log_path == nearerLog.wstring(),
-      "select the nearer log of PID 786 for the PID 785 dump");
-    Require(hardware.crash_logger_freeze_dump_fault == matchingLocation && !hardware.crash_logger_freeze_dump_exception,
-      "ADR-0045 hardware fault verdict must match 2f12c10 with a different log PID");
+    Require(!hardware.crash_logger_process_mismatch && hardware.crash_logger_log_path == crashLog.wstring() &&
+      hardware.crash_logger_pairing_eligible_candidate_count == 1u,
+      "the nearest conflicting PID cannot displace the compatible crash report");
+    Require(hardware.crash_logger_freeze_dump_fault && !hardware.crash_logger_freeze_dump_exception,
+      "ADR-0045 hardware fault verdict must follow the compatible report");
     const auto software = analyzeNearerLog(true);
-    Require(!software.crash_logger_freeze_dump_fault && software.crash_logger_freeze_dump_exception == !matchingLocation,
-      "ADR-0045 software exception verdict must match 2f12c10 with a different log PID");
+    Require(!software.crash_logger_freeze_dump_fault && !software.crash_logger_freeze_dump_exception &&
+      software.crash_logger_log_path == crashLog.wstring(),
+      "ADR-0045 software exception verdict must follow the compatible report");
     std::filesystem::remove(nearerLog);
   }
 

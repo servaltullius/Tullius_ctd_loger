@@ -426,6 +426,25 @@ void TestSameStemArtifactFamiliesAndTriageAreIsolated()
     nlohmann::json::parse(ReadAllText(outDir / L"SameStem_SkyrimDiagSummary.json"));
   assert(compatibilitySummary["dump_identity"] == DumpIdentityJson(identityB));
 
+  // The mirror now belongs to B. Touching A must retain A's review from
+  // its own verified state and still create a distinct output generation.
+  auto touched = identityA;
+  touched.last_write_time_utc_100ns += 10000000u;
+  assert(IdentityArtifactDirectory(outDir, touched) != familyA);
+  nlohmann::json restored;
+  const auto mirror = outDir / L"SameStem_SkyrimDiagSummary.json";
+  skydiag::dump_tool::internal::output_writer::LoadExistingSummaryTriage(mirror, outDir, touched, &restored);
+  assert(restored["ground_truth_mod"] == "A.esp");
+  auto another = touched;
+  another.last_write_time_utc_100ns += 10000000u;
+  auto decision = triageA;
+  decision["ground_truth_mod"] = "Other.esp";
+  assert(WriteTriageState(outDir, another, decision, &err));
+  skydiag::dump_tool::internal::output_writer::LoadExistingSummaryTriage(mirror, outDir, touched, &restored);
+  assert(restored["ground_truth_mod"] == "");
+  skydiag::dump_tool::internal::output_writer::LoadExistingSummaryTriage(mirror, outDir, identityA, &restored);
+  assert(restored["ground_truth_mod"] == "A.esp");
+
   std::error_code ec;
   std::filesystem::remove_all(root, ec);
 }

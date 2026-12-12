@@ -62,6 +62,29 @@ using skydiag::dump_tool::minidump::WideLower;
 
 namespace {
 
+// A DLL at the lowest base address is not necessarily the process image.
+// Preserve the original module-list position and require a positive .exe
+// identification before excluding a dump. A SkyrimDiag stream also covers
+// renamed executables and game dumps with an incomplete module list.
+void IdentifyDumpTarget(const std::vector<ModuleInfo>& modules, AnalysisResult& out)
+{
+  bool game = out.has_blackbox || out.is_second_fault_capture;
+  for (const auto& module : modules) {
+    const auto lower = WideLower(module.filename);
+    if (module.is_primary_image && lower.ends_with(L".exe")) out.target_image = module.filename;
+    if (module.is_game_exe || lower == L"skse64.dll" || lower == L"sksevr.dll" ||
+        (lower.ends_with(L".dll") && (lower.starts_with(L"skse64_") || lower.starts_with(L"sksevr_")))) {
+      game = true;
+    }
+  }
+  out.target_status = game ? "skyrim" : out.target_image.empty() ? "unknown" : "other";
+  if (out.target_status == "unknown") {
+    out.diagnostics.push_back(out.language == i18n::Language::kEnglish
+      ? L"[Target] The main executable could not be verified. Analysis uses the available dump records."
+      : L"[대상] 실행 파일을 확인할 수 없어 덤프에 남은 기록으로 분석했습니다.");
+  }
+}
+
 std::string NowIso8601Utc()
 {
   const std::time_t now = std::time(nullptr);
@@ -289,7 +312,7 @@ void IntegrateCrashLoggerFrameSignals(
   AnalysisResult* out,
   const PreloadedCrashLoggerData* preloaded)
 {
-  if (!out || out->crash_logger_log_path.empty()) {
+  if (!out || out->crash_logger_log_path.empty() || out->crash_logger_conflicting_reports) {
     return;
   }
 
@@ -1110,6 +1133,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   out.dump_path = dumpPath;
   out.out_dir = outDir;
   out.online_symbol_source_allowed = opt.allow_online_symbols;
+  out.use_crash_logger = opt.use_crash_logger;
   out.path_redaction_applied = opt.redact_paths;
 
   const std::wstring dumpNameLower = WideLower(std::filesystem::path(dumpPath).filename().wstring());
@@ -1184,7 +1208,8 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       }
     }
   }
-  if (!out.is_second_fault_capture) {
+  IdentifyDumpTarget(allModules, out);
+  if (!out.is_second_fault_capture && out.target_status != "other") {
     TryConsumeCleanExitEvidence(dumpPath, out);
   }
   // ADR-0022: a crash after the player asked the game to close (the quit
@@ -1214,6 +1239,20 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     // commit while the dump is written (ADR-0012).
     const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8);
     out.memory.commit_includes_snapshot_clone = wct && wct->pss_snapshot_used;
+  }
+
+  if (out.target_status == "other") {
+    // Keep native exception, call stack and stream data available, but never
+    // correlate an unrelated program with nearby game logs or crash history.
+    RunOptionalStep(L"native stack", out, [&] {
+      ComputeSuspects(dumpBase, dumpSize, allModules, excCtx, false, opt, out);
+    });
+    out.problematic_modules.clear();
+    out.inferred_mod_name.clear();
+    out.incident_snapshot.emplace();
+    BuildEvidenceAndSummary(out, opt.language);
+    if (err) err->clear();
+    return true;
   }
 
   // Plugin scan + rules

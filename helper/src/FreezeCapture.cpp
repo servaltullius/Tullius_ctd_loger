@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
-#include <system_error>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -22,6 +21,7 @@
 #include "SkyrimDiagHelper/ProcessAttach.h"
 #include "SkyrimDiagHelper/WctCapture.h"
 #include "WindowHeuristics.h"
+#include "SkyrimDiagThreadActivity.h"
 
 namespace skydiag::helper::internal {
 namespace {
@@ -39,6 +39,11 @@ std::wstring LowerAscii(std::wstring_view s)
 
 }  // namespace
 
+bool CrashSignalPending(const skydiag::helper::AttachedProcess& proc) noexcept
+{
+  return proc.crashEvent && WaitForSingleObject(proc.crashEvent, 0) == WAIT_OBJECT_0;
+}
+
 FreezeCaptureResult CaptureFreezeDumpAndWct(
   const skydiag::helper::HelperConfig& cfg,
   const skydiag::helper::AttachedProcess& proc,
@@ -53,10 +58,24 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   }
   FreezeCaptureResult result{};
   const std::wstring lowerName = LowerAscii(request.logName);
+  auto yieldToCrash = [&] {
+    if (!CrashSignalPending(proc)) {
+      return false;
+    }
+    result.interruptedByCrash = true;
+    AppendLogLine(outBase, std::wstring(request.logName) + L" capture interrupted by a crash event.");
+    return true;
+  };
+  if (yieldToCrash()) {
+    return result;
+  }
 
   nlohmann::json wctJson;
   std::wstring wctErr;
-  if (!skydiag::helper::CaptureWct(proc.pid, &proc.shm->header.state_flags, wctJson, &wctErr)) {
+  if (!skydiag::helper::CaptureWct(proc.pid, &proc.shm->header.state_flags, wctJson, &wctErr, proc.crashEvent)) {
+    if (yieldToCrash()) {
+      return result;
+    }
     std::wcerr << L"[SkyrimDiagHelper] WCT capture failed: " << wctErr << L"\n";
     AppendLogLine(outBase, L"WCT capture failed: " + wctErr);
     wctJson = nlohmann::json::object();
@@ -76,6 +95,9 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
         L"); WCT capture may be incomplete.");
   }
 
+  if (yieldToCrash()) {
+    return result;
+  }
   if (request.captureModalDialogs) {
     // A main thread parked in a modal loop (e.g. a plugin's error MessageBox)
     // stops the heartbeat while its stack only shows bystander modules. The
@@ -115,11 +137,29 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   wctJson["capture"]["gameInForeground"] = IsPidInForeground(proc.pid);
   if (const HWND gameWindow = FindMainWindowForPid(proc.pid)) {
     wctJson["capture"]["gameWindowResponsive"] = IsWindowResponsive(gameWindow, 250);
+    DWORD ownerPid = 0;
+    const auto windowTid = GetWindowThreadProcessId(gameWindow, &ownerPid);
+    if (windowTid && ownerPid == proc.pid) {
+      wctJson["capture"]["windowThreadId"] = windowTid;
+      if (const auto cpu = ThreadCpu100ns(proc.pid, windowTid)) {
+        wctJson["capture"]["windowThreadCpu100ns"] = *cpu;
+      }
+    }
   }
 
+  if (yieldToCrash()) {
+    return result;
+  }
   const std::string pluginScanJson = CollectPluginScanJson(proc, outBase);
+  if (yieldToCrash()) {
+    return result;
+  }
   result.dumpProfile = skydiag::helper::ResolveDumpProfile(cfg.dumpMode, request.profileKind, cfg.dumpAllModuleCode);
   auto pssSnapshot = TryCapturePssSnapshotForFreeze(cfg.enablePssSnapshotForFreeze, proc.process);
+  if (yieldToCrash()) {
+    ReleasePssSnapshotForFreeze(proc.process, pssSnapshot.snapshotHandle);
+    return result;
+  }
   if (pssSnapshot.requested) {
     if (pssSnapshot.used) {
       AppendLogLine(
@@ -163,7 +203,6 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
     cfg.autoRecaptureUnknownBucketThreshold);
 
   const std::string wctUtf8 = DumpJsonForFile(wctJson);
-  WriteTextFileUtf8(request.wctPath, wctUtf8);
 
   StableSharedSnapshot stableShm;
   const bool hasStableShm = CaptureStableSharedSnapshot(proc.shm, proc.shmSize, &stableShm);
@@ -172,6 +211,10 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
 
   std::wstring dumpErr;
   const HANDLE dumpSource = pssSnapshot.used ? pssSnapshot.snapshotHandle : proc.process;
+  if (yieldToCrash()) {
+    ReleasePssSnapshotForFreeze(proc.process, pssSnapshot.snapshotHandle);
+    return result;
+  }
   result.dumpWritten = skydiag::helper::WriteDumpWithStreams(
     dumpSource,
     proc.pid,
@@ -184,22 +227,32 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
     result.dumpProfile,
     /*isProcessSnapshot=*/pssSnapshot.used,
     &dumpErr,
-    &result.objectMemory);
+    &result.objectMemory,
+    nullptr,
+    &result.writeError);
   ReleasePssSnapshotForFreeze(proc.process, pssSnapshot.snapshotHandle);
   if (!result.dumpWritten) {
+    // Only aggregate wait data belongs in a durable failure record. The
+    // captured wait chains may include private window or object names.
+    result.wctFailureSummary = wctJson.contains("error") ? L"wct=capture_failed" :
+      L"wct_threads=" + std::to_wstring(wctJson.at("threads").size()) +
+      L", wct_cycle=" + std::to_wstring(strongDeadlock) +
+      L", wct_cycle_consensus=" + std::to_wstring(wctJson.value("cycle_consensus", false));
     std::wcerr << L"[SkyrimDiagHelper] " << request.logName << L" dump failed: " << dumpErr << L"\n";
     AppendLogLine(outBase, std::wstring(request.logName) + L" dump failed: " + dumpErr);
-    // Retention removes a WCT file only with its dump, and nothing reads one
-    // without its dump, so it would stay for good (2026-11-01). remove, not
-    // DeleteFileW, which MO2 refuses past MAX_PATH.
-    std::error_code removeEc;
-    std::filesystem::remove(request.wctPath, removeEc);
-    if (removeEc) {
-      AppendLogLine(
-        outBase,
-        L"Could not remove the WCT file of the failed dump (error " + std::to_wstring(removeEc.value()) +
-          L"): " + request.wctPath.wstring());
-    }
+    return result;
+  }
+  if (yieldToCrash()) {
+    return result;
+  }
+  // Retention removes the WCT sidecar only with its dump. Write it last so
+  // a failed dump neither leaves an orphan nor removes someone else's file.
+  if (WriteTextFileUtf8(request.wctPath, wctUtf8)) {
+    result.writtenWctPath = request.wctPath;
+  } else {
+    const auto warning = L"WCT write failed: " + request.wctPath.wstring();
+    std::wcerr << L"[SkyrimDiagHelper] " << warning << L"\n";
+    AppendLogLine(outBase, warning);
   }
   return result;
 }
@@ -222,34 +275,20 @@ nlohmann::json FreezeManifestContext(
   return ctx;
 }
 
-void PrintFreezeCapturePaths(
-  const wchar_t* dumpLabel,
-  const std::wstring& dumpPath,
-  const std::filesystem::path& wctPath)
-{
-  std::wcout << dumpLabel << dumpPath << L"\n";
-  std::wcout << L"[SkyrimDiagHelper] WCT written: " << wctPath.wstring() << L"\n";
-}
-
 void LogFreezeCapturePaths(
   const std::filesystem::path& outBase,
   const wchar_t* dumpLabel,
   const std::wstring& dumpPath,
-  const std::filesystem::path& wctPath,
-  const DumpObjectMemoryStats& objectMemory)
+  const FreezeCaptureResult& capture)
 {
+  std::wcout << L"[SkyrimDiagHelper] " << dumpLabel << dumpPath << L"\n";
   AppendLogLine(outBase, dumpLabel + dumpPath);
-  LogDumpObjectMemory(outBase, objectMemory);
-  AppendLogLine(outBase, L"WCT written: " + wctPath.wstring());
-}
-
-void WriteFreezeManifest(
-  const std::filesystem::path& outBase,
-  const std::filesystem::path& manifestPath,
-  const nlohmann::json& manifest)
-{
-  WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
-  AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
+  LogDumpObjectMemory(outBase, capture.objectMemory);
+  if (capture.writtenWctPath) {
+    const auto line = L"WCT written: " + capture.writtenWctPath->wstring();
+    std::wcout << L"[SkyrimDiagHelper] " << line << L"\n";
+    AppendLogLine(outBase, line);
+  }
 }
 
 }  // namespace skydiag::helper::internal

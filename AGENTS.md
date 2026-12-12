@@ -15,6 +15,11 @@ scripts\\build-win.cmd
 scripts\\build-winui.cmd
 ```
 
+## Windows tests (native Windows)
+```powershell
+ctest --test-dir build-win -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600 --no-tests=error
+```
+
 ## Windows builds from WSL
 ```bash
 bash scripts/build-win-from-wsl.sh

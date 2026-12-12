@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -50,6 +51,44 @@ std::string NormalizeStoredCandidateKey(std::string_view value)
   return key;
 }
 
+// Filesystem timestamps distinguish cache generations, not crash events.
+// Recognize only the persisted SHA256.size.FILETIME shape. Short legacy
+// identities remain opaque and are never matched by prefix.
+bool IsContentKey(std::string_view key)
+{
+  if (key.size() != 98 || key[64] != '.' || key[81] != '.') return false;
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    if (i != 64 && i != 81 && !std::isxdigit(static_cast<unsigned char>(key[i]))) return false;
+  }
+  return true;
+}
+
+bool SameContent(std::string_view a, std::string_view b)
+{
+  return !a.empty() && (a == b || (IsContentKey(a) && IsContentKey(b) && a.substr(0, 81) == b.substr(0, 81)));
+}
+
+bool IncludesDump(const CrashHistoryEntry& row, std::string_view identity)
+{
+  return SameContent(row.dump_identity_key, identity) ||
+    std::any_of(row.related_dump_keys.begin(), row.related_dump_keys.end(),
+      [&](const auto& key) { return SameContent(key, identity); });
+}
+
+void KeepRelatedDump(CrashHistoryEntry& row, const std::string& key)
+{
+  // One original plus at most a richer and a full recapture. Keep enough
+  // aliases for reanalysis of a copy with no accompanying manifest.
+  if (row.related_dump_keys.size() < 2 && IsContentKey(key) && !IncludesDump(row, key)) {
+    row.related_dump_keys.push_back(key);
+  }
+}
+
+bool SameIncident(const CrashHistoryEntry& row, std::string_view rootId, bool recapture)
+{
+  return !rootId.empty() && row.root_incident_id == rootId && (row.is_recapture || recapture);
+}
+
 void UpsertHistoryEntry(std::vector<CrashHistoryEntry>* entries, CrashHistoryEntry entry)
 {
   // Old writers emitted an exception code with three empty fields, or a
@@ -65,32 +104,65 @@ void UpsertHistoryEntry(std::vector<CrashHistoryEntry>* entries, CrashHistoryEnt
   }
 
   const auto dumpKey = NormalizeStoredCandidateKey(entry.dump_file);
-  const auto existing = std::find_if(entries->begin(), entries->end(), [&](const CrashHistoryEntry& row) {
-    if (!entry.dump_identity_key.empty()) {
-      return !row.dump_identity_key.empty() &&
-        row.dump_identity_key == entry.dump_identity_key;
+  auto matches = [&](const CrashHistoryEntry& row) {
+    if (entry.dump_identity_key.empty()) {
+      return row.dump_identity_key.empty() && NormalizeStoredCandidateKey(row.dump_file) == dumpKey;
     }
-    return row.dump_identity_key.empty() &&
-      NormalizeStoredCandidateKey(row.dump_file) == dumpKey;
-  });
+    return IncludesDump(row, entry.dump_identity_key) ||
+      SameIncident(row, entry.root_incident_id, entry.is_recapture);
+  };
+  const auto existing = std::find_if(entries->begin(), entries->end(), matches);
   if (existing == entries->end()) {
     entries->push_back(std::move(entry));
     return;
   }
 
-  // Reanalysis refreshes the diagnosis for the same incident without turning it
-  // into a second crash. Keep the original observation time and list position.
-  if (!existing->timestamp_utc.empty()) {
-    entry.timestamp_utc = existing->timestamp_utc;
+  // Keep the first observation and list position. Prefer a recapture's
+  // diagnosis even when the original happens to be opened last.
+  const auto firstSeen = existing->timestamp_utc;
+  auto merge = [&](const CrashHistoryEntry& row) {
+    if (row.is_recapture && !entry.is_recapture && !SameContent(row.dump_identity_key, entry.dump_identity_key)) {
+      auto richer = row;
+      KeepRelatedDump(richer, entry.dump_identity_key);
+      for (const auto& key : entry.related_dump_keys) KeepRelatedDump(richer, key);
+      entry = std::move(richer);
+    } else {
+      // Do not rename the recorded capture to a later copy or churn the
+      // saved-load fingerprint when only the file time changed.
+      if (SameContent(row.dump_identity_key, entry.dump_identity_key) &&
+          (!row.root_incident_id.empty() || entry.root_incident_id.empty())) {
+        entry.dump_file = row.dump_file;
+        entry.dump_identity_key = row.dump_identity_key;
+      }
+      if (entry.root_incident_id.empty()) {
+        entry.root_incident_id = row.root_incident_id;
+        entry.is_recapture = row.is_recapture;
+      }
+      KeepRelatedDump(entry, row.dump_identity_key);
+      for (const auto& key : row.related_dump_keys) KeepRelatedDump(entry, key);
+    }
+  };
+  merge(*existing);
+  // A previously unbound copy can acquire a manifest later, linking two
+  // old rows. Collapse them in one pass when the link becomes available.
+  if (!entry.root_incident_id.empty()) {
+    entries->erase(std::remove_if(std::next(existing), entries->end(), [&](const CrashHistoryEntry& row) {
+      if (!matches(row) && !IncludesDump(entry, row.dump_identity_key)) return false;
+      merge(row);
+      return true;
+    }), entries->end());
   }
+  if (!firstSeen.empty()) entry.timestamp_utc = firstSeen;
   *existing = std::move(entry);
 }
 
 // The rows RemoveEntriesForDumpFile removes for a dump (dumpKey normalized).
-bool IsEntryForDump(const CrashHistoryEntry& row, std::string_view dumpKey, std::string_view dumpIdentityKey)
+bool IsEntryForDump(const CrashHistoryEntry& row, std::string_view dumpKey, std::string_view dumpIdentityKey,
+  std::string_view rootId, bool recapture)
 {
+  if (SameIncident(row, rootId, recapture)) return true;
   if (!dumpIdentityKey.empty() && !row.dump_identity_key.empty()) {
-    return row.dump_identity_key == dumpIdentityKey;
+    return IncludesDump(row, dumpIdentityKey);
   }
   // Legacy rows have no identity. Exclude same-basename legacy evidence
   // conservatively for current-incident correlation, but never merge it
@@ -169,6 +241,13 @@ CrashHistoryLoad CrashHistory::Load(const std::filesystem::path& path)
       row.timestamp_utc = JsonValueOr(e, "timestamp_utc", std::string{});
       row.dump_file = JsonValueOr(e, "dump_file", std::string{});
       row.dump_identity_key = JsonValueOr(e, "dump_identity_key", std::string{});
+      row.root_incident_id = JsonValueOr(e, "root_incident_id", std::string{});
+      row.is_recapture = !row.root_incident_id.empty() && JsonValueOr(e, "is_recapture", false);
+      if (const auto keys = e.find("related_dump_keys"); keys != e.end() && keys->is_array()) {
+        for (const auto& key : *keys) {
+          if (key.is_string()) KeepRelatedDump(row, key.get_ref<const std::string&>());
+        }
+      }
       row.bucket_key = JsonValueOr(e, "bucket_key", std::string{});
       row.top_suspect = JsonValueOr(e, "top_suspect", std::string{});
       row.confidence = JsonValueOr(e, "confidence", std::string{});
@@ -226,6 +305,11 @@ bool CrashHistory::SaveToFile(const std::filesystem::path& path) const
         { "all_suspects", e.all_suspects },
         { "candidate_keys", e.candidate_keys },
       };
+      if (!e.root_incident_id.empty()) {
+        row["root_incident_id"] = e.root_incident_id;
+        row["is_recapture"] = e.is_recapture;
+      }
+      if (!e.related_dump_keys.empty()) row["related_dump_keys"] = e.related_dump_keys;
       // ADR-0025: only a crash while loading a save has the loading fields.
       if (e.capture_unix != 0u) {
         row["capture_unix"] = e.capture_unix;
@@ -305,7 +389,8 @@ void CrashHistory::AddEntry(CrashHistoryEntry entry)
 
 std::size_t CrashHistory::RemoveEntriesForDumpFile(
   std::string_view dumpFile,
-  std::string_view dumpIdentityKey)
+  std::string_view dumpIdentityKey,
+  std::string_view rootId, bool recapture)
 {
   const auto dumpKey = NormalizeStoredCandidateKey(dumpFile);
   if (dumpKey.empty() && dumpIdentityKey.empty()) {
@@ -314,7 +399,7 @@ std::size_t CrashHistory::RemoveEntriesForDumpFile(
   const auto oldSize = m_entries.size();
   m_entries.erase(
     std::remove_if(m_entries.begin(), m_entries.end(), [&](const CrashHistoryEntry& row) {
-      return IsEntryForDump(row, dumpKey, dumpIdentityKey);
+      return IsEntryForDump(row, dumpKey, dumpIdentityKey, rootId, recapture);
     }),
     m_entries.end());
   return oldSize - m_entries.size();
@@ -446,15 +531,19 @@ std::vector<BucketCandidateStats> CrashHistory::GetBucketCandidateStats(const st
   return result;
 }
 
-std::string CrashHistory::SaveLoadHistoryFingerprint(std::string_view excludeContentSha256) const
+std::string CrashHistory::SaveLoadHistoryFingerprint(std::string_view excludeContentSha256,
+  std::string_view rootId, bool recapture) const
 {
   std::uint64_t sum = 0;
   for (const auto& e : m_entries) {
     if (e.loading_save_key.empty()) {
       continue;
     }
-    const std::string_view identity(e.dump_identity_key);
-    if (!excludeContentSha256.empty() && identity.substr(0, identity.find('.')) == excludeContentSha256) {
+    const auto excluded = [&](std::string_view key) {
+      return !excludeContentSha256.empty() && key.substr(0, key.find('.')) == excludeContentSha256;
+    };
+    if (excluded(e.dump_identity_key) || SameIncident(e, rootId, recapture) ||
+        std::any_of(e.related_dump_keys.begin(), e.related_dump_keys.end(), excluded)) {
       continue;
     }
     std::string row = e.dump_identity_key;
@@ -483,7 +572,7 @@ SaveLoadCrashStats CrashHistory::GetSaveLoadCrashStats(const SaveLoadCrashQuery&
   std::size_t own = m_entries.size();
   if (!dumpKey.empty() || !query.dump_identity_key.empty()) {
     for (std::size_t i = 0; i < m_entries.size(); ++i) {
-      if (IsEntryForDump(m_entries[i], dumpKey, query.dump_identity_key)) {
+      if (IsEntryForDump(m_entries[i], dumpKey, query.dump_identity_key, query.root_incident_id, query.is_recapture)) {
         own = i;
         break;
       }
@@ -510,6 +599,7 @@ SaveLoadCrashStats CrashHistory::GetSaveLoadCrashStats(const SaveLoadCrashQuery&
     return it != captureByContent.end() ? it->second : std::uint64_t{0};
   };
   const auto isEarlier = [&](std::size_t i) {
+    if (i == own) return false;
     const auto captured = captureOf(m_entries[i]);
     if (query.capture_unix != 0u && captured != 0u) {
       return captured < query.capture_unix;

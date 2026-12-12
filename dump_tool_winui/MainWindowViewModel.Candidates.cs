@@ -24,7 +24,7 @@ internal sealed partial class MainWindowViewModel
         foreach (var candidate in summary.ActionableCandidates.Take(2))
         {
             rows.Add(new ConflictComparisonRow(
-                BuildCandidateDisplayName(candidate),
+                candidate.Label,
                 BuildFamilySummary(candidate),
                 BuildConflictComparisonDetail(candidate)));
         }
@@ -55,10 +55,10 @@ internal sealed partial class MainWindowViewModel
         {
             PlainClueItems.Add(PlainModalDialogClue);
         }
-        else if (primary is not null && BuildCandidateDisplayName(primary) is { Length: > 0 } name)
+        else if (primary?.Label is { Length: > 0 } name)
         {
             mentionedOther = candidates.Where(c => !ReferenceEquals(c, primary))
-                .Select(BuildCandidateDisplayName)
+                .Select(c => c.Label)
                 .FirstOrDefault(n => n.Length > 0 && !string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
             PlainClueItems.Add(BuildPlainCandidateClue(primary, name, mentionedOther, includeConflictSentence: true));
         }
@@ -77,7 +77,7 @@ internal sealed partial class MainWindowViewModel
             !string.IsNullOrWhiteSpace(reference.EspName) &&
             !string.Equals(reference.EspName, primaryFile, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(reference.EspName, mentionedOther, StringComparison.OrdinalIgnoreCase) &&
-            (primary is null || !new[] { primary.PluginName, primary.ModuleFilename, BuildCandidateDisplayName(primary) }
+            (primary is null || !new[] { primary.PluginName, primary.ModuleFilename, primary.Label }
                 .Contains(reference.EspName, StringComparer.OrdinalIgnoreCase)))
         {
             PlainClueItems.Add(T($"The crash log also mentions {reference.EspName} among nearby game data.",
@@ -119,6 +119,7 @@ internal sealed partial class MainWindowViewModel
 
     private string BuildPlainIncidentClue(AnalysisSummary summary) => IncidentHeading.Kind switch
     {
+        "other_process" => T("The executable belongs to a different application.", "다른 프로그램의 실행 파일이 기록됐습니다."),
         "clean_exit" => T("The game finished closing normally.", "기록상 게임이 정상적으로 종료됐습니다."),
         "forced_close" => T("The game was closed by a force-quit request.", "게임이 강제 종료 요청으로 닫혔습니다."),
         "process_exit_crash" => T("An error occurred while the game was finishing up after quitting.", "게임을 끈 뒤 마무리 작업 중에 오류가 났습니다."),
@@ -200,10 +201,6 @@ internal sealed partial class MainWindowViewModel
         bool IsOtherLead(string name, string file)
         {
             return !string.IsNullOrWhiteSpace(name) &&
-                   !name.StartsWith("No strong suspect", StringComparison.OrdinalIgnoreCase) &&
-                   !name.StartsWith("Not classified", StringComparison.OrdinalIgnoreCase) &&
-                   !name.StartsWith("강한 원인 후보를 추출하지 못", StringComparison.Ordinal) &&
-                   !name.StartsWith("CTD로 분류되지 않음", StringComparison.Ordinal) &&
                    (primaryFile.Length == 0 ||
                     (!string.Equals(name, primaryName, StringComparison.OrdinalIgnoreCase) &&
                      !string.Equals(name, primaryFile, StringComparison.OrdinalIgnoreCase) &&
@@ -212,34 +209,36 @@ internal sealed partial class MainWindowViewModel
                    shownNames.Add(name);
         }
 
-        if (summary.ActionableCandidates.Count > 0)
+        foreach (var row in summary.CandidateRows)
         {
-            foreach (var candidate in summary.ActionableCandidates)
+            if (row.Actionable is { } candidate)
             {
-                var name = BuildCandidateDisplayName(candidate);
                 var file = AnalysisSummary.FirstNonEmpty(candidate.ModuleFilename, candidate.PluginName);
-                if (!IsOtherLead(name, file))
+                if (!IsOtherLead(candidate.Label, file))
                     continue;
-                PlainLeadItems.Add(new PlainLeadItem(name,
+                PlainLeadItems.Add(new PlainLeadItem(candidate.Label,
                     PlainConfidenceLabel(candidate.Confidence, candidate.StatusId == "reference_clue"),
-                    BuildPlainCandidateClue(candidate, name, includeConflictSentence: false)));
-                if (PlainLeadItems.Count == 3)
-                    break;
+                    BuildPlainCandidateClue(candidate, candidate.Label, includeConflictSentence: false)));
             }
-            return;
-        }
-
-        foreach (var suspect in Suspects)
-        {
-            var name = AnalysisSummary.FirstNonEmpty(suspect.ModuleFilename, suspect.Module);
-            if (suspect.Confidence is "Not a candidate" or "후보 아님" or "No mod candidate" or "모드 후보 없음" ||
-                !IsOtherLead(name, suspect.ModuleFilename))
-                continue;
-            var isReference = suspect.Confidence.StartsWith("ESP ", StringComparison.Ordinal);
-            var detail = isReference
-                ? T("The log mentions game data from this plugin.", "로그에서 이 플러그인의 게임 데이터가 보입니다.")
-                : T("This mod appears in the game's activity around the problem.", "문제가 생길 무렵 게임 실행 기록에 이 모드가 보입니다.");
-            PlainLeadItems.Add(new PlainLeadItem(name, PlainConfidenceLabel(suspect.Confidence, isReference), detail));
+            else if (row.ObjectRef is { } reference && IsOtherLead(reference.EspName, reference.EspName))
+            {
+                // The badge is a single line. Keep the warning in the wrapping text.
+                var detail = summary.CrashLoggerPairingAmbiguous
+                    ? T("This log may be another crash's. Its link to this plugin is uncertain.",
+                        "다른 크래시의 로그일 수 있어 이 플러그인과의 관련성은 불분명합니다.")
+                    : T("The log mentions game data from this plugin.", "로그에서 이 플러그인의 게임 데이터가 보입니다.");
+                PlainLeadItems.Add(new PlainLeadItem(reference.EspName, T("Reference clue", "참고 단서"), detail));
+            }
+            else if (row.Kind == "suspect" && row.Stack is { } suspect)
+            {
+                var name = AnalysisSummary.FirstNonEmpty(suspect.ModuleFilename, suspect.Module);
+                if (!IsOtherLead(name, suspect.ModuleFilename))
+                    continue;
+                PlainLeadItems.Add(new PlainLeadItem(name, PlainConfidenceLabel(suspect.Confidence, false),
+                    T("This mod appears in the game's activity around the problem.", "문제가 생길 무렵 게임 실행 기록에 이 모드가 보입니다.")));
+            }
+            // The freeze module is already the headline. Its stack_context rows
+            // describe where a thread was waiting, never another cause.
             if (PlainLeadItems.Count == 3)
                 break;
         }
@@ -391,7 +390,7 @@ internal sealed partial class MainWindowViewModel
 
     private string BuildConflictCandidateLine(ActionableCandidateItem candidate)
     {
-        return $"{BuildCandidateDisplayName(candidate)} <- {BuildFamilySummary(candidate)}";
+        return $"{candidate.Label} <- {BuildFamilySummary(candidate)}";
     }
 
     private static bool PrimaryCandidatePrefersObjectRefOverFrame(AnalysisSummary summary)
@@ -439,7 +438,7 @@ internal sealed partial class MainWindowViewModel
     {
         if (summary.ActionableCandidates.FirstOrDefault()?.StatusId == "main_thread_waiter")
         {
-            return BuildCandidateDisplayName(summary.ActionableCandidates[0]);
+            return summary.ActionableCandidates[0].Label;
         }
         var dllGuidance = T("DLL guidance", "DLL 점검 안내");
 
@@ -514,7 +513,8 @@ internal sealed partial class MainWindowViewModel
             return BuildPrimaryCandidateValue(summary);
         }
 
-        if (!summary.CrashLoggerPairingAmbiguous && BuildObservedCrashLoggerFrameSummary(summary) is { } observation)
+        if (!summary.HasExplicitCandidateRows && !summary.CrashLoggerPairingAmbiguous &&
+            BuildObservedCrashLoggerFrameSummary(summary) is { } observation)
         {
             return observation;
         }
@@ -583,20 +583,10 @@ internal sealed partial class MainWindowViewModel
         var primaryCandidate = summary.ActionableCandidates[0];
         if (ShouldCompareCandidates(summary))
         {
-            return $"{BuildCandidateDisplayName(primaryCandidate)} / {BuildCandidateDisplayName(summary.ActionableCandidates[1])}";
+            return $"{primaryCandidate.Label} / {summary.ActionableCandidates[1].Label}";
         }
 
-        return BuildCandidateDisplayName(primaryCandidate);
-    }
-
-    private string BuildCandidateDisplayName(ActionableCandidateItem candidate)
-    {
-        return AnalysisSummary.FirstNonEmpty(
-            candidate.PrimaryIdentifier,
-            candidate.DisplayName,
-            candidate.PluginName,
-            candidate.ModName,
-            candidate.ModuleFilename);
+        return primaryCandidate.Label;
     }
 
     private string BuildCandidateReason(ActionableCandidateItem candidate)
@@ -683,17 +673,18 @@ internal sealed partial class MainWindowViewModel
 
     private bool HasCrashLoggerFrameSignal(AnalysisSummary summary)
     {
+        if (summary.CrashLoggerPairingAmbiguous)
+            return false;
         if (summary.ActionableCandidates.Any(candidate => HasFamily(candidate, "crash_logger_frame")))
         {
             return true;
         }
 
-        if (summary.HasCrashLoggerFrameEligibilityMetadata)
+        if (!summary.HasExplicitCandidateRows && summary.HasCrashLoggerFrameEligibilityMetadata)
         {
-            return !summary.CrashLoggerPairingAmbiguous &&
-                   (summary.CrashLoggerDirectFaultEligible ||
-                    summary.CrashLoggerFirstActionableProbableEligible ||
-                    summary.CrashLoggerProbableStreakEligible);
+            return summary.CrashLoggerDirectFaultEligible ||
+                   summary.CrashLoggerFirstActionableProbableEligible ||
+                   summary.CrashLoggerProbableStreakEligible;
         }
 
         // A legacy aggregate strength cannot identify which raw frame was
@@ -701,25 +692,22 @@ internal sealed partial class MainWindowViewModel
         return false;
     }
 
-    private static bool IsCrashLoggerDirectFaultActionable(AnalysisSummary summary)
-    {
-        return !summary.CrashLoggerPairingAmbiguous && (summary.HasCrashLoggerFrameEligibilityMetadata
-            ? summary.CrashLoggerDirectFaultEligible
-            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerDirectFaultModule));
-    }
+    private static bool IsCrashLoggerDirectFaultActionable(AnalysisSummary summary) =>
+        IsUsableFrame(summary, summary.CrashLoggerDirectFaultEligible, summary.CrashLoggerDirectFaultModule);
 
-    private static bool IsCrashLoggerFirstActionableProbableActionable(AnalysisSummary summary)
-    {
-        return !summary.CrashLoggerPairingAmbiguous && (summary.HasCrashLoggerFrameEligibilityMetadata
-            ? summary.CrashLoggerFirstActionableProbableEligible
-            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerFirstActionableProbableModule));
-    }
+    private static bool IsCrashLoggerFirstActionableProbableActionable(AnalysisSummary summary) =>
+        IsUsableFrame(summary, summary.CrashLoggerFirstActionableProbableEligible, summary.CrashLoggerFirstActionableProbableModule);
 
-    private static bool IsCrashLoggerProbableStreakActionable(AnalysisSummary summary)
+    private static bool IsCrashLoggerProbableStreakActionable(AnalysisSummary summary) =>
+        IsUsableFrame(summary, summary.CrashLoggerProbableStreakEligible, summary.CrashLoggerProbableStreakModule);
+
+    private static bool IsUsableFrame(AnalysisSummary summary, bool eligible, string module)
     {
-        return !summary.CrashLoggerPairingAmbiguous && (summary.HasCrashLoggerFrameEligibilityMetadata
-            ? summary.CrashLoggerProbableStreakEligible
-            : LegacyCrashLoggerFrameCandidateMatches(summary, summary.CrashLoggerProbableStreakModule));
+        if (summary.CrashLoggerPairingAmbiguous || (summary.HasCrashLoggerFrameEligibilityMetadata && !eligible))
+            return false;
+        // A raw frame can be eligible but absent from the final selection.
+        return (!summary.HasExplicitCandidateRows && summary.HasCrashLoggerFrameEligibilityMetadata) ||
+               LegacyCrashLoggerFrameCandidateMatches(summary, module);
     }
 
     private static bool LegacyCrashLoggerFrameCandidateMatches(AnalysisSummary summary, string rawModule)

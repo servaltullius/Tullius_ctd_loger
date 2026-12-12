@@ -1419,6 +1419,71 @@ void TestCrashHistorySameDumpIsIdempotent()
     "Current dump must be excluded before history_repeat evidence is calculated.");
 }
 
+void TestHistoryCopiesAndRecaptures()
+{
+  const auto key = [](char content, char modified) {
+    return std::string(64, content) + ".0000000000001000." + std::string(16, modified);
+  };
+  CrashHistoryEntry original{};
+  original.timestamp_utc = "2026-07-20T01:00:00Z";
+  original.dump_identity_key = key('a', '1');
+  original.dump_file = "original.dmp";
+  original.root_incident_id = "crash_20260720_100000_000_pid42";
+  original.bucket_key = "first";
+  original.loading_save_key = "save";
+  original.capture_unix = 100;
+  auto copy = original;
+  copy.dump_file = "renamed.dmp";
+  copy.dump_identity_key = key('a', '2');
+  copy.timestamp_utc = "2026-07-20T02:00:00Z";
+  copy.root_incident_id.clear();
+  copy.bucket_key = "refreshed";
+  CrashHistory history;
+  history.AddEntry(original);
+  history.AddEntry(copy);
+  assert(history.Size() == 1);
+  assert(history.GetBucketStats("refreshed").first_seen == original.timestamp_utc);
+  assert(history.RemoveEntriesForDumpFile(original.dump_file, key('a', '3')) == 1);
+
+  auto recaptured = original;
+  recaptured.dump_file = "richer.dmp";
+  recaptured.dump_identity_key = key('b', '3');
+  recaptured.is_recapture = true;
+  recaptured.capture_unix = 110;
+  recaptured.bucket_key = "richer";
+  for (bool originalFirst : {true, false}) {
+    CrashHistory pair;
+    const auto& a = originalFirst ? original : recaptured;
+    const auto& b = originalFirst ? recaptured : original;
+    pair.AddEntry(a);
+    skydiag::dump_tool::SaveLoadCrashQuery query{};
+    query.save_key = "save";
+    query.capture_unix = 120;
+    query.dump_file = b.dump_file;
+    query.dump_identity_key = b.dump_identity_key;
+    query.root_incident_id = b.root_incident_id;
+    query.is_recapture = b.is_recapture;
+    assert(pair.GetSaveLoadCrashStats(query).count == 0);
+    auto prior = pair;
+    assert(prior.RemoveEntriesForDumpFile(b.dump_file, b.dump_identity_key, b.root_incident_id, b.is_recapture) == 1);
+    pair.AddEntry(b);
+    pair.AddEntry(copy);
+    assert(pair.Size() == 1 && pair.GetBucketStats("richer").count == 1);
+    assert(pair.SaveLoadHistoryFingerprint(std::string(64, 'a')) == "0000000000000000");
+    assert(pair.SaveLoadHistoryFingerprint(std::string(64, 'b')) == "0000000000000000");
+    assert(pair.RemoveEntriesForDumpFile(copy.dump_file, key('a', '5')) == 1);
+  }
+
+  auto other = original;
+  other.dump_identity_key = key('c', '2');
+  history.AddEntry(original);
+  history.AddEntry(other);  // two originals with different bytes are not a verified recapture pair
+  assert(history.Size() == 2);
+  recaptured.root_incident_id = "crash_20260720_100000_000_pid43";
+  history.AddEntry(recaptured);
+  assert(history.Size() == 3);
+}
+
 void TestCrashHistorySameStemIdentityIsolation()
 {
   CrashHistory history;
@@ -2255,6 +2320,7 @@ int main()
   TestCrashHistoryCandidateKeyVersionMigration();
   TestCrashHistorySameDumpIsIdempotent();
   TestCrashHistorySameStemIdentityIsolation();
+  TestHistoryCopiesAndRecaptures();
   TestCrashHistorySaveLoadStats();
   TestSaveLoadHistoryFingerprint();
   TestCrashHistoryLoadSaysWhy();

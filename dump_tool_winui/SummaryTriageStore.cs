@@ -4,6 +4,40 @@ using System.Text.Json.Nodes;
 
 namespace SkyrimDiagDumpToolWinUI;
 
+// Only an explicit Save commits a review. Keep edits in this window while
+// analysis refreshes, keyed by dump identity so equal stems never share notes.
+internal sealed class TriageDrafts
+{
+    private readonly Dictionary<DumpIdentityContract, TriageReview> _drafts = new();
+
+    private static bool SameEditorValues(TriageReview a, TriageReview b) =>
+        a.ReviewStatus == b.ReviewStatus && a.Verdict == b.Verdict &&
+        a.ActualCause == b.ActualCause && a.GroundTruthMod == b.GroundTruthMod && a.Notes == b.Notes;
+
+    public void Capture(AnalysisSummary summary, TriageReview editor)
+    {
+        if (!summary.DumpIdentity.IsValid)
+            return;
+        if (SameEditorValues(summary.Triage, editor))
+            _drafts.Remove(summary.DumpIdentity);
+        else
+            _drafts[summary.DumpIdentity] = editor;
+    }
+
+    public TriageReview ForEditor(AnalysisSummary summary)
+    {
+        if (_drafts.TryGetValue(summary.DumpIdentity, out var draft) && !SameEditorValues(summary.Triage, draft))
+            return draft;
+        return summary.Triage;
+    }
+
+    public void Saved(DumpIdentityContract identity, TriageReview submitted)
+    {
+        if (_drafts.TryGetValue(identity, out var draft) && SameEditorValues(submitted, draft))
+            _drafts.Remove(identity);
+    }
+}
+
 internal static class SummaryTriageStore
 {
     public static Task<TriageReview> SaveAsync(

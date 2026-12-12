@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkyrimDiagDumpToolWinUI;
 
-internal static class Program
+internal static partial class Program
 {
     private static async Task<int> Main()
     {
@@ -347,6 +347,9 @@ internal static class Program
 
             await CheckReanalysisByAnalyzerVersion(root, identityA);
             await CheckSavedAnalysisSelection(root, dumpA, identityA, identityB);
+            await CheckAnalysisInputs(root);
+            await CheckVerifiedArtifacts(root, dumpA, identityA, identityB);
+            await CheckHelperAnalysisOptions();
             await CheckSaveLoadHistoryFingerprint(root, identityA);
             CheckIniTextDecoding();
             CheckLegacyLayoutFlags();
@@ -363,6 +366,7 @@ internal static class Program
             await CheckDumpIdentityReuseAndSharedRead(root);
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
             await CheckProcessExitPresentation(root);
+            await CheckOtherProcessPresentation(root);
             await CheckMainThreadWaiterPresentation(root, identityA);
             CheckPlainDetails(root, identityA);
 
@@ -497,6 +501,10 @@ internal static class Program
     // reads the same file), and a summary keeps the one it was judged on.
     private static async Task CheckSaveLoadHistoryFingerprint(string root, DumpIdentityContract identity)
     {
+        using var linked = JsonDocument.Parse("""{"entries":[{"dump_identity_key":"bbb.size.time","related_dump_keys":["aaa.size.time"],"loading_save_key":"save"}]}""");
+        Require(SaveLoadHistoryFingerprint.ComputeFrom(linked.RootElement, "aaa") == "0000000000000000" &&
+                SaveLoadHistoryFingerprint.ComputeFrom(linked.RootElement, "ccc") != "0000000000000000",
+            "a recapture does not count as earlier history for its own original");
         var fixture = Path.Combine(
             Directory.GetCurrentDirectory(), "tests", "data", "save_load_history", "crash_history.json");
         Require(File.Exists(fixture), "the shared crash_history.json fixture is found from the repository root");
@@ -894,25 +902,44 @@ internal static class Program
         Directory.CreateDirectory(dir);
         var directLog = Path.Combine(dir, "crash-2026-11-20-01-00-00.log");
         await File.WriteAllTextAsync(directLog, "Skyrim SSE v1.6.1170");
+        var digest = HashFile(directLog);
 
         Require(
             string.Equals(
-                MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, null, null),
+                MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, null, null, digest),
                 directLog,
                 StringComparison.OrdinalIgnoreCase),
             "unredacted existing Crash Logger log path must resolve directly");
         Require(
             string.Equals(
-                MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\crash-2026-11-20-01-00-00.log", null, dir),
+                MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\crash-2026-11-20-01-00-00.log", null, dir, digest),
                 directLog,
                 StringComparison.OrdinalIgnoreCase),
             "redacted Crash Logger log path must resolve by filename in outDir");
         Require(
-            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\missing-crash.log", null, dir) is null,
+            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\missing-crash.log", null, dir, digest) is null,
             "missing Crash Logger log must resolve to null");
         Require(
-            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\..", null, dir) is null,
+            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\..", null, dir, digest) is null,
             "traversal filename must resolve to null");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, null, null, null) is null,
+            "older summaries without a log digest do not establish which original to open");
+        var outDir = Path.Combine(root, "same-name");
+        Directory.CreateDirectory(outDir);
+        var other = Path.Combine(outDir, Path.GetFileName(directLog));
+        await File.WriteAllTextAsync(other, "OtherFile.esp");
+        var redacted = "<redacted>\\" + Path.GetFileName(directLog);
+        var dump = Path.Combine(dir, "fixture.dmp");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, digest) == directLog,
+            "the analyzed input wins over an unrelated same-name output");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, HashFile(other)) == other,
+            "the digest, not directory order, chooses the original");
+        await File.WriteAllTextAsync(directLog, "Replaced log");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, digest) is null &&
+                MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, dump, outDir, digest) is null,
+            "replacing an original invalidates both redacted and absolute links");
+        using var afterReplacement = AnalysisFiles.OpenVerified(directLog, digest, CancellationToken.None);
+        Require(afterReplacement is null, "the click-time check must reject a replacement after rendering");
     }
 
     private static async Task CheckCrashLoggerLogPathExtensions(string root)
@@ -925,25 +952,32 @@ internal static class Program
         await File.WriteAllTextAsync(batchPath, "fixture");
         await File.WriteAllTextAsync(logPath, "Skyrim SSE v1.6.1170");
 
-        async Task<string?> ResolveSummaryLogPath(string path)
+        async Task<string?> ResolveSummaryLogPath(string path, string expectedPath)
         {
             var summary = new JsonObject
             {
-                ["crash_logger"] = new JsonObject { ["log_path"] = path },
+                ["crash_logger"] = new JsonObject { ["log_path"] = path, ["log_sha256"] = HashFile(expectedPath) },
             };
             await File.WriteAllTextAsync(summaryPath, summary.ToJsonString());
             var loaded = AnalysisSummary.LoadFromSummaryFile(summaryPath);
-            return MainWindowViewModel.ResolveCrashLoggerLogPath(loaded.CrashLoggerLogPath, null, dir);
+            return MainWindowViewModel.ResolveCrashLoggerLogPath(loaded.CrashLoggerLogPath, null, dir, loaded.CrashLoggerLogSha256);
         }
 
-        Require(await ResolveSummaryLogPath(batchPath) is null, "summary must reject an existing .bat path");
+        Require(await ResolveSummaryLogPath(batchPath, batchPath) is null, "summary must reject an existing .bat path");
         Require(
-            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(batchPath)) is null,
+            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(batchPath), batchPath) is null,
             "summary must reject a matching .bat candidate in outDir");
-        Require(await ResolveSummaryLogPath(logPath) == logPath, "summary must accept an existing uppercase .LOG path");
+        Require(await ResolveSummaryLogPath(logPath, logPath) == logPath, "summary must accept an existing uppercase .LOG path");
         Require(
-            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(logPath)) == logPath,
+            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(logPath), logPath) == logPath,
             "summary must accept a matching uppercase .LOG candidate in outDir");
+        var textLog = Path.Combine(dir, "crash.txt");
+        await File.WriteAllTextAsync(textLog, "CrashLoggerSSE v1\nCrash time: local", System.Text.Encoding.UTF8);
+        Require(await ResolveSummaryLogPath("<redacted>\\crash.txt", textLog) == textLog &&
+                await ResolveSummaryLogPath(textLog, textLog) == textLog,
+            "verified .txt reports are valid, including a UTF-8 BOM in the digest");
+        Require(await ResolveSummaryLogPath("<redacted>\\crash.txt", logPath) is null,
+            "a sibling .LOG never substitutes for a differently hashed .txt");
     }
 
     private static async Task CheckSecondFaultAndHelperLogResolution(string root)
@@ -1144,6 +1178,34 @@ internal static class Program
         foreach (var cachedDump in cachedDumps)
         {
             Require(!discoveredPaths.Contains(cachedDump), $"recent-dump discovery must skip {cachedDump}");
+        }
+    }
+
+    private static async Task CheckOtherProcessPresentation(string root)
+    {
+        var dir = Path.Combine(root, "other_process");
+        Directory.CreateDirectory(dir);
+        var dump = Path.Combine(dir, "SkyrimDiag_Crash_20261204_035540_780.dmp");
+        await File.WriteAllBytesAsync(dump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        var identity = await DumpIdentityContract.ComputeAsync(dump, CancellationToken.None);
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        node["analysis"]!["target_status"] = "other";
+        node["quick_answer"] = new JsonObject
+        {
+            ["kind"] = "other_process", ["case"] = "other_process",
+            ["headline"] = "Example.exe", ["action"] = "Check the dump source."
+        };
+        var path = NativeAnalyzerBridge.ResolveSummaryPath(dump, dir);
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        foreach (var korean in new[] { false, true })
+        {
+            var vm = new MainWindowViewModel(isKorean: korean) { CurrentDumpPath = dump };
+            vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            Require(vm.IncidentHeading.Kind == "other_process" && vm.QuickAnswerModFile.Length == 0 &&
+                vm.Suspects.Count == 0 && vm.ModNameText.Length == 0 && !vm.ShowCorrelationBadge,
+                "a non-game executable is not a mod candidate");
+            foreach (var text in new[] { vm.BuildCommunityShareText(), vm.BuildSummaryClipboardText() })
+                Require(text!.Contains("Example.exe") && !text.Contains("CTD"), "share the process warning");
         }
     }
 

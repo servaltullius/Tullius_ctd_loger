@@ -418,8 +418,11 @@ inline ChildProcess LaunchSleepingChildProcess()
   ChildProcess child{};
   STARTUPINFOW si{};
   si.cb = sizeof(si);
-  std::wstring commandLine = L"cmd.exe /c ping -n 30 127.0.0.1 >nul";
   const auto applicationPath = GetCmdExePath();
+  // cmd can drop an inherited PATH longer than 8191 characters. Resolve
+  // both test executables from the same system directory in that case too.
+  const auto ping = std::filesystem::path(applicationPath).parent_path() / L"ping.exe";
+  std::wstring commandLine = L"cmd.exe /d /s /c \"\"" + ping.wstring() + L"\" -n 30 127.0.0.1 >nul\"";
   const BOOL ok = CreateProcessW(
     applicationPath.c_str(),
     commandLine.data(),

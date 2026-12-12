@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Windows.h>
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,7 +26,8 @@ bool CaptureWct(
   std::uint32_t pid,
   const volatile std::uint32_t* captureStateFlags,
   nlohmann::json& out,
-  std::wstring* err);
+  std::wstring* err,
+  HANDLE crashEvent = nullptr);
 
 // Whether a CaptureWct result has a thread whose wait chain is a cycle (a deadlock).
 bool WctHasCycle(const nlohmann::json& wct);

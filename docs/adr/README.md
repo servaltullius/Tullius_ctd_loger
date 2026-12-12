@@ -49,3 +49,5 @@ ADR index:
 - `0044-crash-logger-freeze-dump-exceptions.md`
 - `0045-crash-logger-own-thread-faults.md`
 - `0046-heap-rw-lock-deadlocks.md`
+- `0047-candidate-rows.md`
+- `0048-capture-identity-and-reuse.md`

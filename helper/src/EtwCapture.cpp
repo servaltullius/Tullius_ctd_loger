@@ -1,4 +1,5 @@
 #include "EtwCapture.h"
+#include "SkyrimDiagHelperProgress.h"
 
 #include <Windows.h>
 
@@ -233,6 +234,7 @@ bool StartEtwCaptureWithProfile(
   std::wstring_view profile,
   std::wstring* err)
 {
+  const skydiag::progress::ScopedStage progressStage(skydiag::progress::Stage::Trace);
   const std::wstring wprExe = ResolveEtwWprExecutablePath(cfg).wstring();
   const std::wstring effectiveProfile = profile.empty() ? L"GeneralProfile" : std::wstring(profile);
   std::wstring cmd = QuoteArg(wprExe) + L" -start " + QuoteArg(effectiveProfile) + L" -filemode";
@@ -297,6 +299,7 @@ bool StopEtwCaptureToPath(
     return false;
   }
 
+  const skydiag::progress::ScopedStage progressStage(skydiag::progress::Stage::Trace);
   const std::wstring wprExe = ResolveEtwWprExecutablePath(cfg).wstring();
   std::wstring cmd = QuoteArg(wprExe) + L" -stop " + QuoteArg(skydiag::PlainPath(etlPath).wstring());
   if (!RunHiddenProcessAndWait(
@@ -315,6 +318,7 @@ bool CancelEtwCapture(
   const std::filesystem::path& outBase,
   std::wstring* err)
 {
+  const skydiag::progress::ScopedStage progressStage(skydiag::progress::Stage::Trace);
   const std::wstring wprExe = ResolveEtwWprExecutablePath(cfg).wstring();
   std::wstring cmd = QuoteArg(wprExe) + L" -cancel";
   return RunHiddenProcessAndWait(wprExe, std::move(cmd), outBase, EtwTimeoutMs(cfg), err);

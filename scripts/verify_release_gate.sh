@@ -138,6 +138,7 @@ else
     "dump_tool/CMakeLists.txt"
     "dump_tool_winui/SkyrimDiagDumpToolWinUI.csproj"
     "dump_tool_winui/app.manifest.in"
+    "scripts/build-path.cmd"
     "scripts/build-win.cmd"
     "scripts/build-winui.cmd"
     "scripts/generate_winui_manifest.py"
@@ -148,6 +149,7 @@ else
     "scripts/write_analyzer_build.py"
     "scripts/write_build_provenance.py"
     "scripts/analyze_bucket_quality.py"
+    "scripts/candidate_rows.py"
     "scripts/verify_release_gate.sh"
     "tests/CMakeLists.txt"
     "tests/minidump_fixture_writer.cpp"
@@ -265,6 +267,7 @@ if [[ -n "${QUALITY_CORPUS}" ]]; then
   mkdir -p "$(dirname "${QUALITY_REPORT}")"
   "${PYTHON_BIN}" "${REPO_ROOT}/scripts/analyze_bucket_quality.py" \
     --root "${QUALITY_CORPUS}" \
+    --require-current-incidents \
     --out-json "${QUALITY_REPORT}" \
     --min-ground-truth "${SKYDIAG_QUALITY_MIN_GROUND_TRUTH}" \
     --min-high-confidence-predictions "${SKYDIAG_QUALITY_MIN_HIGH_CONFIDENCE_PREDICTIONS}" \

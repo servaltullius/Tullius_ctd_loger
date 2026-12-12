@@ -22,7 +22,7 @@ internal sealed partial class MainWindowViewModel
     private void PopulatePlainChecks(AnalysisSummary summary)
     {
         PlainCheckItems.Clear();
-        if (IncidentHeading.Kind is "clean_exit" or "forced_close" or "slow_shutdown" or "snapshot")
+        if (IncidentHeading.Kind is "other_process" or "clean_exit" or "forced_close" or "slow_shutdown" or "snapshot")
         {
             return;
         }
@@ -160,7 +160,12 @@ internal sealed partial class MainWindowViewModel
 
     private void PopulateRecaptureContext(AnalysisSummary summary)
     {
-        if (!summary.HasRecaptureEvaluation || !summary.RecaptureTriggered)
+        var status = summary.RecaptureStatus;
+        var reason = summary.RecaptureStatusReason;
+        // A legacy "triggered" is a policy decision, even if the target
+        // profile has a name. Show a file only for a confirmed publication.
+        if (!summary.HasRecaptureEvaluation || reason is "disabled" or "no_weak_signal"
+            || (status.Length == 0 && !summary.RecaptureTriggered))
         {
             ShowRecaptureContext = false;
             RecaptureContextTitle = string.Empty;
@@ -168,13 +173,54 @@ internal sealed partial class MainWindowViewModel
             return;
         }
 
+        var dump = summary.RecaptureDump;
+        var written = status == "written" && summary.RecaptureWritten && dump.Length > 4
+            && dump.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase)
+            && dump.IndexOfAny(['/', '\\', ':', '\r', '\n']) < 0;
         ShowRecaptureContext = true;
-        RecaptureContextTitle = T("Recapture context", "재수집 문맥");
+        RecaptureContextTitle = status switch
+        {
+            "written" when written => T("Recapture saved", "재수집 덤프 저장 완료"),
+            "failed" => T("Recapture failed", "재수집 저장 실패"),
+            "skipped" => T("Recapture skipped", "재수집 건너뜀"),
+            "writing" => T("Recapture was in progress", "분석 시점에 재수집 진행 중"),
+            "pending" => T("Recapture decision pending", "분석 시점에 재수집 판정 대기 중"),
+            _ => T("Recapture not confirmed", "재수집 저장 여부 미확인"),
+        };
 
         var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(summary.RecaptureTargetProfile))
+        if (written)
         {
-            parts.Add("target_profile=" + summary.RecaptureTargetProfile);
+            parts.Add(dump);
+        }
+        else
+        {
+            parts.Add(reason switch
+            {
+                "freeze_recapture_unsupported" or "single_observation_below_threshold" =>
+                    T("Manual and freeze captures take one snapshot. Automatic recapture is unavailable.",
+                      "수동 캡처와 프리징 캡처는 한 번만 저장하며 자동 재수집을 지원하지 않습니다."),
+                "analysis_disabled" => T("Automatic analysis is disabled.", "자동 분석이 꺼져 있습니다."),
+                "process_exited" => T("The game had already closed.", "게임 프로세스가 이미 종료됐습니다."),
+                "new_crash" or "superseded" => T("Another crash took priority.", "새 크래시를 먼저 처리했습니다."),
+                "below_threshold" => T("Too few repeat incidents.", "반복 발생 횟수가 기준에 미달했습니다."),
+                "already_full" => T("This capture already includes full memory.", "이미 전체 메모리를 수집했습니다."),
+                "forced_close" => T("The game was closed by force.", "게임이 강제로 종료됐습니다."),
+                "analysis_timeout" => T("The recapture window expired.", "재수집 대기 시간이 지났습니다."),
+                "dump_write_failed" => T("The helper could not save the additional dump.", "헬퍼가 추가 덤프를 저장하지 못했습니다."),
+                "awaiting_analysis" or "requested" => T("Check the incident record for the final result.", "최종 결과는 사건 기록에서 확인하세요."),
+                "legacy_decision" or "incomplete_record" or "" =>
+                    T("The record does not confirm an additional file.", "기록만으로는 추가 파일의 저장 여부를 확인할 수 없습니다."),
+                _ => reason,
+            });
+            if (summary.RecaptureWriteError != 0)
+            {
+                parts.Add("Win32 " + summary.RecaptureWriteError);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(summary.RecaptureTargetProfile) && summary.RecaptureTargetProfile != "none")
+        {
+            parts.Add(T("Profile ", "프로필 ") + summary.RecaptureTargetProfile);
         }
 
         if (summary.RecaptureEscalationLevel > 0)
@@ -192,9 +238,7 @@ internal sealed partial class MainWindowViewModel
             parts.Add("kind=" + summary.RecaptureKind);
         }
 
-        RecaptureContextDetails = parts.Count == 0
-            ? T("Additional capture context is available.", "추가 캡처 문맥이 있습니다.")
-            : string.Join(" | ", parts);
+        RecaptureContextDetails = string.Join(" | ", parts);
     }
 
     private const string RecommendationGroupImmediate = "immediate";

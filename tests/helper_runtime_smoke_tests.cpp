@@ -1,5 +1,6 @@
 #include <Windows.h>
 
+#include <DbgHelp.h>
 #include <shellapi.h>
 
 #include <atomic>
@@ -17,15 +18,18 @@
 
 #include "CrashCapture.h"
 #include "CrashEtwCapture.h"
+#include "HangCaptureInternal.h"
 #include "HelperCommon.h"
 #include "HelperLog.h"
 #include "HelperMainInternal.h"
 #include "HelperRuntimeTestUtils.h"
 #include "HookPageRecord.h"
+#include "ManualCapture.h"
 #include "PendingCrashAnalysis.h"
 #include "ProcessUtil.h"
 #include "RetentionWorker.h"
 #include "SkyrimDiagLongPath.h"
+#include "SkyrimDiagProtocol.h"
 
 using skydiag::helper::HelperConfig;
 using skydiag::helper::internal::ClearLog;
@@ -75,7 +79,7 @@ void AddHeartbeatNamingMainThread(skydiag::SharedLayout* shared, std::uint32_t m
   shared->header.write_index = shared->header.write_index + 1u;
 }
 
-void CheckCrashArtifactsAreWritten(const std::filesystem::path& outBase)
+void CheckCrashArtifactsAreWritten(const std::filesystem::path& outBase, bool duringManualCapture = false)
 {
   ClearLog(outBase);
 
@@ -92,13 +96,30 @@ void CheckCrashArtifactsAreWritten(const std::filesystem::path& outBase)
   shared->header.crash.context = faultingContext;
 
   auto proc = parkedGame.Attach(shared.get());
-  proc.crashEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+  proc.crashEvent = CreateEventW(nullptr, TRUE, duringManualCapture ? FALSE : TRUE, nullptr);
   Require(proc.crashEvent != nullptr, "CreateEventW failed");
 
   HelperConfig cfg = MakeTestConfig();
   cfg.autoOpenViewerOnCrash = false;
   cfg.autoAnalyzeDump = false;
   cfg.enableIncidentManifest = true;
+
+  if (duringManualCapture) {
+    // Publish only after the manual path has begun. A write already in
+    // progress may finish, but it must never acknowledge the crash signal.
+    const auto log = outBase / L"SkyrimDiagHelper.log";
+    std::jthread publish([&] {
+      const auto deadline = GetTickCount64() + 10000u;
+      while (!FileExists(log) && GetTickCount64() < deadline) {
+        Sleep(1);
+      }
+      SetEvent(proc.crashEvent);
+    });
+    skydiag::helper::internal::DoManualCapture(cfg, proc, outBase, {}, 600u, L"crash priority test");
+    publish.join();
+    AssertContains(ReadAllTextUtf8(log), "Manual capture triggered", "The manual path started first");
+    Require(WaitForSingleObject(proc.crashEvent, 0) == WAIT_OBJECT_0, "The new crash still awaits its own capture");
+  }
 
   CrashCaptureState crashState{};
   PendingCrashEtwCapture pendingCrashEtw{};
@@ -151,8 +172,193 @@ void CheckCrashArtifactsAreWritten(const std::filesystem::path& outBase)
 void TestHandleCrashEventTick_WritesCrashArtifacts()
 {
   const auto outBase = MakeTempDir(L"skydiag_helper_runtime_smoke");
-  CheckCrashArtifactsAreWritten(outBase);
+  CheckCrashArtifactsAreWritten(outBase, /*duringManualCapture=*/true);
   std::filesystem::remove_all(outBase);
+}
+
+void TestHangRetryAndInterruption()
+{
+  using namespace skydiag::helper::internal;
+  const ParkedGame game;
+  auto shared = MakeSharedLayout();
+  auto proc = game.Attach(shared.get());
+  proc.crashEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  Require(proc.crashEvent, "Create the crash event");
+  auto cfg = MakeTestConfig();
+  cfg.dumpMode = skydiag::helper::DumpMode::kMini;
+  cfg.suppressHangWhenNotForeground = false;
+  const auto dir = MakeTempDir(L"skydiag_hang_retry");
+  const std::wstring ts = L"20261211_120000_001";
+  const auto blocked = dir / (L"SkyrimDiag_Hang_" + ts + L".dmp");
+  Require(std::filesystem::create_directory(blocked), "Block the dump with a directory");
+  skydiag::helper::HangDecision decision{};
+  decision.isHang = true;
+  decision.secondsSinceHeartbeat = 85.0;
+  decision.thresholdSec = 10u;
+  skydiag::helper::LoadStats loads;
+  auto threshold = cfg.hangThresholdLoadingSec;
+  auto tick = [&](HangCaptureState& state) {
+    HandleHangTick(cfg, proc, dir, &loads, dir / L"loads.json", &threshold, 0u, nullptr, &state);
+  };
+  auto attempt = [&](HangCaptureState& state) {
+    ExecuteConfirmedHangCapture(cfg, proc, dir, decision, 0u, nullptr, &state, ts);
+  };
+
+  HangCaptureState failed{};
+  attempt(failed);
+  Require(!failed.hangCapturedThisEpisode && failed.hangCaptureFailedThisEpisode &&
+    failed.hangDumpAttempts == 1u && failed.nextHangRetryTick64, "A failed first write schedules a retry");
+  tick(failed);
+  Require(failed.hangDumpAttempts == 1u, "A normal tick during cooldown does not try again");
+  const auto log = ReadAllTextUtf8(dir / "SkyrimDiagHelper.log");
+  AssertContains(log, "attempt=1, win32_error=", "The failure identifies the error and attempt");
+  AssertContains(log, "wct_", "The first captured wait summary survives the failed dump");
+
+  auto stopped = failed;
+  stopped.gameQuitRequested = true;
+  stopped.nextHangRetryTick64 = 1u;
+  tick(stopped);
+  Require(!stopped.nextHangRetryTick64 && stopped.hangDumpAttempts == 1u, "No retry after a quit request");
+  stopped = failed;
+  stopped.nextHangRetryTick64 = 1u;
+  SetEvent(proc.crashEvent);
+  tick(stopped);
+  Require(!stopped.nextHangRetryTick64 && stopped.hangDumpAttempts == 1u &&
+    WaitForSingleObject(proc.crashEvent, 0) == WAIT_OBJECT_0, "The crash cancels retries without consuming the signal");
+  ResetEvent(proc.crashEvent);
+
+  auto exhausted = failed;
+  for (unsigned i = 1; i < kMaxHangDumpAttempts; ++i) {
+    attempt(exhausted);
+  }
+  Require(!exhausted.nextHangRetryTick64 && exhausted.hangDumpAttempts == kMaxHangDumpAttempts,
+    "Persistent write failures stop after the attempt limit");
+  Require(std::filesystem::remove(blocked), "Restore the temporary dump path");
+  tick(exhausted);
+  Require(exhausted.hangDumpAttempts == kMaxHangDumpAttempts && !exhausted.hangCapturedThisEpisode,
+    "Restoring the path after exhaustion cannot restart an unlimited loop");
+  failed.nextHangRetryTick64 = 1u;
+  tick(failed);
+  tick(failed);
+  Require(failed.hangDumpAttempts == 2u && failed.hangCapturedThisEpisode && !failed.hangCaptureFailedThisEpisode,
+    "A successful retry ends this episode");
+  ShutdownRetentionWorker();
+  FindSingleFileByPrefix(dir, L"SkyrimDiag_Hang_", L".dmp");
+  FindSingleFileByPrefix(dir, L"SkyrimDiag_Incident_Hang_", L".json");
+  LARGE_INTEGER now{};
+  QueryPerformanceCounter(&now);
+  shared->header.last_heartbeat_qpc = now.QuadPart;
+  tick(exhausted);
+  Require(!exhausted.hangDumpAttempts && !exhausted.hangCaptureFailedThisEpisode,
+    "A recovered heartbeat clears the retry budget");
+  CloseAttachedProcess(&proc);
+  std::filesystem::remove_all(dir);
+}
+
+void TestManualInputHonorsPendingCrashAndDebounce()
+{
+  using namespace skydiag::helper::internal;
+  const auto dir = MakeTempDir(L"skydiag_hotkey_priority");
+  const ParkedGame game;
+  auto shared = MakeSharedLayout();
+  auto proc = game.Attach(shared.get());
+  proc.crashEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+  Require(proc.crashEvent, "Create a pending manual-reset crash event");
+  auto cfg = MakeTestConfig();
+  cfg.dumpMode = skydiag::helper::DumpMode::kMini;
+  skydiag::helper::LoadStats loads;
+  MSG msg{};
+  PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+  const auto press = [&] {
+    Require(PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, kHotkeyId, 0) != FALSE, "Queue the manual hotkey");
+  };
+  press();
+  PumpManualCaptureInputs(cfg, proc, dir, &loads, cfg.hangThresholdLoadingSec);
+  Require(WaitForSingleObject(proc.crashEvent, 0) == WAIT_OBJECT_0 && std::filesystem::is_empty(dir),
+    "A pending crash preempts the hotkey without starting a dump or resetting the signal");
+  ResetEvent(proc.crashEvent);
+  press();
+  press();
+  PumpManualCaptureInputs(cfg, proc, dir, &loads, cfg.hangThresholdLoadingSec);
+  ShutdownRetentionWorker();
+  FindSingleFileByPrefix(dir, L"SkyrimDiag_Manual_", L".dmp");
+  FindSingleFileByPrefix(dir, L"SkyrimDiag_Incident_Manual_", L".json");
+  CloseAttachedProcess(&proc);
+  std::filesystem::remove_all(dir);
+}
+
+// A prior sidecar (even one still open) reserves its timestamp. Block the
+// next sidecar with a directory to exercise the actual write failure too.
+void TestFreezeSidecarFailuresKeepTheDump()
+{
+  using namespace skydiag::helper::internal;
+  const ParkedGame game;
+  auto shared = MakeSharedLayout();
+  auto proc = game.Attach(shared.get());
+  auto cfg = MakeTestConfig();
+  cfg.dumpMode = skydiag::helper::DumpMode::kMini;
+  const std::wstring ts = L"20261210_120000_001";
+  for (const bool manual : {false, true}) {
+    for (const bool blockWct : {false, true}) {
+      const auto dir = MakeTempDir(L"skydiag_freeze_sidecars");
+      ClearLog(dir);
+      const std::wstring chosen = manual ? L"20261210_120000_002" : ts;
+      const auto wct = dir / ((manual ? L"SkyrimDiag_WCT_Manual_" : L"SkyrimDiag_WCT_") + chosen + L".json");
+      const auto incident = dir / ((manual ? L"SkyrimDiag_Incident_Manual_" : L"SkyrimDiag_Incident_Hang_") + chosen + L".json");
+      const auto& blocked = blockWct ? wct : incident;
+      Require(std::filesystem::create_directory(blocked), "Block the sidecar path with a directory");
+      const auto previous = dir / ((blockWct ? L"SkyrimDiag_WCT_Manual_" : L"SkyrimDiag_Incident_Manual_") + ts + L".json");
+      skydiag::UniqueHandle lock;
+      if (manual) {
+        WriteAllTextUtf8(previous, "previous capture");
+        lock.reset(CreateFileW(previous.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        Require(lock.get() != INVALID_HANDLE_VALUE, "Lock the prior sidecar against replacement");
+        DoManualCapture(cfg, proc, dir, {}, 600u, L"sidecar test", ts);
+      } else {
+        skydiag::helper::HangDecision decision{};
+        decision.isHang = true;
+        decision.secondsSinceHeartbeat = 15.0;
+        decision.thresholdSec = 10u;
+        HangCaptureState state{};
+        ExecuteConfirmedHangCapture(cfg, proc, dir, decision, 0u, nullptr, &state, ts);
+        Require(state.hangCapturedThisEpisode && !state.hangCaptureFailedThisEpisode, "The hang dump succeeded");
+      }
+      ShutdownRetentionWorker();
+      lock.reset();
+      Require(std::filesystem::is_directory(blocked), "The blocked sidecar stays untouched");
+      if (manual) {
+        Require(ReadAllTextUtf8(previous) == "previous capture", "The earlier sidecar stays untouched");
+      }
+      const auto dump = FindSingleFileByPrefix(dir, manual ? L"SkyrimDiag_Manual_" : L"SkyrimDiag_Hang_", L".dmp");
+      auto bytes = ReadAllTextUtf8(dump);
+      PMINIDUMP_DIRECTORY directory = nullptr;
+      void* stream = nullptr;
+      ULONG size = 0;
+      Require(MiniDumpReadDumpStream(bytes.data(), skydiag::protocol::kMinidumpUserStream_WctJson,
+        &directory, &stream, &size) && stream && size > 0, "The dump still contains a WCT stream");
+      const std::string embedded(static_cast<const char*>(stream), size);
+      Require(nlohmann::json::parse(embedded).at("capture").at("kind") == (manual ? "manual" : "hang"),
+        "The WCT stream describes this capture");
+      const auto log = ReadAllTextUtf8(dir / "SkyrimDiagHelper.log");
+      AssertContains(log, manual ? "Manual dump written: " : "Hang dump written: ", "Dump success is logged");
+      AssertContains(log, (blockWct ? "WCT write failed: " : "Incident manifest write failed: ") +
+        WideToUtf8(blocked.wstring()), "The failure names the blocked path");
+      Require(log.find(blockWct ? "WCT written:" : "Incident manifest written:") == std::string::npos,
+        "A failed sidecar is never reported as written");
+      if (blockWct) {
+        const auto manifest = nlohmann::json::parse(ReadAllTextUtf8(incident));
+        Require(manifest.at("artifacts").at("wct") == "" &&
+          manifest.at("artifacts").at("dump") == WideToUtf8(dump.filename().wstring()),
+          "Only the successfully written dump is referenced");
+        AssertContains(log, "Incident manifest written: ", "Manifest success is logged");
+      } else {
+        Require(ReadAllTextUtf8(wct) == embedded, "The WCT file matches the stream even if the manifest failed");
+        AssertContains(log, "WCT written: ", "WCT success is logged");
+      }
+      std::filesystem::remove_all(dir);
+    }
+  }
+  CloseAttachedProcess(&proc);
 }
 
 // Threads of this process keep taking the heap lock while the crash dump is
@@ -1001,6 +1207,9 @@ int wmain(int argc, wchar_t** argv)
       return *result;
     }
     SKYDIAG_RUN_TEST(TestHandleCrashEventTick_DumpsWhileHelperHeapIsBusy);
+    SKYDIAG_RUN_TEST(TestFreezeSidecarFailuresKeepTheDump);
+    SKYDIAG_RUN_TEST(TestHangRetryAndInterruption);
+    SKYDIAG_RUN_TEST(TestManualInputHonorsPendingCrashAndDebounce);
     TestQuoteArgRoundTripsThroughCommandLineToArgvW();
     TestDumpJsonForFileReplacesInvalidUtf8();
     TestHookPageRecordKeepsAFreedPage();

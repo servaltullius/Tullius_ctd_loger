@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace skydiag::dump_tool {
 
@@ -16,12 +18,30 @@ struct DumpIdentity
     return sha256.size() == 64u && size_bytes > 0u && last_write_time_utc_100ns > 0u;
   }
 
-  // The SHA-256 alone identifies the bytes, but SkyrimDiag deliberately binds
-  // persisted analysis state to the file generation that was analyzed too.
-  // This compact metadata component is combined with sha256 as two nested path
-  // components so same-content files with different FILETIME values never
-  // share authoritative summary or triage state.
+  // A generation has its own output directory. History and compatible
+  // reviews may follow identical bytes across a timestamp-only change.
   [[nodiscard]] std::string StorageMetadataKey() const;
+};
+
+// Lowercase SHA-256 of the exact bytes used for a sidecar or report.
+// No encoding conversion or path is included.
+std::string ContentSha256(std::string_view bytes);
+
+struct AnalysisInputFile
+{
+  std::wstring filename;
+  std::string sha256;
+  bool same_directory = false;
+};
+
+// Freeze the input used for analysis, including an unsuccessful lookup.
+// Writing the summary must not re-pair a concurrently replaced manifest.
+struct IncidentSnapshot
+{
+  std::vector<AnalysisInputFile> candidates;
+  std::wstring path;
+  std::string bytes;
+  std::string root_id;
 };
 
 // dumpFileHandle must be the same still-open file object that owns mappedBytes.

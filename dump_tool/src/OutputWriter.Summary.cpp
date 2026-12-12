@@ -14,6 +14,7 @@
 #include "OutputWriterInternals.h"
 #include "RecommendationClass.h"
 #include "SkyrimDiagCloseRequest.h"
+#include "SkyrimDiagShared.h"
 #include "Utf.h"
 #include "WctTypes.h"
 
@@ -34,14 +35,13 @@
 namespace skydiag::dump_tool {
 
 using skydiag::dump_tool::internal::output_writer::DumpIdentityJson;
-using skydiag::dump_tool::internal::output_writer::FindIncidentManifestForDump;
+using skydiag::dump_tool::internal::output_writer::SelectIncidentForDump;
 using skydiag::dump_tool::internal::output_writer::IsUnknownModuleField;
 using skydiag::dump_tool::internal::output_writer::LoadExistingSummaryTriage;
 using skydiag::dump_tool::internal::output_writer::MaybeRedactPath;
 using skydiag::dump_tool::internal::output_writer::RedactAbsolutePathStrings;
 using skydiag::dump_tool::internal::output_writer::RedactSymbolSearchPath;
 using skydiag::dump_tool::internal::output_writer::TruncateUtf8;
-using skydiag::dump_tool::internal::output_writer::TryLoadIncidentManifestJson;
 
 namespace {
 
@@ -121,7 +121,62 @@ constexpr const char* kAnalyzerVersion = SKYDIAG_ANALYZER_VERSION;
 
 namespace {
 
-void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
+// The heartbeat event's tid identifies the thread running the SKSE task,
+// which can differ from the main thread on AE. Keep the two observations
+// separate. CPU deltas are diagnostics only, never a freeze classifier.
+void AddHeartbeatDiagnostics(nlohmann::json& summary, const AnalysisResult& r,
+  const std::optional<internal::WctFreezeSummary>& wct)
+{
+  const EventRow* latest = nullptr;
+  const EventRow* previous = nullptr;
+  for (auto it = r.events.rbegin(); it != r.events.rend(); ++it) {
+    if (it->type != static_cast<std::uint16_t>(skydiag::EventType::kHeartbeat) || !it->b) continue;
+    if (!latest) {
+      latest = &*it;
+    } else if (it->b == latest->b) {
+      previous = &*it;
+      break;
+    }
+  }
+  // A short session or overwritten ring may leave only the counter.
+  // A missing interface flag by itself says nothing about task execution.
+  if (r.has_blackbox && (r.blackbox_heartbeat_not_started || r.blackbox_last_heartbeat_ms >= 0.0 || latest)) {
+    summary["heartbeat"]["task_observed"] = latest != nullptr || r.blackbox_last_heartbeat_ms >= 0.0;
+  }
+  if (!latest) return;
+  const auto mainTid = static_cast<std::uint32_t>(latest->b);
+  auto& samples = summary["heartbeat"];
+  samples["main_thread_id"] = mainTid;
+  samples["task_thread_id"] = latest->tid;
+  if (latest->tid) samples["task_on_main_thread"] = mainTid == latest->tid;
+  if (latest->d == skydiag::kHeartbeatCpuSample) {
+    samples["main_thread_cpu_ms"] = latest->c / 10'000.0;
+    if (previous && previous->d == skydiag::kHeartbeatCpuSample && previous->c <= latest->c &&
+        previous->t_ms < latest->t_ms) {
+      samples["sample_interval_ms"] = latest->t_ms - previous->t_ms;
+      samples["main_thread_cpu_delta_ms"] = (latest->c - previous->c) / 10'000.0;
+    }
+  }
+  if (!wct || !wct->has_capture) return;
+  if (wct->heartbeat_age_known) samples["task_age_sec"] = wct->secondsSinceHeartbeat;
+  if (wct->gameWindow.inForegroundKnown) samples["in_foreground"] = wct->gameWindow.inForeground;
+  if (wct->gameWindow.responsiveKnown) samples["window_responsive"] = wct->gameWindow.responsive;
+  if (wct->gameWindow.tid) {
+    samples["window_thread_id"] = wct->gameWindow.tid;
+    if (mainTid == wct->gameWindow.tid && wct->gameWindow.cpu100ns &&
+        latest->d == skydiag::kHeartbeatCpuSample && *wct->gameWindow.cpu100ns >= latest->c) {
+      samples["main_thread_cpu_since_sample_ms"] = (*wct->gameWindow.cpu100ns - latest->c) / 10'000.0;
+    }
+  }
+  if (wct->capture_passes >= 2) {
+    samples["main_thread_repeated_wait_cycle"] =
+      std::find(wct->repeated_cycle_tids.begin(), wct->repeated_cycle_tids.end(), mainTid) !=
+      wct->repeated_cycle_tids.end();
+  }
+}
+
+void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths,
+  const IncidentSnapshot& incident)
 {
   constexpr std::uint32_t kSummarySchemaVersion = 2;
   summary["schema"] = {
@@ -136,6 +191,23 @@ void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool red
   summary["analyzer_build"] = AnalyzerBuild();
   summary["dump_path"] = WideToUtf8(MaybeRedactPath(r.dump_path, redactPaths));
   summary["dump_identity"] = DumpIdentityJson(r.dump_identity);
+  const auto inputFiles = [](const std::vector<AnalysisInputFile>& inputs) {
+    nlohmann::json files = nlohmann::json::array();
+    for (const auto& file : inputs) {
+      files.push_back({{ "filename", WideToUtf8(file.filename) }, { "sha256", file.sha256 },
+                       { "same_directory", file.same_directory }});
+    }
+    return files;
+  };
+  summary["analysis_inputs"] = {
+    { "language", r.language == i18n::Language::kEnglish ? "en" : "ko" },
+    { "allow_online_symbols", r.online_symbol_source_allowed },
+    { "use_crash_logger", r.use_crash_logger },
+    { "crash_logger_searched", r.crash_logger_searched },
+    { "crash_logger_candidates", inputFiles(r.crash_logger_candidates) },
+    { "crash_logger_inventory_sha256", r.crash_logger_inventory_sha256 },
+    { "incident_candidates", inputFiles(incident.candidates) },
+  };
   summary["pid"] = r.pid;
   summary["state_flags"] = r.state_flags;
   summary["summary_sentence"] = WideToUtf8(r.summary_sentence);
@@ -158,6 +230,8 @@ void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool red
   summary["crash_bucket_key"] = WideToUtf8(r.crash_bucket_key);
   summary["crash_bucket_version"] = r.crash_bucket_version;
   summary["analysis"] = {
+    { "target_status", r.target_status },
+    { "target_image", WideToUtf8(r.target_image) },
     { "is_crash_like", r.is_crash_like },
     { "is_hang_like", r.is_hang_like },
     { "is_snapshot_like", r.is_snapshot_like },
@@ -249,10 +323,10 @@ void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool red
 }
 
 void AddIncidentJson(
-  nlohmann::json& summary, const AnalysisResult& r, const std::filesystem::path& incidentManifestPath,
-  nlohmann::json& incidentManifest, bool redactPaths)
+  nlohmann::json& summary, const AnalysisResult& r, const IncidentSnapshot& snapshot, bool redactPaths)
 {
-  if (!incidentManifestPath.empty() && TryLoadIncidentManifestJson(incidentManifestPath, &incidentManifest)) {
+  const auto incidentManifest = nlohmann::json::parse(snapshot.bytes, nullptr, false);
+  if (!snapshot.path.empty() && incidentManifest.is_object()) {
     nlohmann::json artifacts = nlohmann::json::object();
     if (incidentManifest.contains("artifacts") && incidentManifest["artifacts"].is_object()) {
       artifacts = incidentManifest["artifacts"];
@@ -306,7 +380,8 @@ void AddIncidentJson(
 
     nlohmann::json recaptureEvaluation = nlohmann::json::object();
     if (incidentManifest.contains("recapture_evaluation") && incidentManifest["recapture_evaluation"].is_object()) {
-      recaptureEvaluation = incidentManifest["recapture_evaluation"];
+      recaptureEvaluation =
+        internal::output_writer::NormalizeRecaptureEvaluation(incidentManifest["recapture_evaluation"]);
     }
     if (!recaptureEvaluation.contains("triggered")) {
       recaptureEvaluation["triggered"] = false;
@@ -322,14 +397,21 @@ void AddIncidentJson(
     }
 
     summary["incident"] = {
+      { "manifest_sha256", ContentSha256(snapshot.bytes) },
+      { "root_incident_id", snapshot.root_id },
       { "incident_id", JsonValueOr(incidentManifest, "incident_id", std::string{}) },
       { "capture_kind", JsonValueOr(incidentManifest, "capture_kind", std::string{}) },
       { "artifacts", std::move(artifacts) },
       { "capture_profile", std::move(captureProfile) },
       { "recapture_evaluation", std::move(recaptureEvaluation) },
-      { "manifest_path", WideToUtf8(MaybeRedactPath(incidentManifestPath.wstring(), redactPaths)) },
+      { "manifest_path", WideToUtf8(MaybeRedactPath(snapshot.path, redactPaths)) },
       { "privacy", std::move(privacy) },
     };
+    // A publication collision can move the richer dump to a later
+    // millisecond. Expose only the helper link verified against this PID.
+    if (!snapshot.root_id.empty() && summary["incident"]["capture_kind"] == "crash_recapture") {
+      summary["incident"]["source_incident_id"] = snapshot.root_id;
+    }
   }
   if (const auto& second = r.incident_second_fault; second) {
     auto& fault = summary["incident"]["second_fault"];
@@ -394,6 +476,10 @@ void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResul
 
   summary["crash_logger"] = nlohmann::json::object();
   summary["crash_logger"]["log_path"] = WideToUtf8(MaybeRedactPath(r.crash_logger_log_path, redactPaths));
+  summary["crash_logger"]["log_sha256"] = r.crash_logger_log_sha256;
+  if (r.crash_logger_report_isolated) {
+    summary["crash_logger"]["report_sha256"] = r.crash_logger_report_sha256;
+  }
   summary["crash_logger"]["version"] = WideToUtf8(r.crash_logger_version);
   if (r.crash_logger_process_id != 0) {
     summary["crash_logger"]["process_id"] = r.crash_logger_process_id;
@@ -411,6 +497,9 @@ void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResul
     { "ambiguous", r.crash_logger_pairing_ambiguous },
     { "location_mismatch", r.crash_logger_location_mismatch },
     { "process_mismatch", r.crash_logger_process_mismatch },
+    { "conflicting_reports", r.crash_logger_conflicting_reports },
+    { "report_isolated", r.crash_logger_report_isolated },
+    { "evidence_excluded", r.crash_logger_process_mismatch || r.crash_logger_conflicting_reports },
     { "confidence", r.crash_logger_pairing_confidence },
   };
   summary["crash_logger"]["top_modules"] = nlohmann::json::array();
@@ -781,30 +870,7 @@ void AddFaultDetailsJson(nlohmann::json& summary, const AnalysisResult& r)
   }
 }
 
-void AddSuspectsAndCallstackJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
-{
-  summary["suspects"] = nlohmann::json::array();
-  for (const auto& s : r.suspects) {
-    summary["suspects"].push_back({
-      { "confidence", WideToUtf8(s.confidence) },
-      { "module_filename", WideToUtf8(s.module_filename) },
-      { "module_path", WideToUtf8(MaybeRedactPath(s.module_path, redactPaths)) },
-      { "inferred_mod_name", WideToUtf8(s.inferred_mod_name) },
-      { "score", s.score },
-      { "reason", WideToUtf8(s.reason) },
-    });
-  }
-
-  summary["callstack"] = nlohmann::json::object();
-  summary["callstack"]["thread_id"] = r.stackwalk_primary_tid;
-  summary["callstack"]["frames"] = nlohmann::json::array();
-  // What the viewer shows: a crash stack from frame 0 (stackwalk_display_frames).
-  for (const auto& f : r.ShownCallstackFrames()) {
-    summary["callstack"]["frames"].push_back(WideToUtf8(f));
-  }
-}
-
-void AddResourcesAndCandidatesJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
+void AddResourcesJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths)
 {
   // crash_time: providers from the MO2 profile captured with the dump;
   // analysis_time: from the installation found when the dump was analyzed.
@@ -825,36 +891,6 @@ void AddResourcesAndCandidatesJson(nlohmann::json& summary, const AnalysisResult
       { "path", WideToUtf8(MaybeRedactPath(rr.path, redactPaths)) },
       { "providers", std::move(providers) },
       { "is_conflict", rr.is_conflict },
-    });
-  }
-
-  summary["actionable_candidates"] = nlohmann::json::array();
-  for (const auto& c : r.actionable_candidates) {
-    nlohmann::json supportingFamilies = nlohmann::json::array();
-    for (const auto& family : c.supporting_families) {
-      supportingFamilies.push_back(family);
-    }
-    nlohmann::json conflictingFamilies = nlohmann::json::array();
-    for (const auto& family : c.conflicting_families) {
-      conflictingFamilies.push_back(family);
-    }
-    summary["actionable_candidates"].push_back({
-      { "status_id", c.status_id },
-      { "confidence", WideToUtf8(c.confidence) },
-      { "display_name", WideToUtf8(c.display_name) },
-      { "primary_identifier", WideToUtf8(c.primary_identifier) },
-      { "secondary_label", WideToUtf8(c.secondary_label) },
-      { "plugin_name", WideToUtf8(c.plugin_name) },
-      { "mod_name", WideToUtf8(c.mod_name) },
-      { "module_filename", WideToUtf8(c.module_filename) },
-      { "explanation", WideToUtf8(c.explanation) },
-      { "family_count", c.family_count },
-      { "score", c.score },
-      { "cross_validated", c.cross_validated },
-      { "has_conflict", c.has_conflict },
-      { "standalone_callstack", c.standalone_callstack },
-      { "supporting_families", std::move(supportingFamilies) },
-      { "conflicting_families", std::move(conflictingFamilies) },
     });
   }
 }
@@ -1287,11 +1323,14 @@ nlohmann::json BuildSummaryJson(
   bool redactPaths)
 {
   nlohmann::json summary = nlohmann::json::object();
-  AddSummaryHeader(summary, r, redactPaths);
-  const auto incidentManifestPath = r.is_second_fault_capture
-    ? std::filesystem::path{} : FindIncidentManifestForDump(outBase, stem);
-  nlohmann::json incidentManifest;
-  AddIncidentJson(summary, r, incidentManifestPath, incidentManifest, redactPaths);
+  IncidentSnapshot fallback;
+  if (!r.is_second_fault_capture && !r.incident_snapshot) {
+    const auto dump = std::filesystem::path(r.dump_path);
+    fallback = SelectIncidentForDump(dump.has_parent_path() ? dump : outBase / (stem + L".dmp"), outBase, r.pid);
+  }
+  const auto& incident = !r.is_second_fault_capture && r.incident_snapshot ? *r.incident_snapshot : fallback;
+  AddSummaryHeader(summary, r, redactPaths, incident);
+  AddIncidentJson(summary, r, incident, redactPaths);
   const auto summaryPath = outBase / (stem + L"_SkyrimDiagSummary.json");
   nlohmann::json triage;
   LoadExistingSummaryTriage(summaryPath, outBase, r.dump_identity, &triage);
@@ -1315,7 +1354,7 @@ nlohmann::json BuildSummaryJson(
 
   AddFaultDetailsJson(summary, r);
 
-  AddSuspectsAndCallstackJson(summary, r, redactPaths);
+  AddCandidateDataJson(summary, r, redactPaths);
   const std::wstring redactedSymbolCachePath = MaybeRedactPath(r.symbol_cache_path, redactPaths);
   const std::wstring redactedSymbolSearchPath = RedactSymbolSearchPath(r.symbol_search_path, redactPaths);
   const std::wstring redactedDbghelpPath = MaybeRedactPath(r.dbghelp_path, redactPaths);
@@ -1337,15 +1376,18 @@ nlohmann::json BuildSummaryJson(
     { "online_symbol_source_used", r.online_symbol_source_used },
   };
 
-  AddResourcesAndCandidatesJson(summary, r, redactPaths);
+  AddResourcesJson(summary, r, redactPaths);
 
   AddFreezeWaitJson(summary, r);
   AddFreezeLockAndObjectJson(summary, r);
   AddFreezeReasonsAndContextJson(summary, r);
   const auto freezeWct = internal::TryParseWctFreezeSummary(r.wct_json_utf8);
+  AddHeartbeatDiagnostics(summary, r, freezeWct);
   summary["freeze_analysis"]["wct_consensus"] = {
     { "capture_passes", freezeWct ? freezeWct->capture_passes : 0u },
     { "cycle_consensus", freezeWct ? freezeWct->cycle_consensus : false },
+    { "transient_cycle", freezeWct && freezeWct->transient_cycle },
+    { "single_sample_cycle", freezeWct && freezeWct->single_sample_cycle },
     { "repeated_cycle_thread_count", freezeWct ? freezeWct->repeated_cycle_tids.size() : 0u },
     { "consistent_loading_signal", freezeWct ? freezeWct->consistent_loading_signal : false },
     { "longest_wait_tid_consensus", freezeWct ? freezeWct->longest_wait_tid_consensus : false },

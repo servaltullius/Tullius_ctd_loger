@@ -1,4 +1,5 @@
 #include "HelperMainInternal.h"
+#include "SkyrimDiagHelperProgress.h"
 #include "SkyrimDiagLongPath.h"
 
 #include <ShlObj.h>
@@ -467,6 +468,7 @@ bool DetectGrassCacheMode(
 void RunGrassCacheLoop(const AttachedProcess& proc, const std::filesystem::path& outBase)
 {
   for (;;) {
+    skydiag::progress::Publish(skydiag::progress::Stage::GrassCache);
     const DWORD w = WaitForSingleObject(proc.process, 1000);
     if (w == WAIT_OBJECT_0) {
       DWORD exitCode = STILL_ACTIVE;

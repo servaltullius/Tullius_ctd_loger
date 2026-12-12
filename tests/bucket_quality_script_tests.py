@@ -9,6 +9,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from analyze_bucket_quality import aggregate, evaluate_quality_gate
+from write_analyzer_build import analyzer_build_id
+
 
 def _write_summary(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -36,6 +40,202 @@ def _run_script(root: Path, out_json: Path, *extra_args: str, expected_exit: int
     )
     assert result.returncode == expected_exit
     return json.loads(out_json.read_text(encoding="utf-8"))
+
+
+def test_freeze_predictions_follow_the_quick_answer() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        stack = [{"module_filename": "Victim.dll", "confidence": "High"},
+                 {"module_path": "mods/Promoted.dll", "confidence": "Low"}]
+        for i, (file, case) in enumerate((("", "none"), ("Owner.dll", "lock_owner"),
+                                          ("Promoted.dll", "blocked_thread"))):
+            _write_summary(root / f"case{i}_SkyrimDiagSummary.json", {
+                "triage": {"ground_truth_mod": file or "Victim.dll"},
+                "quick_answer": {"headline": "Freeze", "kind": "freeze", "case": case,
+                                 "suspect_file": file, "likelihood": "medium"},
+                "suspects": stack,
+            })
+        report = _run_script(root, root / "report.json")
+        assert report["gt_top1_match_total"] == report["gt_top3_match_total"] == 2
+        assert report["abstained_with_ground_truth_total"] == 1
+        assert report["high_confidence_predictions_total"] == 0
+
+
+def test_reviewed_corpus_requires_current_incidents() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        out = root / "report.json"
+        target = root / "case_SkyrimDiagSummary.json"
+        build = analyzer_build_id(Path(__file__).resolve().parents[1])
+        summary = {"triage": {"ground_truth_mod": "Real.dll", "origin": "incident"}, "analyzer_build": build,
+                   "dump_identity": {"sha256": "a" * 64},
+                   "suspects": [{"module_filename": "Real.dll"}]}
+        flags = ("--require-current-incidents", "--min-top1-accuracy", "1")
+        _write_summary(target, summary)
+        assert _run_script(root, out, *flags)["quality_gate"]["passed"]
+        for patch, reason in (({"synthetic_regression_fixture": True}, "synthetic"),
+                              ({"origin": "controlled"}, "controlled"),
+                              ({"triage": {"ground_truth_mod": "Real.dll"}}, "unknown origin"),
+                              ({"dump_identity": {}, "dump_path": "same.dmp"}, "unverified incident identity"),
+                              ({"analyzer_build": "old"}, "analyzer_build"),
+                              ({"analyzer_build": None}, "analyzer_build")):
+            _write_summary(target, dict(summary, **patch))
+            report = _run_script(root, out, *flags, expected_exit=2)
+            assert report["gt_with_mod_total"] == 0 and report["excluded_files"] == 1
+            gate = report["quality_gate"]
+            assert not gate["passed"] and any(reason in s for s in gate["failures"]), gate
+        # A standalone regression gate can still use fixtures from the test runner.
+        _write_summary(target, dict(summary, synthetic_regression_fixture=True))
+        assert _run_script(root, out, "--min-top1-accuracy", "1")["quality_gate"]["passed"]
+
+
+def _current(digest: str | None) -> dict:
+    return {"analyzer_build": "current", "origin": "incident",
+            "dump_path": r"<redacted>\same.dmp", "dump_identity": {"sha256": digest},
+            "triage": {"ground_truth_mod": "Actual.dll"},
+            "suspects": [{"module_filename": "Actual.dll", "confidence": "High"}]}
+
+
+def _reviewed_report(root: Path, minimum: int = 1) -> dict:
+    report = aggregate(root, True, "*_SkyrimDiagSummary.json", required_build="current")
+    assert report["files_parsed"] == (
+        report["excluded_files"] + report["duplicate_files_skipped"] + report["unique_incidents_analyzed"])
+    report["quality_gate"] = evaluate_quality_gate(
+        report, required_build="current", min_ground_truth=minimum, min_high_confidence_predictions=None,
+        min_top1_accuracy=None, min_top3_recall=None, min_high_confidence_precision=None, max_abstention_rate=None)
+    return report
+
+
+def test_hash_survives_renaming_redaction_and_old_manifest_aliases() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        first = dict(_current("a" * 64), incident={"incident_id": "old-id"})
+        copy = dict(_current("A" * 64), dump_path=r"D:\renamed.dmp",
+                    suspects=[{"module_filename": "Actual.dll", "confidence": "높음"}])
+        _write_summary(root / "first_SkyrimDiagSummary.json", first)
+        _write_summary(root / "copy_SkyrimDiagSummary.json", copy)
+        report = _reviewed_report(root, 2)
+        assert report["unique_incidents_analyzed"] == report["gt_with_mod_total"] == 1
+        assert report["duplicate_files_skipped"] == 1
+        assert not report["quality_gate"]["passed"]
+        # The same redacted path and legacy incident ID cannot join different dumps.
+        _write_summary(root / "new_SkyrimDiagSummary.json", dict(first, dump_identity={"sha256": "b" * 64}))
+        report = _reviewed_report(root, 2)
+        assert report["quality_gate"]["passed"] and report["gt_with_mod_total"] == 2, report
+        _write_summary(root / "copy_SkyrimDiagSummary.json", dict(copy, triage={"ground_truth_mod": "Other.dll"}))
+        report = _reviewed_report(root)
+        assert report["duplicate_conflicting_ground_truth_count"] == 1 and not report["quality_gate"]["passed"]
+        assert report["gt_with_mod_total"] == 1 and report["excluded_files"] == 2
+
+
+def test_weak_and_unclassified_copies_cannot_hide_behind_reviewed_summaries() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        valid = _current("a" * 64)
+        unknown = dict(valid, dump_path="renamed.dmp")
+        del unknown["origin"]
+        for i, summary in enumerate((valid, unknown, dict(valid, origin="unclassified"),
+                                     _current("Z" * 64), _current("f" * 63),
+                                     dict(_current(None), incident={"incident_id": "legacy-only"}))):
+            _write_summary(root / f"{i}_SkyrimDiagSummary.json", summary)
+        report = _reviewed_report(root)
+        assert report["identity_kinds"] == {"sha256": 3, "path": 2, "incident_id": 1}
+        assert report["weak_identity_files"] == 3 and report["unknown_origin_files"] == 2
+        assert report["excluded_files"] == 5 and report["gt_with_mod_total"] == 1
+        assert not report["quality_gate"]["passed"]
+
+
+def test_verified_recapture_is_one_event_in_either_order() -> None:
+    original_id = "crash_20261212_134500_002_pid42"
+    for suffix in ("Richer", "Full"):
+        for language in ("en", "ko"):
+            for reverse in (False, True):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    original = dict(_current("a" * 64), pid=42, lang=language, incident={
+                        "incident_id": original_id, "capture_kind": "crash", "root_incident_id": original_id})
+                    recapture = dict(_current("b" * 64), pid=42, lang=language, dump_path=f"same_{suffix}.dmp",
+                                     suspects=[{"module_filename": "Another.dll"}], incident={
+                                         "incident_id": original_id.replace("crash_", "crash_recapture_"),
+                                         "capture_kind": "crash_recapture", "root_incident_id": original_id})
+                    if language == "ko":
+                        original["suspects"][0]["confidence"] = "높음"
+                    pair = [recapture, original] if reverse else [original, recapture]
+                    _write_summary(root / "a_SkyrimDiagSummary.json", pair[0])
+                    _write_summary(root / "b_SkyrimDiagSummary.json", pair[1])
+                    report = _reviewed_report(root)
+                    assert report["files_parsed"] == 2 and report["gt_with_mod_total"] == 1
+                    assert report["gt_top1_match_total"] == 1 and report["quality_gate"]["passed"], report
+                    assert report["recapture_prediction_difference_count"] == 1
+                    # An extra copy has no manifest. Its hash still connects it
+                    # to the same observation, independently of iteration order.
+                    _write_summary(root / "0_SkyrimDiagSummary.json", dict(recapture, incident={}))
+                    report = _reviewed_report(root)
+                    assert report["gt_with_mod_total"] == 1 and report["quality_gate"]["passed"]
+                    assert report["gt_top1_match_total"] == 1
+                    recapture["triage"] = {"ground_truth_mod": "Different.dll"}
+                    _write_summary(root / "c_SkyrimDiagSummary.json", recapture)
+                    report = _reviewed_report(root)
+                    assert report["duplicate_conflicting_ground_truth_count"] == 1
+                    assert report["gt_with_mod_total"] == 0
+                    assert not report["quality_gate"]["passed"]
+
+
+def test_shifted_recapture_needs_an_explicit_source_and_non_game_is_excluded() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        event = "crash_20261212_235959_999_pid42"
+        original = dict(_current("a" * 64), pid=42, incident={"root_incident_id": event})
+        extra = dict(_current("b" * 64), pid=42, incident={
+            "incident_id": "crash_recapture_20261213_000000_000_pid42",
+            "capture_kind": "crash_recapture", "root_incident_id": event})
+        _write_summary(root / "a_SkyrimDiagSummary.json", original)
+        path = root / "b_SkyrimDiagSummary.json"
+        _write_summary(path, extra)
+        assert _reviewed_report(root)["invalid_root_files"] == 1
+        extra["incident"]["source_incident_id"] = event
+        _write_summary(path, extra)
+        report = _reviewed_report(root)
+        assert report["quality_gate"]["passed"] and report["gt_with_mod_total"] == 1
+        _write_summary(path, dict(_current("c" * 64), analysis={"target_status": "other"}))
+        report = _reviewed_report(root)
+        assert report["other_process_files"] == 1 and report["gt_with_mod_total"] == 1
+        assert not report["quality_gate"]["passed"]
+
+
+def test_invalid_recapture_and_conflicting_roots_do_not_join_unrelated_events() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        one, other = "crash_20261212_134500_pid42", "crash_20261212_134515_pid42"
+        first = dict(_current("a" * 64), pid=42, incident={"root_incident_id": one})
+        second = dict(_current("b" * 64), pid=42, incident={"root_incident_id": other})
+        _write_summary(root / "a_SkyrimDiagSummary.json", first)
+        _write_summary(root / "b_SkyrimDiagSummary.json", second)
+        assert _reviewed_report(root, 2)["quality_gate"]["passed"]
+        path = root / "c_SkyrimDiagSummary.json"
+        for supplied in ("", "invalid", one):
+            _write_summary(path, dict(_current("c" * 64), pid=99, incident={
+                "root_incident_id": supplied, "capture_kind": "crash_recapture", "source_dump": "same.dmp"}))
+            report = _reviewed_report(root)
+            assert report["unlinked_recapture_files"] == 1
+            assert report["gt_with_mod_total"] == 2 and not report["quality_gate"]["passed"]
+        _write_summary(path, dict(first, incident={"root_incident_id": other}))
+        report = _reviewed_report(root)
+        assert report["conflicting_root_count"] == 1 and not report["quality_gate"]["passed"]
+        assert report["gt_with_mod_total"] == 1 and report["excluded_files"] == 2
+
+
+def test_rejected_logger_refs_cannot_score_in_legacy_or_explicit_rows() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for flag in ("conflicting_reports", "evidence_excluded"):
+            summary = {"triage": {"ground_truth_mod": "Other.esp"},
+                       "crash_logger": {"pairing": {flag: True}, "object_refs": [{"esp_name": "Other.esp"}]}}
+            for i in range(2):
+                _write_summary(root / f"{flag}{i}_SkyrimDiagSummary.json", summary)
+                summary["candidate_rows"] = [{"kind": "object_ref", "index": 0}]
+        report = aggregate(root, True, "*.json")
+        assert report["abstained_with_ground_truth_total"] == report["gt_with_mod_total"] == 4
 
 
 def test_ground_truth_mod_matches_inferred_mod_name() -> None:
@@ -448,6 +648,14 @@ def test_feedback_fields_mark_summary_as_reviewed() -> None:
 
 
 if __name__ == "__main__":
+    test_freeze_predictions_follow_the_quick_answer()
+    test_reviewed_corpus_requires_current_incidents()
+    test_hash_survives_renaming_redaction_and_old_manifest_aliases()
+    test_weak_and_unclassified_copies_cannot_hide_behind_reviewed_summaries()
+    test_verified_recapture_is_one_event_in_either_order()
+    test_shifted_recapture_needs_an_explicit_source_and_non_game_is_excluded()
+    test_invalid_recapture_and_conflicting_roots_do_not_join_unrelated_events()
+    test_rejected_logger_refs_cannot_score_in_legacy_or_explicit_rows()
     test_ground_truth_mod_matches_inferred_mod_name()
     test_user_visible_actionable_candidate_is_graded_before_raw_suspect()
     test_user_visible_object_ref_is_graded_before_raw_suspect_fallback()

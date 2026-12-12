@@ -9,6 +9,7 @@ if errorlevel 1 (
 )
 
 set "SRC=%CD%"
+call "%SRC%\scripts\build-path.cmd"
 set "PROJECT=%SRC%\dump_tool_winui\SkyrimDiagDumpToolWinUI.csproj"
 set "OUT=%SRC%\build-winui"
 set "STAGING_OUT=%SRC%\build-winui.next"

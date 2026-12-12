@@ -249,6 +249,27 @@ void WriteIncidentReport(std::ostringstream& rpt, const nlohmann::json& summary,
         rpt << "RecaptureTriggered: "
             << (recapture["triggered"].get<bool>() ? "1" : "0") << "\n";
       }
+      const auto field = [&](const char* key, const char* label) {
+        const auto it = recapture.find(key);
+        if (it == recapture.end()) {
+          return;
+        }
+        if (it->is_string() && !it->get_ref<const std::string&>().empty()) {
+          rpt << label << it->get_ref<const std::string&>() << "\n";
+        } else if (it->is_boolean()) {
+          rpt << label << (it->get<bool>() ? "1" : "0") << "\n";
+        } else if (it->is_number_unsigned()) {
+          rpt << label << it->get<std::uint64_t>() << "\n";
+        }
+      };
+      field("status", "RecaptureStatus: ");
+      field("status_reason", "RecaptureStatusReason: ");
+      field("policy_matched", "RecapturePolicyMatched: ");
+      field("requested", "RecaptureRequested: ");
+      field("attempted", "RecaptureAttempted: ");
+      field("written", "RecaptureWritten: ");
+      field("dump", "RecaptureDump: ");
+      field("win32_error", "RecaptureWin32Error: ");
       if (recapture.contains("target_profile") && recapture["target_profile"].is_string()) {
         rpt << "RecaptureTargetProfile: "
             << recapture["target_profile"].get<std::string>() << "\n";
@@ -396,6 +417,22 @@ void WriteCrashLoggerReport(std::ostringstream& rpt, const AnalysisResult& r, bo
         << ", confidence=" << r.crash_logger_pairing_confidence
         << ", later_crash=" << (r.crash_logger_later_crash ? 1 : 0) << "\n";
   }
+  if (r.crash_logger_conflicting_reports) {
+    rpt << (en ? "Excluded the log because the crash reports in it conflict.\n"
+               : "한 로그에 섞인 사고 기록을 구분할 수 없어 제외했습니다.\n");
+    return;
+  }
+  if (r.crash_logger_report_isolated) {
+    rpt << (en ? "Only the report matching this process and exception thread was used.\n"
+               : "같은 프로세스와 예외 스레드에 해당하는 보고서 한 건만 사용했습니다.\n");
+  }
+  if (r.crash_logger_process_mismatch) {
+    // Keep the pairing diagnostics, but don't present another process's
+    // modules, objects or exception as details of this incident.
+    rpt << (en ? "Excluded the Crash Logger log because its process ID differs from the dump.\n"
+               : "덤프와 프로세스 ID가 달라 Crash Logger 로그를 제외했습니다.\n");
+    return;
+  }
   if (!r.crash_logger_version.empty()) {
     rpt << (en ? "CrashLoggerVersion: " : "Crash Logger 버전: ") << WideToUtf8(r.crash_logger_version) << "\n";
   }
@@ -467,6 +504,10 @@ void WriteCrashLoggerReport(std::ostringstream& rpt, const AnalysisResult& r, bo
     }
     rpt << "\n";
   }
+}
+
+void WriteDumpObjectsReport(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   if (!r.dump_objects.empty()) {
     // ADR-0010: objects read from the dump itself.
     rpt << (en ? "DumpObjects:\n" : "덤프 오브젝트:\n");
@@ -977,10 +1018,25 @@ std::string BuildReportText(
   const bool en = (r.language == i18n::Language::kEnglish);
   std::ostringstream rpt;
   WriteReportHeader(rpt, r, en, redactPaths);
+  if (const auto heartbeat = summary.find("heartbeat"); heartbeat != summary.end() && heartbeat->is_object()) {
+    rpt << (en ? "Heartbeat and thread activity" : "하트비트와 스레드 활동") << "\n";
+    for (const auto& [key, value] : heartbeat->items()) {
+      if (value.is_number() || value.is_boolean()) rpt << "  " << key << "=" << value << "\n";
+    }
+    if (heartbeat->contains("task_observed") && (*heartbeat)["task_observed"] == false) {
+      rpt << (en ? "No heartbeat task was observed before capture.\n"
+                 : "캡처 시점까지 하트비트 작업 실행이 확인되지 않았습니다.\n");
+    }
+    if (heartbeat->contains("main_thread_cpu_ms")) {
+      rpt << (en ? "CPU time alone cannot establish whether the game was responding.\n"
+                 : "CPU 사용 시간만으로 게임 응답 여부를 판단할 수 없습니다.\n");
+    }
+  }
   WriteIncidentReport(rpt, summary, en);
   WriteInstallContext(rpt, r, en);
   WriteExceptionReport(rpt, r, en);
   WriteCrashLoggerReport(rpt, r, en, redactPaths);
+  WriteDumpObjectsReport(rpt, r, en);
   const auto crashLoggerReadingPath = BuildCrashLoggerReadingPath(r, en);
   if (!crashLoggerReadingPath.empty()) {
     rpt << "CrashLoggerReadingPath: "

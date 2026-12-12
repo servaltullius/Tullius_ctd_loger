@@ -1,4 +1,5 @@
 #include "DumpWriterInternal.h"
+#include "SkyrimDiagHelperProgress.h"
 
 #include <Windows.h>
 
@@ -514,8 +515,13 @@ bool WriteDumpWithStreams(
   std::wstring* err,
   DumpObjectMemoryStats* objectMemory,
   SecondFaultDumpInput* secondFault,
-  std::uint64_t* gameImageBase)
+  std::uint64_t* gameImageBase,
+  DWORD* writeError)
 {
+  const skydiag::progress::ScopedStage progressStage(skydiag::progress::Stage::Dump);
+  if (writeError) {
+    *writeError = ERROR_SUCCESS;
+  }
   if (objectMemory) {
     *objectMemory = DumpObjectMemoryStats{};
   }
@@ -523,6 +529,7 @@ bool WriteDumpWithStreams(
     *gameImageBase = 0;
   }
   if (!process) {
+    if (writeError) *writeError = ERROR_INVALID_HANDLE;
     if (err) *err = L"Invalid process handle";
     return false;
   }
@@ -724,24 +731,30 @@ bool WriteDumpWithStreams(
 
   // See ShouldRetryDumpIgnoringInaccessibleMemory: an ERROR_PARTIAL_COPY
   // failure is retried once at once with unreadable regions skipped.
-  const auto finalPath = secondFault ? skydiag::PathForIo(dumpPath) : std::filesystem::path{};
-  const auto temporaryPath = secondFault
-    ? skydiag::PathForIo(dumpPath + L".partial")
-    : std::filesystem::path{};
+  // All captures are private until MiniDumpWriteDump has succeeded. A
+  // collision at either step must leave the other writer's files untouched.
+  const auto finalPath = skydiag::PathForIo(dumpPath);
+  const auto temporaryPath = skydiag::PathForIo(dumpPath + L".partial");
+  if (!secondFault && skydiag::IsDirectoryForIo(finalPath)) {
+    if (writeError) *writeError = ERROR_ACCESS_DENIED;
+    if (err) *err = L"CreateFileW failed: " + std::to_wstring(ERROR_ACCESS_DENIED);
+    return false;
+  }
   DWORD lastErr = ERROR_SUCCESS;
   std::optional<DumpWriteFailure> firstFailure;
   for (int attempt = 0; attempt < 2; ++attempt) {
     HANDLE file = CreateFileW(
-      secondFault ? temporaryPath.c_str() : dumpPath.c_str(),
+      temporaryPath.c_str(),
       GENERIC_WRITE,
       0,
       nullptr,
-      secondFault ? CREATE_NEW : CREATE_ALWAYS,
+      CREATE_NEW,
       FILE_ATTRIBUTE_NORMAL,
       nullptr);
     if (file == INVALID_HANDLE_VALUE) {
+      const DWORD openError = GetLastError();
+      if (writeError) *writeError = openError;
       if (err) {
-        const DWORD openError = GetLastError();
         *err = L"CreateFileW failed: " + std::to_wstring(openError) + FormatDumpRetryFailure(firstFailure);
       }
       return false;
@@ -756,6 +769,7 @@ bool WriteDumpWithStreams(
       secondFault->holdExpired = static_cast<std::uint64_t>(now.QuadPart) >= secondFault->slot.hold_until_qpc;
       secondFault->processExited = WaitForSingleObject(process, 0) != WAIT_TIMEOUT;
       if (secondFault->holdExpired || secondFault->processExited) {
+        if (writeError) *writeError = ERROR_CANCELLED;
         CloseHandle(file);
         std::error_code removeEc;
         std::filesystem::remove(temporaryPath, removeEc);
@@ -775,11 +789,19 @@ bool WriteDumpWithStreams(
       &callbackInfo);
 
     lastErr = GetLastError();
-    CloseHandle(file);
+    if (!CloseHandle(file)) {
+      // The handle was not confirmed closed. Never expose the partial as
+      // a finished dump or try to remove it while a writer may own it.
+      const DWORD closeError = GetLastError();
+      if (writeError) *writeError = closeError;
+      if (err) *err = L"CloseHandle failed for dump: " + std::to_wstring(closeError);
+      return false;
+    }
 
     if (ok) {
-      if (secondFault && !MoveFileExW(temporaryPath.c_str(), finalPath.c_str(), MOVEFILE_WRITE_THROUGH)) {
+      if (!MoveFileExW(temporaryPath.c_str(), finalPath.c_str(), MOVEFILE_WRITE_THROUGH)) {
         const DWORD moveErr = GetLastError();
+        if (writeError) *writeError = moveErr;
         std::error_code removeEc;
         std::filesystem::remove(temporaryPath, removeEc);
         if (err) *err = L"MoveFileExW failed: " + std::to_wstring(moveErr);
@@ -800,12 +822,10 @@ bool WriteDumpWithStreams(
       }
       return true;
     }
-    if (secondFault) {
-      std::error_code removeEc;
-      std::filesystem::remove(temporaryPath, removeEc);
-      if (removeEc) {
-        break;
-      }
+    std::error_code removeEc;
+    std::filesystem::remove(temporaryPath, removeEc);
+    if (removeEc) {
+      break;
     }
     if (!ShouldRetryDumpIgnoringInaccessibleMemory(static_cast<std::uint32_t>(dumpType), lastErr)) {
       break;
@@ -814,12 +834,9 @@ bool WriteDumpWithStreams(
     dumpType = static_cast<MINIDUMP_TYPE>(dumpType | MiniDumpIgnoreInaccessibleMemory);
   }
 
-  // What a failed write left would pass for a dump: the viewer would list it
-  // and retention would keep it as the newest capture.
-  // remove, not DeleteFileW, which MO2 refuses past MAX_PATH (SkyrimDiagLongPath.h).
-  std::error_code removeEc;
-  if (!secondFault) {
-    std::filesystem::remove(std::filesystem::path(dumpPath), removeEc);
+  if (writeError) {
+    *writeError = HRESULT_FACILITY(lastErr) == FACILITY_WIN32 ? HRESULT_CODE(lastErr) : lastErr;
+    if (*writeError == ERROR_SUCCESS) *writeError = ERROR_WRITE_FAULT;
   }
   if (err) {
     *err = L"MiniDumpWriteDump failed: " + std::to_wstring(lastErr) + L" (" + Hex(lastErr) + L", " +
@@ -844,11 +861,12 @@ bool WriteDumpWithStreams(
   bool isProcessSnapshot,
   std::wstring* err,
   DumpObjectMemoryStats* objectMemory,
-  SecondFaultDumpInput* secondFault)
+  SecondFaultDumpInput* secondFault,
+  DWORD* writeError)
 {
   return internal::WriteDumpWithStreams(
     process, pid, dumpPath, shmSnapshot, shmSnapshotBytes, wctJsonUtf8, pluginScanJson, isCrash,
-    dumpProfile, isProcessSnapshot, err, objectMemory, secondFault, nullptr);
+    dumpProfile, isProcessSnapshot, err, objectMemory, secondFault, nullptr, writeError);
 }
 
 std::uint64_t CrashObjectMemoryBytes() noexcept

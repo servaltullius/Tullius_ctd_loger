@@ -37,8 +37,8 @@ A best-effort diagnostics tool for **Skyrim SE / AE** that captures **CTD, freez
 1. Install the requirements above
 2. Download the latest release zip and install it as a mod in **MO2 / Vortex**
 3. Launch Skyrim via **SKSE**
-4. When a crash/freeze/ILS happens, a dump (`.dmp`) + report are generated
-5. Open `SkyrimDiagDumpToolWinUI.exe`, click `Select dump`, and analyze the `.dmp`
+4. After a crash, freeze or infinite loading screen, look for a dump (`.dmp`) and report in the [output folder](#output-location).
+5. To analyze a dump manually, open `SkyrimDiagDumpToolWinUI.exe`. On **Dashboard**, click **Select dump**, choose the `.dmp`, then click **Analyze now**. Read **Analysis results** first. **Raw Data** contains the callstack and full report.
    - Or launch it from a command line: `SkyrimDiagDumpToolWinUI.exe "path\\to\\dump.dmp"`
    - In `v0.2.53+`, use the top-level launcher in `SkyrimDiagWinUI`; the many self-contained runtime files are kept under `SkyrimDiagWinUI\\app`.
 
@@ -58,7 +58,7 @@ Tullius complements CrashLogger rather than replacing it. There is no reviewed r
 - **Jump into freed code:** the module that called it only used the address. While the game runs, the Helper records the hook jump code in the game's executable memory every 30 seconds (ADR-0024), so when the freed code was such a hook, the report names whose hook it was: Medium when a recorded jump started at that address, Low when only that memory's other jumps point to the module.
 - **The same save failing to load:** the plugin records which save a load started with (ADR-0025). When the game crashes while loading a save that already failed to load before in another place, and no other save failed to load since or in the day before, the report suspects that save's data first (Medium) and asks you to load an earlier save. One failed load, or the same place again, keeps the usual candidates.
 - **Context only:** referenced ESP/ESM records, recently loaded resources, and resource providers show correlation around the incident. They must not be treated as the culprit without an independent stack, reproduction, or source-level match.
-- **Pairing quality matters:** ambiguous or distant CrashLogger log matches are recorded with reduced confidence and cannot independently promote a candidate to High confidence.
+- When several Crash Logger logs could match or the timestamps are far apart, the analyzer lowers confidence. That log alone cannot raise a candidate to High. If both process IDs are known and differ, the analyzer excludes that log's evidence, including its ESP references.
 
 ## Output Location
 
@@ -100,6 +100,8 @@ Capture and the text report work under Wine/Proton; the WinUI viewer does not ([
 | Freeze / ILS | `*_Hang_*.dmp` | Automatic (threshold-based) |
 | Manual snapshot | `*_Manual_*.dmp` | `Ctrl+Shift+Backspace` (`ManualCaptureHotkey=`) |
 
+If another fatal exception reaches the plugin's top-level filter while the helper is checking the first one, the helper may record a **second fault**. This works with or without Crash Logger. With the default settings, the helper can interrupt the recovery check to write the original dump first. If the game is still running and there is time, the helper can also save `SkyrimDiag_SecondFault_*.dmp`. Choose **Open second-fault dump** in the viewer when available. If the helper could not capture the second dump, check the `reason` field in `SkyrimDiag_SecondFault_*.json`.
+
 Hang detection thresholds are configurable in `SkyrimDiagHelper.ini`:
 - `HangThresholdInGameSec` / `HangThresholdLoadingSec`
 - `HangThresholdInMenuSec` (default 30): with a menu open, including while quitting from a menu
@@ -110,7 +112,16 @@ Quitting can take longer than the menu threshold on a large load order. The help
 - A freeze captured in a menu waits to be analyzed until the game recovers or exits. If it is still frozen when the game exits normally (exit code 0), it was a slow quit: its dump and files are removed before analysis, so it takes no dump slot and no crash history entry. `KeepSlowShutdownHangDumps=1` keeps and analyzes it. Freezes during play are analyzed at once and always kept.
 - A capture with a dialog window of the game on screen (a plugin's error message) is never taken for a slow quit, whatever the exit code.
 - A quit that starts outside a menu (Alt+F4 during play) and stalls is captured as a freeze during play. When the helper then sees the game in its exit (one thread left), the normal exit opens no freeze viewer; the dump stays.
-- When the viewer opens at the freeze itself (`AutoOpenViewerOnHang=1` with `AutoOpenHangAfterProcessExit=0`), it analyzes the capture at once, so nothing waits and a slow quit's dump stays.
+- When the viewer opens at the freeze itself (`AutoOpenViewerOnHang=1` with `AutoOpenHangAfterProcessExit=0`), analysis starts immediately and the dump stays even after a slow quit.
+
+## Checking saved results
+
+- With the default settings the helper starts the CLI first. If the viewer does not open, check for `*_SkyrimDiagSummary.json` and `*_SkyrimDiagReport.txt` beside the dump. Look up its filename in `SkyrimDiagHelper.log` for the stage and any Windows or process exit code.
+- If you get a Crash Logger `.log` or `.txt` later, place the original beside the dump and reopen it. The viewer compares nearby logs, incident records and analysis settings. Select **Analyze again** for changes confined to custom or MO2-only folders. The viewer checks the original log by content before opening it.
+- Logs from other processes and combined reports with no unique match are excluded from attribution. For a positively identified non-game dump the viewer keeps the exception and stack, and the analyzer skips Skyrim crash history.
+- A crash takes priority over a simultaneous manual capture. After a transient freeze dump failure the helper can retry twice during the same stall. Look for `Hang dump attempt failed` to see the attempt, error and retry status.
+- Automatic crash recapture is off by default. When enabled, check `recapture_evaluation` in `SkyrimDiag_Incident_*.json` for `status=written` and the `dump` filename. The initial report may predate the decision. Manual and freeze captures do not schedule a second dump.
+- Crash history counts byte-identical copies once, including after an mtime change. The original dump and a verified automatic recapture also count as one incident.
 
 ## Language
 
@@ -140,7 +151,14 @@ Options that may have marginal impact on heavy modpacks:
 
 The plugin starts the helper again when it goes away. If the helper keeps exiting within a minute of starting (security software ending `SkyrimDiagHelper.exe` does this), the plugin stops after five failed starts in a row and says so in `SkyrimDiag.log` (`Documents\My Games\Skyrim Special Edition\SKSE\`); crashes and freezes are then not captured until the game is restarted.
 
-When the game or a mod repeatedly raises and catches the same exception (same exception code and instruction address, including on the main thread), the first two occurrences still write a dump first so genuine sudden crashes are not missed, and once two in the same session are released as handled, later occurrences check recovery before calling `MiniDumpWriteDump` — avoiding repeated thread-suspension stutters when the game keeps running. Tradeoff: if that exact twice-handled address later has an unhandled crash that exits the game immediately, only post-exit exception metadata (`SkyrimDiag_PostExitCrashEvidence_*.json`) is recorded without a `.dmp`.
+To avoid pausing the game for a dump when a mod handles an exception itself, the helper can check for recovery **from the first occurrence**. With the default settings, this applies to faults such as an access violation once the plugin's exception filter and second-fault reporting are ready. If the main thread keeps responding, the helper skips the dump. If the plugin reports an unhandled exception or the game stays stuck, the helper tries to write it. If the game exits abnormally during the check, only `SkyrimDiag_PostExitCrashEvidence_*.json` may remain.
+
+For new faults, the recovery check depends on settings in both files.
+
+- In `SkyrimDiag.ini`, use `CrashHookMode=1`, `UnhandledCrashHoldMs` of at least 2000 ms and `HeartbeatIntervalMs` of at most 500 ms.
+- In `SkyrimDiagHelper.ini`, use `CheckRecoveryBeforeCrashDump=1` and `PreserveFilteredCrashDumps=0`.
+
+Otherwise the helper normally writes the dump first, as it does for stack overflows and heap corruption. Setting `CheckRecoveryBeforeCrashDump=0` also stops a second fault from interrupting a recovery check. A separate rule still checks for recovery first after the same exception code at the same instruction address has been handled twice in one session.
 
 Helper diagnostics options (`SkyrimDiagHelper.ini`):
 
@@ -155,10 +173,11 @@ Helper diagnostics options (`SkyrimDiagHelper.ini`):
 Helper auto-cleans old dumps and artifacts via `SkyrimDiagHelper.ini`:
 - `MaxCrashDumps`, `MaxHangDumps`, `MaxManualDumps`, `MaxEtwTraces` (0 = unlimited)
 - `MaxForcedCloseCrashDumps` (default 3, 0 = unlimited): crash dumps of an error while the game was being closed (Alt+F4, the quit menu) are counted apart from `MaxCrashDumps`, so an error at every quit does not push real crash dumps out
-- `MaxSecondFaultDumps` (default 3, range 0–20) limits supplemental dumps and records. If a second unhandled exception reaches the filter while the helper is checking a crash dump it has already written, the helper may save a separate `SkyrimDiag_SecondFault_*.dmp` for you to open in the viewer (only with Crash Logger installed). Set it to 0 to keep up to three records without writing supplemental dumps.
+- `MaxSecondFaultDumps` (default 3, range 0–20) counts each second-fault dump and its record as one capture. A record without a dump also takes one slot. **Setting it to 0 disables new supplemental dumps and removes existing ones during cleanup.** The helper still keeps up to three records without dumps.
 - `MaxTotalDumpGB` (default 5, 0 = unlimited) limits the total size of managed dumps. Supplemental dumps go first. The newest crash, hang or manual capture stays, as does the newest of each of those kinds for one day. With `DumpAllModuleCode=1` a dump of a large load order takes 0.5–0.9 GB. With `DumpMode=2` or crash recapture a single dump can take several GB.
 - `MaxHelperLogBytes`, `MaxHelperLogFiles` (log rotation), `MaxHelperSessionLogs` (earlier sessions' logs kept, default 20)
-- Analysis copies under `.skydiag-analysis/` and lock files under `.skydiag-locks/` whose dump is gone are removed after a day. Review state under `.skydiag-triage/` is kept.
+- Cleanup matches the logger's exact dump and companion names. Second and millisecond timestamps are distinct. Use a separate name such as `_my_notes.txt` for personal notes.
+- Old analysis copies under `.skydiag-analysis/` and empty managed locks under `.skydiag-locks/` become eligible for cleanup after a day when their dump is gone. A remaining dump of the same size protects the analysis copy. Extra files and review state under `.skydiag-triage/` are preserved.
 
 ## Issue Reporting
 

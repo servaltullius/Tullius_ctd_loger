@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "CandidateConsensus.h"
+#include "CandidateRows.h"
 
 namespace {
 
@@ -205,6 +206,7 @@ void GenerateSummary(const std::filesystem::path& fixturePath, const std::filesy
     { "suspects", nlohmann::json::array() },
   };
 
+  summary["candidate_rows"] = skydiag::dump_tool::BuildCandidateRows(summary);
   const auto outputPath = outputDir / (scenarioId + "_SkyrimDiagSummary.json");
   std::ofstream output(outputPath, std::ios::binary | std::ios::trunc);
   if (!output) {
@@ -221,6 +223,12 @@ void GenerateSummary(const std::filesystem::path& fixturePath, const std::filesy
 int main(int argc, char** argv)
 {
   try {
+    if (argc == 2 && std::string_view(argv[1]) == "--candidate-rows") {
+      nlohmann::json summary;
+      std::cin >> summary;
+      std::cout << skydiag::dump_tool::BuildCandidateRows(summary).dump() << '\n';
+      return 0;
+    }
     if (argc != 3) {
       std::cerr << "usage: skydiag_quality_corpus_runner <fixture-dir> <output-dir>\n";
       return 2;

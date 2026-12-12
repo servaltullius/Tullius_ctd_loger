@@ -5,6 +5,7 @@ pins one part of how a view's answer is read and scored, using shapes taken
 from the real summaries and Crash Logger logs of 2026-10-12/13.
 """
 
+import hashlib
 import json
 import re
 import shutil
@@ -74,7 +75,9 @@ def test_tullius_view_leads_with_the_actionable_candidate():
     }
     view = bench.tullius_view(summary)
     assert view["lead"][0] == "crashtester.dll"
-    assert len(view["ranked"]) == 2, view["ranked"]  # the suspect repeating the candidate is not a second entry
+    # The viewer has an actionable list, so neither raw stack entry is a prediction.
+    assert len(view["ranked"]) == 1, view["ranked"]
+    assert not bench.score_view(view, {"modules": ["Other.dll"]})["top3"]
     assert view["known_cause"] == "CONTENT_CATALOG_FORMAT_MISMATCH"
     empty = bench.tullius_view({"actionable_candidates": [], "suspects": [], "signature_match": None})
     assert empty["lead"] == [] and empty["known_cause"] == ""
@@ -158,16 +161,19 @@ def test_reviewed_quick_answer_guidance():
     assert "guidance" not in bench.score_view(bench.tullius_view({}), truth)
 
 
-FAKE_CLI = """import json, sys
+FAKE_CLI = """import hashlib, json, sys
 from pathlib import Path
 dump = Path(sys.argv[1]); out = Path(sys.argv[sys.argv.index("--out-dir") + 1])
 with_cl = "--no-crash-logger" not in sys.argv
 summary = {"actionable_candidates": [{"module_filename": "Real.dll"}] if with_cl else [],
+           "dump_identity": {"sha256": hashlib.sha256(dump.read_bytes()).hexdigest()},
            "suspects": [{"module_filename": "Victim.dll"}],
            "signature_match": None,
            "quick_answer": {"case": "candidate", "suspect_mod": "", "suspect_file": "Real.dll" if with_cl else ""}}
-if with_cl:  # the analyzer finds the log next to the dump on its own
-    summary["crash_logger"] = {"log_path": "<redacted>\\\\crash.log"}
+log = dump.with_name("crash.log")
+if with_cl and log.exists():  # the analyzer finds the log next to the dump on its own
+    summary["crash_logger"] = {"log_path": "<redacted>\\\\crash.log",
+                              "log_sha256": hashlib.sha256(log.read_bytes()).hexdigest()}
 (out / (dump.stem + "_SkyrimDiagSummary.json")).write_text(json.dumps(summary), encoding="utf-8")
 """
 
@@ -183,6 +189,7 @@ def test_add_case_and_score_end_to_end():
         log.write_text(CONTENT_CATALOG_LOG, encoding="utf-8")
         corpus = root / "corpus"
         rc = bench.main(["add-case", "--corpus", str(corpus), "--id", "case-1", "--kind", "ctd",
+                         "--origin", "controlled",
                          "--dump", str(dump), "--crash-logger-log", str(log), "--expect-module", "Real.dll",
                          "--expect-quick-case", "candidate", "--expect-quick-action", "Check Real.dll.",
                          "--cli", sys.executable, str(fake_cli)])
@@ -191,6 +198,10 @@ def test_add_case_and_score_end_to_end():
         assert manifest["cases"][0]["ground_truth"] == {
             "modules": ["Real.dll"], "quick_answer": {"case": "candidate", "action": "Check Real.dll."}}
         report = bench.score_corpus(corpus)
+        assert report["cases_scored"] == 1 and report["cases"][0]["log_verification"] == "verified"
+        assert report["analyzer_builds"] == {"unknown": 2}
+        assert report["matches_current_analyzer"] is False
+        assert list(report["by_origin"]) == ["controlled"]
         views = report["cases"][0]["views"]
         assert views["tullius_only"]["outcome"] == "wrong"  # without the log only the victim shows
         assert views["tullius_with_crash_logger"]["outcome"] == "correct"
@@ -207,16 +218,28 @@ def test_add_case_and_score_end_to_end():
         assert report["overall"]["tullius_with_crash_logger_quick_answer"]["top3_recall"] is None
         # An older/unlabelled case changes the attribution denominator only.
         unlabelled = dict(manifest["cases"][0], id="older", ground_truth={"modules": ["Real.dll"]})
+        del unlabelled["origin"]
+        unlabelled["note"] = "real: confirmed by rollback"
         manifest["cases"].append(unlabelled)
         shutil.copytree(corpus / "cases" / "case-1", corpus / "cases" / "older")
+        for name in bench.CANDIDATE_VIEWS[:2]:
+            path = corpus / "cases" / "older" / f"{name}_summary.json"
+            # It is an independent incident even though the candidates are the same.
+            _write(path, dict(json.loads(path.read_text(encoding="utf-8")), dump_identity={"sha256": "c" * 64}))
         _write(corpus / "manifest.json", manifest)
-        overall = bench.score_corpus(corpus)["overall"]["tullius_only_quick_answer"]
+        report = bench.score_corpus(corpus)
+        assert list(report["by_origin"]) == ["incident", "controlled"]
+        assert report["by_origin"]["incident"]["tullius_only"]["cases"] == 1
+        assert "guidance" not in report["by_origin"]["incident"]["tullius_only_quick_answer"]
+        overall = report["overall"]["tullius_only_quick_answer"]
         assert overall["cases"] == 2
         assert overall["guidance"]["case"] == {"correct": 1, "wrong": 0, "missing": 0, "accuracy": 1.0}
         assert overall["guidance"]["action"] == {"correct": 0, "wrong": 0, "missing": 1, "accuracy": 0.0}
         printed = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "accuracy_benchmark.py"), "score",
                                   "--corpus", str(corpus)], capture_output=True, text=True)
         assert printed.returncode == 0
+        assert "--- incident ---" in printed.stdout and "--- controlled ---" in printed.stdout
+        assert "Current analyzer accuracy is unverified" in printed.stdout
         assert "Candidate ranking" in printed.stdout and "Quick answer" in printed.stdout, printed.stdout
         assert "missing=1" in printed.stdout, printed.stdout
         assert "guidance: case=correct, action=missing" in printed.stdout, printed.stdout
@@ -227,14 +250,194 @@ def test_add_case_and_score_end_to_end():
                                 capture_output=True, text=True)
         assert result.returncode != 0 and "exists" in (result.stderr + result.stdout)
         # The crash_logger view must read the log the analyzer paired.
-        other = root / "other.log"
-        other.write_text(CONTENT_CATALOG_LOG, encoding="utf-8")
+        other = root / "other" / log.name
+        other.parent.mkdir()
+        other.write_text(CONTENT_CATALOG_LOG.replace("NPCWaterAIFix.dll", "WrongFrame.dll"), encoding="utf-8")
         for log_args in (["--crash-logger-log", str(other)], []):
             result = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "accuracy_benchmark.py"), "add-case",
                                      "--corpus", str(corpus), "--id", "case-2", "--kind", "ctd", "--dump", str(dump),
                                      *log_args, "--expect-none", "--cli", sys.executable, str(fake_cli)],
                                     capture_output=True, text=True)
             assert result.returncode != 0 and "crash.log" in (result.stderr + result.stdout), result
+            if log_args:
+                assert "SHA-256 mismatch" in result.stderr
+            assert not (corpus / "cases" / "case-2").exists()
+            assert json.loads((corpus / "manifest.json").read_text(encoding="utf-8")) == manifest
+
+
+def test_mechanism_only_never_becomes_a_mod_attribution():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cli = root / "cli.py"
+        cli.write_text(FAKE_CLI, encoding="utf-8")
+        dump = root / "case.dmp"
+        dump.write_bytes(b"MDMP")
+        log = root / "crash.log"
+        log.write_text(CONTENT_CATALOG_LOG, encoding="utf-8")
+        corpus = root / "corpus"
+        opts = ["add-case", "--corpus", str(corpus), "--id", "only-guidance", "--kind", "ctd",
+                "--dump", str(dump), "--crash-logger-log", str(log), "--origin", "incident"]
+        for bad in ([], ["--expect-module", " "], ["--expect-quick-case", ""]):
+            try:
+                bench.main([*opts, *bad, "--cli", sys.executable, str(cli)])
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("a case needs at least one independent label")
+        assert not corpus.exists()
+        assert bench.main([*opts, "--expect-quick-case", "candidate", "--cli", sys.executable, str(cli)]) == 0
+        report = bench.score_corpus(corpus)
+        assert report["cases"][0]["truth"] == {"quick_answer": {"case": "candidate"}}
+        for name, metrics in report["by_origin"]["incident"].items():
+            assert metrics["cases"] == 0 and metrics["unlabelled"] == 1
+            assert metrics["top1_accuracy"] is None and metrics["top3_recall"] is None
+            assert metrics["wrong_lead_rate"] is None and metrics["abstain_rate"] is None
+            assert report["cases"][0]["views"][name]["outcome"] == "unlabelled"
+            if name in bench.QUICK_ANSWER_VIEWS:
+                assert metrics["guidance"]["case"]["accuracy"] == 1.0
+
+
+def test_case_provenance_and_rejected_log():
+    assert bench._origin({"note": "crash test manually triggered"}) == "controlled"
+    assert bench._origin({"note": "crash test: engine lock"}) == "controlled"
+    assert bench._origin({"note": "unspecified"}) == "unclassified"
+    assert bench._origin({"origin": "controlled", "note": "real: older note"}) == "controlled"
+    for logger in ({"process_id": 15}, {"pairing": {"process_mismatch": True}}):
+        try:
+            bench.check_paired_log({"pid": 8, "crash_logger": dict(logger, log_path="crash.log")},
+                                   Path("crash.log"))
+        except SystemExit as exc:
+            assert "process ID mismatch" in str(exc)
+        else:
+            raise AssertionError("a matching filename is insufficient for a rejected log")
+
+
+def test_log_verification_uses_the_raw_bytes_of_the_parsed_log():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dump = root / "example.dmp"
+        dump.write_bytes(b"MDMP")
+        log = root / "crash.log"
+        raw = b"\xef\xbb\xbf" + CONTENT_CATALOG_LOG.replace("\n", "\r\n").encode()
+        log.write_bytes(raw)
+        copy = root / "reviewed" / log.name
+        copy.parent.mkdir()
+        copy.write_bytes(raw)
+        cli = root / "cli.py"
+        cli.write_text(FAKE_CLI, encoding="utf-8")
+        corpus = root / "corpus"
+        options = ["add-case", "--corpus", str(corpus), "--id", "copy", "--kind", "ctd",
+                   "--origin", "controlled", "--dump", str(dump), "--crash-logger-log", str(copy),
+                   "--expect-module", "Real.dll", "--replace", "--cli", sys.executable, str(cli)]
+        assert bench.main(options) == 0
+        base = corpus / "cases" / "copy"
+        view_path = base / "crash_logger_view.json"
+        view = json.loads(view_path.read_text(encoding="utf-8"))
+        assert view["log_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert view["lead"] == "NPCWaterAIFix.dll"
+        before = {p: p.read_bytes() for p in corpus.rglob("*.json")}
+        copy.write_bytes(raw.replace(b"\r\n", b"\n"))  # read_text() would normalize these differences.
+        try:
+            bench.main(options)
+        except SystemExit as exc:
+            assert "SHA-256 mismatch" in str(exc)
+        else:
+            raise AssertionError("logs with different bytes must not replace the recorded case")
+        assert all(path.read_bytes() == old for path, old in before.items())
+        for value, status in ((None, "unverified"), ("z" * 64, "unverified"), ("1" * 64, "mismatch")):
+            _write(view_path, dict(view, log_sha256=value))
+            report = bench.score_corpus(corpus)
+            assert report["cases_scored"] == 0
+            assert report["cases"][0]["log_verification"] == status
+            assert report["overall"]["crash_logger"]["top1_accuracy"] is None
+        _write(view_path, view)
+        summary_path = base / "tullius_with_crash_logger_summary.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        logger = summary["crash_logger"]
+        for changes, expected in (({"log_sha256": None}, "log_sha256"),
+                                  ({"pairing": {"conflicting_reports": True}}, "excluded"),
+                                  ({"pairing": {"evidence_excluded": True}}, "excluded")):
+            changed = dict(summary, crash_logger=dict(logger, **changes))
+            try:
+                bench.check_paired_log(changed, log)
+            except SystemExit as exc:
+                assert expected in str(exc)
+            else:
+                raise AssertionError("labelled cases require usable paired evidence")
+            _write(summary_path, changed)
+            report = bench.score_corpus(corpus)
+            assert report["cases_scored"] == 0
+            assert report["cases"][0]["log_verification"] == ("unverified" if "log_sha256" in changes else "rejected")
+
+
+def test_multi_report_log_scores_only_the_section_the_analyzer_used():
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "mixed.log"
+        parts = [CONTENT_CATALOG_LOG.replace("CRASH TIME:", heading).replace("NPCWaterAIFix.dll", f"Case{i}.dll")
+                 .replace("\n", "\r\n").encode() for i, heading in enumerate(("CRASH TIME:", "\tcrash time:", "CRASH TIME:"))]
+        raw = b"preamble\r\n" + b"".join(parts)
+        log.write_bytes(raw)
+        logger = {"log_path": log.name, "log_sha256": hashlib.sha256(raw).hexdigest(),
+                  "pairing": {"report_isolated": True}}
+        summary = {"crash_logger": logger}
+        for index, part in enumerate(parts):
+            logger["report_sha256"] = hashlib.sha256(part).hexdigest()
+            view = bench.check_paired_log(summary, log)
+            assert view["lead"] == f"Case{index}.dll"
+            assert bench._log_verification({}, summary, view) == "verified"
+            assert bench._log_verification({}, summary, dict(view, report_sha256=None)) == "unverified"
+            assert bench._log_verification({}, summary, dict(view, report_sha256="0" * 64)) == "mismatch"
+        for raw, digest in ((raw, None), (raw, "0" * 64), (parts[0] * 2, hashlib.sha256(parts[0]).hexdigest())):
+            log.write_bytes(raw)
+            logger.update(log_sha256=hashlib.sha256(raw).hexdigest(), report_sha256=digest)
+            try:
+                bench.check_paired_log(summary, log)
+            except SystemExit as exc:
+                assert "isolated Crash Logger report" in str(exc)
+            else:
+                raise AssertionError("a matching file digest cannot stand in for a verified report")
+
+
+def test_score_preserves_observations_but_counts_each_event_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        corpus = Path(tmp)
+        manifest = {"cases": []}
+        root_id = "crash_20261212_190001_123_pid72"
+        for case_id, sha, kind in (("rich", "b", "crash_recapture"), ("primary", "a", "crash"),
+                                   ("z_alias", "b", ""), ("other", "c", "crash")):
+            base = corpus / "cases" / case_id
+            manifest["cases"].append({"id": case_id, "origin": "incident", "kind": "ctd",
+                                      "ground_truth": {"modules": ["Actual.dll"]}})
+            summary = {"dump_path": "same.dmp", "dump_identity": {"sha256": sha * 64},
+                       "suspects": [{"module_filename": "Other.dll" if sha == "b" else "Actual.dll"}]}
+            if kind:
+                event = root_id if case_id != "other" else root_id.replace("190001", "190002")
+                summary["incident"] = {"capture_kind": kind, "root_incident_id": event,
+                                       "incident_id": event.replace("crash_", kind + "_")}
+            for name in bench.CANDIDATE_VIEWS[:2]:
+                _write(base / f"{name}_summary.json", summary)
+            _write(base / "crash_logger_view.json", bench.crash_logger_view(None))
+        for _ in range(2):
+            manifest["cases"].reverse()
+            _write(corpus / "manifest.json", manifest)
+            report = bench.score_corpus(corpus)
+            assert len(report["cases"]) == 4 and report["cases_scored"] == 2
+            assert report["excluded_cases"] == {"duplicate incident": 2}
+            assert report["overall"]["tullius_only"]["top1_accuracy"] == 1.0
+            assert report["by_origin"]["incident"]["tullius_only"]["cases"] == 2
+            assert all(case["log_verification"] == "no_log" for case in report["cases"])
+        rich = manifest["cases"][0]
+        assert rich["id"] == "rich"
+        for patch, reason in (({"ground_truth": {"none": True}}, "conflicting ground truth"),
+                              ({"ground_truth": {"modules": ["Other.dll"]}}, "conflicting ground truth"),
+                              ({"origin": "controlled"}, "conflicting origins")):
+            _write(corpus / "manifest.json", {"cases": [dict(rich, **patch), *manifest["cases"][1:]]})
+            report = bench.score_corpus(corpus)
+            assert report["cases_scored"] == 1 and report["excluded_cases"] == {reason: 3}
+        _write(corpus / "manifest.json", {"cases": manifest["cases"][-1:]})
+        _write(corpus / "cases" / "other" / "tullius_only_summary.json", {"dump_identity": {"sha256": "1" * 64}})
+        report = bench.score_corpus(corpus)
+        assert report["cases_scored"] == 0 and report["excluded_cases"] == {"dump SHA-256 mismatch": 1}
 
 
 def main() -> int:

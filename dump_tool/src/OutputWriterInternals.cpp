@@ -1,6 +1,8 @@
 #include "OutputWriterInternals.h"
 #include "TextFormat.h"
 #include "FileRead.h"
+#include "CrashLogger.h"
+#include "JsonValue.h"
 #include "DumpIdentity.h"
 #include "SkyrimDiagLongPath.h"
 #include "Utf.h"
@@ -484,15 +486,46 @@ void LoadExistingSummaryTriage(
     }
   }
 
+  // Old summaries and current generation state take precedence. For a
+  // timestamp-only change accept a review only when the full byte identity
+  // agrees and the saved generations have no conflicting reviewer decisions.
   existingText.clear();
-  if (!ReadTextFileUtf8(skydiag::PathForIo(summaryPath), &existingText)) {
-    return;
+  nlohmann::json mirror;
+  if (ReadTextFileUtf8(skydiag::PathForIo(summaryPath), &existingText)) {
+    mirror = nlohmann::json::parse(existingText, nullptr, false);
+    if (MergeIdentityBoundTriage(mirror, identity, triage)) return;
   }
-  const auto existing = nlohmann::json::parse(existingText, nullptr, false);
-  if (existing.is_discarded()) {
-    return;
+  if (statePath.empty()) return;
+
+  const auto priorIdentity = [&](const nlohmann::json& doc) -> std::optional<DumpIdentity> {
+    const auto it = doc.find("dump_identity");
+    if (it == doc.end()) return std::nullopt;
+    auto prior = identity;
+    prior.last_write_time_utc_100ns = JsonUnsigned(*it, "last_write_time_utc_100ns").value_or(0);
+    if (!DumpIdentityMatchesJson(*it, prior)) return std::nullopt;
+    return prior;
+  };
+  std::optional<nlohmann::json> found;
+  std::error_code ec;
+  for (const auto& file : skydiag::ListDirectoryForIo(statePath.parent_path(), ec)) {
+    if (file.directory || file.path.extension() != L".json" || file.path == statePath) continue;
+    if (!ReadTextFileUtf8(skydiag::PathForIo(file.path), &existingText)) return;
+    const auto doc = nlohmann::json::parse(existingText, nullptr, false);
+    const auto prior = priorIdentity(doc);
+    if (!prior || TriageStatePath(outBase, *prior).filename() != file.path.filename()) continue;
+    auto candidate = DefaultTriageFields();
+    if (!MergeIdentityBoundTriage(doc, *prior, &candidate)) continue;
+    // signature_matched is recomputed during analysis and is not an edit.
+    candidate.erase("signature_matched");
+    if (found && *found != candidate) return;
+    found = std::move(candidate);
   }
-  MergeIdentityBoundTriage(existing, identity, triage);
+  if (ec && ec != std::errc::no_such_file_or_directory) return;
+  if (found) {
+    triage->update(*found);
+  } else if (const auto prior = priorIdentity(mirror)) {
+    MergeIdentityBoundTriage(mirror, *prior, triage);
+  }
 }
 
 bool WriteTriageState(
@@ -668,57 +701,156 @@ std::filesystem::path DefaultOutDirForDump(const std::filesystem::path& dumpPath
   return std::filesystem::current_path();
 }
 
-std::filesystem::path FindIncidentManifestForDump(const std::filesystem::path& outBase, std::wstring_view dumpStem)
+namespace {
+
+bool SameFileName(std::wstring_view a, std::wstring_view b)
 {
-  const auto tsOpt = TryExtractTimestampTokenW(dumpStem);
-  if (!tsOpt) {
-    return {};
+  return a.size() == b.size() && CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
+    b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
+
+std::string_view ExpectedIncidentKind(std::wstring stem)
+{
+  std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t c) { return std::towlower(c); });
+  if (stem.find(L"_manual_") != std::wstring::npos) return "manual";
+  if (stem.find(L"_hang_") != std::wstring::npos) return "hang";
+  if (stem.find(L"_crash_") != std::wstring::npos || stem.find(L"_released_") != std::wstring::npos) {
+    return stem.ends_with(L"_richer") || stem.ends_with(L"_full") ? "crash_recapture" : "crash";
   }
-  const std::wstring& ts = *tsOpt;
-
-  // A recapture dump (SkyrimDiag_Crash_<ts>_Richer.dmp, ..._Full.dmp) shares
-  // its timestamp with the crash dump it follows, and both manifests are in
-  // the folder: its own comes first.
-  const auto endsWith = [&](std::wstring_view suffix) {
-    return dumpStem.size() >= suffix.size() && dumpStem.substr(dumpStem.size() - suffix.size()) == suffix;
-  };
-  const bool recapture = endsWith(L"_Richer") || endsWith(L"_Full");
-  const std::wstring crash = L"SkyrimDiag_Incident_Crash_" + ts + L".json";
-  const std::wstring crashRecapture = L"SkyrimDiag_Incident_CrashRecapture_" + ts + L".json";
-  const std::wstring candidates[] = {
-    recapture ? crashRecapture : crash,
-    recapture ? crash : crashRecapture,
-    L"SkyrimDiag_Incident_Hang_" + ts + L".json",
-    L"SkyrimDiag_Incident_Manual_" + ts + L".json",
-  };
-
-  for (const auto& name : candidates) {
-    const auto p = outBase / name;
-    if (skydiag::IsRegularFileForIo(p)) {
-      return p;
-    }
-  }
-
   return {};
 }
 
-bool TryLoadIncidentManifestJson(const std::filesystem::path& path, nlohmann::json* out)
+// Only the helper's own binding of a specific capture to this process can
+// give two *different* dumps a shared history identity. Never use a timestamp
+// or a bucket alone. A collision can give the recapture its own timestamp.
+std::string VerifiedRootIncident(
+  const nlohmann::json& manifest, std::string_view kind, const std::wstring& ts,
+  std::uint32_t pid, const std::wstring& filename)
 {
-  if (out) {
-    *out = nlohmann::json();
+  if (!pid || JsonUnsigned(manifest, "pid") != pid ||
+      JsonValueOr(manifest, "timestamp_local", std::string{}) != WideToUtf8(ts) ||
+      JsonValueOr(manifest, "capture_kind", std::string{}) != kind) {
+    return {};
   }
-  std::string txt;
-  if (!ReadTextFileUtf8(skydiag::PathForIo(path), &txt)) {
-    return false;
+  const auto suffix = "_pid" + std::to_string(pid);
+  const auto id = std::string(kind) + "_" + WideToUtf8(ts) + suffix;
+  if (JsonValueOr(manifest, "incident_id", std::string{}) != id) {
+    return {};
   }
-  const auto j = nlohmann::json::parse(txt, nullptr, false);
-  if (j.is_discarded() || !j.is_object()) {
-    return false;
+  if (kind == "crash" && SameFileName(filename, L"SkyrimDiag_Crash_" + ts + L".dmp")) {
+    return id;
   }
-  if (out) {
-    *out = j;
+  if (kind != "crash_recapture" ||
+      (!SameFileName(filename, L"SkyrimDiag_Crash_" + ts + L"_Richer.dmp") &&
+       !SameFileName(filename, L"SkyrimDiag_Crash_" + ts + L"_Full.dmp"))) {
+    return {};
   }
-  return true;
+  const auto ctx = manifest.find("context");
+  if (ctx == manifest.end() || JsonValueOr(*ctx, "reason", std::string{}) != "auto_recapture") {
+    return {};
+  }
+  const auto source = Utf8ToWide(JsonValueOr(*ctx, "source_dump", std::string{}));
+  const auto sourceTs = TryExtractTimestampTokenW(source);
+  if (!sourceTs || (sourceTs->size() != 15 && sourceTs->size() != 19) ||
+      !SameFileName(source, L"SkyrimDiag_Crash_" + *sourceTs + L".dmp")) {
+    return {};
+  }
+  const auto root = "crash_" + WideToUtf8(*sourceTs) + suffix;
+  if ((*sourceTs != ts || ctx->contains("source_incident_id")) &&
+      JsonValueOr(*ctx, "source_incident_id", std::string{}) != root) {
+    return {};
+  }
+  return root;
+}
+
+}  // namespace
+
+IncidentSnapshot SelectIncidentForDump(
+  const std::filesystem::path& dump, const std::filesystem::path& outBase, std::uint32_t pid)
+{
+  IncidentSnapshot selected;
+  const auto stem = dump.stem().wstring();
+  const auto ts = TryExtractTimestampTokenW(stem);
+  if (!ts) return selected;
+
+  const auto expected = ExpectedIncidentKind(stem);
+  const auto filename = dump.filename().wstring();
+  const auto inputDir = DefaultOutDirForDump(dump);
+  const auto outputDir = outBase.empty() ? inputDir : outBase;
+  const auto normalized = [](const std::filesystem::path& dir) {
+    std::error_code ec;
+    const auto p = std::filesystem::absolute(skydiag::PlainPath(dir), ec);
+    return ((ec ? dir : p) / L".").lexically_normal().wstring();
+  };
+  const bool oneDir = SameFileName(normalized(inputDir), normalized(outputDir));
+  struct Kind { const wchar_t* name; std::string_view key; };
+  constexpr Kind kinds[] = { { L"Crash", "crash" }, { L"CrashRecapture", "crash_recapture" },
+                             { L"Hang", "hang" }, { L"Manual", "manual" } };
+  for (const bool local : {true, false}) {
+    if (!local && oneDir) break;
+    const auto& dir = local ? inputDir : outputDir;
+    for (const auto& kind : kinds) {
+      const auto path = dir / (std::wstring(L"SkyrimDiag_Incident_") + kind.name + L"_" + *ts + L".json");
+      if (!skydiag::IsRegularFileForIo(path)) continue;
+      auto bytes = ReadWholeFileUtf8(path, nullptr, std::uint64_t{4} * 1024u * 1024u);
+      selected.candidates.push_back({path.filename().wstring(), bytes ? ContentSha256(*bytes) : "", local});
+      // Fingerprint even rejected/later inputs for the viewer's cache check.
+      if (!bytes || !selected.path.empty() || (!expected.empty() && kind.key != expected)) continue;
+      const auto doc = nlohmann::json::parse(*bytes, nullptr, false);
+      if (!doc.is_object()) continue;
+      const auto declared = JsonValueOr(doc, "capture_kind", std::string{});
+      const auto timestamp = JsonValueOr(doc, "timestamp_local", std::string{});
+      if ((!declared.empty() && declared != kind.key) || (!timestamp.empty() && timestamp != WideToUtf8(*ts)) ||
+          (pid && doc.contains("pid") && JsonUnsigned(doc, "pid") != pid)) continue;
+      const auto artifacts = doc.find("artifacts");
+      const auto bound = artifacts == doc.end() ? std::wstring{} :
+        Utf8ToWide(JsonValueOr(*artifacts, "dump", std::string{}));
+      // Sparse legacy manifests require a recognized capture kind in the
+      // dump name. A renamed dump needs an explicit artifact match.
+      if (bound.empty() ? expected.empty() : !SameFileName(bound, filename)) continue;
+      selected.path = path.wstring();
+      selected.bytes = std::move(*bytes);
+      if (!bound.empty()) selected.root_id = VerifiedRootIncident(doc, kind.key, *ts, pid, filename);
+    }
+  }
+  return selected;
+}
+
+// Legacy "triggered" meant the policy matched. Only a completed new
+// record identifies a second file. Never promote the plan to a success.
+nlohmann::json NormalizeRecaptureEvaluation(nlohmann::json value)
+{
+  if (!value.is_object()) {
+    return nlohmann::json::object();
+  }
+  if (!value.contains("status") && !value.contains("written")) {
+    if (JsonValueOr(value, "triggered", false)) {
+      value["policy_matched"] = true;
+      value["status"] = "unconfirmed";
+      value["status_reason"] = "legacy_decision";
+      value["triggered"] = false;
+    }
+    return value;
+  }
+  const auto status = JsonValueOr(value, "status", std::string{});
+  const auto name = JsonValueOr(value, "dump", std::string{});
+  const bool written = status == "written" && JsonValueOr(value, "written", false) &&
+    name.size() > 4 && name.ends_with(".dmp") && name.find_first_of("/\\:\r\n") == std::string::npos;
+  if (status == "written" && !written) {
+    value["status"] = "unconfirmed";
+    value["status_reason"] = "incomplete_record";
+  }
+  value["triggered"] = written;
+  value["written"] = written;
+  if (!written) {
+    value["dump"] = "";
+  }
+  return value;
+}
+
+std::filesystem::path FindIncidentManifestForDump(const std::filesystem::path& outBase, std::wstring_view dumpStem)
+{
+  return SelectIncidentForDump(outBase / (std::wstring(dumpStem) + L".dmp"), outBase, 0).path;
 }
 
 }  // namespace skydiag::dump_tool::internal::output_writer

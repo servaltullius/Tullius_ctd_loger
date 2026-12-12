@@ -27,8 +27,7 @@
 namespace skydiag::dump_tool {
 
 using skydiag::dump_tool::internal::output_writer::DefaultOutDirForDump;
-using skydiag::dump_tool::internal::output_writer::FindIncidentManifestForDump;
-using skydiag::dump_tool::internal::output_writer::TryLoadIncidentManifestJson;
+using skydiag::dump_tool::internal::output_writer::SelectIncidentForDump;
 
 std::filesystem::path ResolveCrashHistoryPath(
   const std::wstring& dumpPath,
@@ -60,15 +59,10 @@ void LoadIncidentCaptureProfile(
   const auto outBase = !outDir.empty()
     ? std::filesystem::path(outDir)
     : DefaultOutDirForDump(dumpFs);
-  const auto manifestPath = FindIncidentManifestForDump(outBase, dumpFs.stem().wstring());
-  if (manifestPath.empty()) {
-    return;
-  }
-
-  nlohmann::json incidentManifest;
-  if (!TryLoadIncidentManifestJson(manifestPath, &incidentManifest) || !incidentManifest.is_object()) {
-    return;
-  }
+  out.incident_snapshot = SelectIncidentForDump(dumpFs, outBase, out.pid);
+  if (out.incident_snapshot->path.empty()) return;
+  const auto incidentManifest = nlohmann::json::parse(out.incident_snapshot->bytes, nullptr, false);
+  if (!incidentManifest.is_object()) return;
 
   out.incident_capture_kind = JsonValueOr(incidentManifest, "capture_kind", std::string{});
   if (const auto diagnostics = incidentManifest.find("dump_diagnostics");
@@ -119,7 +113,8 @@ void LoadIncidentCaptureProfile(
     out.incident_capture_profile_full_memory = JsonValueOr(capture_profile, "include_full_memory", false);
   }
   if (incidentManifest.contains("recapture_evaluation") && incidentManifest["recapture_evaluation"].is_object()) {
-    const auto& recapture_evaluation = incidentManifest["recapture_evaluation"];
+    const auto recapture_evaluation =
+      internal::output_writer::NormalizeRecaptureEvaluation(incidentManifest["recapture_evaluation"]);
     out.incident_recapture_evaluation_present = true;
     out.incident_recapture_triggered = JsonValueOr(recapture_evaluation, "triggered", false);
     out.incident_recapture_kind = JsonValueOr(recapture_evaluation, "kind", std::string{});
@@ -274,6 +269,8 @@ void LoadCrashHistoryContext(
   history.LoadFromFile(historyPath);
   const auto dumpFile = WideToUtf8(std::filesystem::path(dumpPath).filename().wstring());
   const auto dumpIdentityKey = CrashHistoryIdentityKey(out);
+  const auto rootId = out.incident_snapshot ? out.incident_snapshot->root_id : std::string{};
+  const bool recapture = !rootId.empty() && out.incident_capture_kind == "crash_recapture";
   const auto bucketKey = WideToUtf8(out.crash_bucket_key);
 
   // ADR-0025: earlier failed loads of the same save (by capture time, so the
@@ -289,15 +286,17 @@ void LoadCrashHistoryContext(
     query.content_sha256 = out.dump_identity.sha256;
     query.dump_file = dumpFile;
     query.dump_identity_key = dumpIdentityKey;
+    query.root_incident_id = rootId;
+    query.is_recapture = recapture;
     const auto saveStats = history.GetSaveLoadCrashStats(query);
     out.save_load.earlier_crashes = saveStats.count;
     out.save_load.other_save_crashes = saveStats.other_save_count;
     out.save_load.crash_places = saveStats.places.size();
     out.save_load.all_places_known = saveStats.all_places_known;
-    out.save_load.history_fingerprint = history.SaveLoadHistoryFingerprint(out.dump_identity.sha256);
+    out.save_load.history_fingerprint = history.SaveLoadHistoryFingerprint(out.dump_identity.sha256, rootId, recapture);
   }
 
-  history.RemoveEntriesForDumpFile(dumpFile, dumpIdentityKey);
+  history.RemoveEntriesForDumpFile(dumpFile, dumpIdentityKey, rootId, recapture);
 
   out.history_stats = history.GetModuleStats(20);
 
@@ -418,6 +417,10 @@ void AppendCrashHistoryEntry(
   entry.timestamp_utc = analysisTimestamp;
   entry.dump_file = WideToUtf8(std::filesystem::path(dumpPath).filename().wstring());
   entry.dump_identity_key = CrashHistoryIdentityKey(out);
+  if (out.incident_snapshot) {
+    entry.root_incident_id = out.incident_snapshot->root_id;
+    entry.is_recapture = !entry.root_incident_id.empty() && out.incident_capture_kind == "crash_recapture";
+  }
   entry.bucket_key = WideToUtf8(out.crash_bucket_key);
 
   // A freeze's top is the module its quick answer names, and none when it

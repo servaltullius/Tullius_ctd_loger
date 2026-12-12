@@ -19,6 +19,32 @@
 #include "SkyrimDiagHelper/HeadlessAnalysisPolicy.h"
 
 namespace skydiag::helper::internal {
+namespace {
+
+bool RetryableHangDumpError(DWORD error) noexcept
+{
+  // A temporary file or directory collision often reports ACCESS_DENIED.
+  // Don't retry unsupported dump formats, invalid handles or unknown errors.
+  switch (error) {
+  case ERROR_ACCESS_DENIED:
+  case ERROR_FILE_EXISTS:
+  case ERROR_ALREADY_EXISTS:
+  case ERROR_SHARING_VIOLATION:
+  case ERROR_LOCK_VIOLATION:
+  case ERROR_BUSY:
+  case ERROR_DISK_FULL:
+  case ERROR_HANDLE_DISK_FULL:
+  case ERROR_PATH_NOT_FOUND:
+  case ERROR_WRITE_FAULT:
+  case ERROR_PARTIAL_COPY:
+  case ERROR_RETRY:
+    return true;
+  default:
+    return false;
+  }
+}
+
+}  // namespace
 
 HangTickResult ExecuteConfirmedHangCapture(
   const skydiag::helper::HelperConfig& cfg,
@@ -27,9 +53,10 @@ HangTickResult ExecuteConfirmedHangCapture(
   const skydiag::helper::HangDecision& decision,
   std::uint32_t stateFlags,
   std::wstring* pendingHangViewerDumpPath,
-  HangCaptureState* state)
+  HangCaptureState* state,
+  const std::wstring& proposedTs)
 {
-  const auto ts = Timestamp();
+  const auto ts = AvailableCaptureTimestamp(outBase, L"SkyrimDiag_Hang_", proposedTs);
   const auto wctPath = outBase / (L"SkyrimDiag_WCT_" + ts + L".json");
   const auto dumpPath = (outBase / (L"SkyrimDiag_Hang_" + ts + L".dmp")).wstring();
   const auto etwPath = outBase / (L"SkyrimDiag_Hang_" + ts + L".etl");
@@ -43,10 +70,24 @@ HangTickResult ExecuteConfirmedHangCapture(
   request.wctPath = wctPath;
   request.dumpPath = dumpPath;
   request.captureModalDialogs = true;
+  const auto heartbeat = proc.shm ? proc.shm->header.last_heartbeat_qpc : 0u;
   const auto capture = CaptureFreezeDumpAndWct(cfg, proc, outBase, decision, stateFlags, request);
   const bool dumpWritten = capture.dumpWritten;
+  if (capture.interruptedByCrash && !dumpWritten) {
+    if (state) {
+      state->nextHangRetryTick64 = 0;
+    }
+    return HangTickResult::kContinue;
+  }
   if (state) {
+    ++state->hangDumpAttempts;
+    state->nextHangRetryTick64 = 0;
+    state->hangCapturedThisEpisode = dumpWritten;
     state->hangCaptureFailedThisEpisode = !dumpWritten;
+    state->captureMayBeSlowShutdownThisEpisode =
+      MayBeSlowShutdown(stateFlags, decision.isLoading, state->gameQuitRequested);
+    state->captureThresholdSecThisEpisode = decision.thresholdSec;
+    state->episodeHeartbeatQpc = heartbeat;
     if (capture.modalDialogHeartbeatQpc) {
       NoteHangModalDialog(*state, *capture.modalDialogHeartbeatQpc);
     }
@@ -64,11 +105,29 @@ HangTickResult ExecuteConfirmedHangCapture(
     AppendLogLine(outBase, L"The game exited during the hang capture, so its hang dump could not be written.");
   } else if (!dumpWritten && state && skydiag::helper::IsGameProcessClosing(CountProcessThreads(proc.pid))) {
     state->hangSkippedAsClosingThisEpisode = true;
-    state->episodeHeartbeatQpc = proc.shm ? proc.shm->header.last_heartbeat_qpc : 0u;
     AppendLogLine(
       outBase,
       L"The game was closing by the end of the hang capture (1 thread left); the failed hang dump most likely "
       L"met its exit, not a freeze.");
+  }
+
+  if (!dumpWritten) {
+    const auto attempts = state ? state->hangDumpAttempts : 1u;
+    const bool retry = state && attempts < kMaxHangDumpAttempts &&
+      !state->hangSkippedAsClosingThisEpisode && !state->gameQuitRequested &&
+      RetryableHangDumpError(capture.writeError) && proc.process &&
+      WaitForSingleObject(proc.process, 0) == WAIT_TIMEOUT && !CrashSignalPending(proc) &&
+      heartbeat && proc.shm->header.last_heartbeat_qpc == heartbeat;
+    if (retry) {
+      state->nextHangRetryTick64 = GetTickCount64() + (attempts == 1u ? 2000u : 5000u);
+    }
+    AppendLogLine(outBase, L"Hang dump attempt failed (dump=" + std::filesystem::path(dumpPath).filename().wstring() +
+      L", attempt=" + std::to_wstring(attempts) + L", win32_error=" + std::to_wstring(capture.writeError) +
+      L", retry=" + (retry ? L"scheduled" : L"none") + L", " + capture.wctFailureSummary + L").");
+    return HangTickResult::kContinue;
+  }
+  if (capture.interruptedByCrash || CrashSignalPending(proc)) {
+    LogFreezeCapturePaths(outBase, L"Hang dump written: ", dumpPath, capture);
     return HangTickResult::kContinue;
   }
 
@@ -93,10 +152,9 @@ HangTickResult ExecuteConfirmedHangCapture(
   const std::string etwStatus = cfg.enableEtwCaptureOnHang ? (etwStarted ? "recording" : "start_failed") : "disabled";
 
   if (dumpWritten) {
-    PrintFreezeCapturePaths(L"[SkyrimDiagHelper] Hang dump written: ", dumpPath, wctPath);
+    LogFreezeCapturePaths(outBase, L"Hang dump written: ", dumpPath, capture);
     std::wcout << L"[SkyrimDiagHelper] Hang decision: secondsSinceHeartbeat=" << decision.secondsSinceHeartbeat
                << L" threshold=" << decision.thresholdSec << L" loading=" << (decision.isLoading ? L"1" : L"0") << L"\n";
-    LogFreezeCapturePaths(outBase, L"Hang dump written: ", dumpPath, wctPath, capture.objectMemory);
     AppendLogLine(outBase, L"Hang decision: secondsSinceHeartbeat=" + std::to_wstring(decision.secondsSinceHeartbeat) +
       L" threshold=" + std::to_wstring(decision.thresholdSec) + L" loading=" + std::to_wstring(decision.isLoading ? 1 : 0));
     if (cfg.enableIncidentManifest) {
@@ -109,7 +167,7 @@ HangTickResult ExecuteConfirmedHangCapture(
         ts,
         proc.pid,
         std::filesystem::path(dumpPath),
-        std::optional<std::filesystem::path>(wctPath),
+        capture.writtenWctPath,
         etwStarted ? std::optional<std::filesystem::path>(etwPath) : std::nullopt,
         etwStatus,
         stateFlags,
@@ -118,40 +176,32 @@ HangTickResult ExecuteConfirmedHangCapture(
         &capture.recapture,
         cfg,
         cfg.incidentManifestIncludeConfigSnapshot);
-      WriteFreezeManifest(outBase, manifestPath, manifest);
-      manifestWritten = true;
+      manifestWritten = WriteIncidentManifest(outBase, manifestPath, manifest);
     }
 
-    bool viewerNow = cfg.autoOpenViewerOnHang && !cfg.autoOpenHangAfterProcessExit;
-    if (cfg.autoOpenViewerOnHang) {
-      if (cfg.autoOpenHangAfterProcessExit) {
-        if (pendingHangViewerDumpPath) {
-          *pendingHangViewerDumpPath = dumpPath;
-        }
-        AppendLogLine(outBase, L"Queued hang dump for viewer auto-open on process exit.");
-      } else {
-        const auto launch = StartDumpToolViewer(cfg, dumpPath, outBase, L"hang");
-        viewerNow = (launch == DumpToolViewerLaunchResult::kLaunched);
-      }
-    }
-    const bool analyze = ShouldRunHeadlessDumpAnalysis(cfg, viewerNow, /*analysisRequired=*/false);
+    const bool viewerNow = cfg.autoOpenViewerOnHang && !cfg.autoOpenHangAfterProcessExit;
     const bool quitRequested = state && state->gameQuitRequested;
+    if (cfg.autoOpenViewerOnHang && cfg.autoOpenHangAfterProcessExit && pendingHangViewerDumpPath) {
+      *pendingHangViewerDumpPath = dumpPath;
+      AppendLogLine(outBase, L"Queued hang dump for viewer auto-open on process exit.");
+    }
     if (!viewerNow && state && MayBeSlowShutdown(stateFlags, decision.isLoading, quitRequested)) {
       // Nothing analyzes it until the hang settles (HeldHangDump).
       ReleaseHeldHangDump(cfg, outBase, L"another hang was captured", state);
-      state->heldDump = HeldHangDump{ dumpPath, analyze };
+      state->heldDump = HeldHangDump{ dumpPath, cfg.autoAnalyzeDump };
       AppendLogLine(
         outBase,
-        std::wstring(analyze ? L"Hang dump analysis waits" : L"Hang dump held")
+        std::wstring(cfg.autoAnalyzeDump ? L"Hang dump analysis waits" : L"Hang dump held")
           + L" until the game recovers or exits: "
           + (quitRequested ? L"the game was asked to quit before this freeze, so a freeze that lasts until a normal "
                              L"exit is a slow shutdown"
                            : L"a freeze in a menu that lasts until a normal exit is a slow shutdown")
           + (cfg.keepSlowShutdownHangDumps ? L" (kept, KeepSlowShutdownHangDumps=1)." : L", and its dump is removed."));
-    } else if (analyze) {
-      StartDumpToolHeadlessIfConfigured(cfg, dumpPath, outBase);
-    } else if (viewerNow && cfg.autoAnalyzeDump) {
-      AppendLogLine(outBase, L"Skipped headless analysis: viewer auto-open is enabled.");
+    } else if (!CrashSignalPending(proc)) {
+      StartDumpToolHeadlessIfConfigured(cfg, dumpPath, outBase, L"hang");
+      if (viewerNow && !CrashSignalPending(proc)) {
+        StartDumpToolViewer(cfg, dumpPath, outBase, L"hang");
+      }
     }
   }
 
@@ -173,13 +223,6 @@ HangTickResult ExecuteConfirmedHangCapture(
     ApplyRetentionFromConfig(cfg, outBase);
   }
 
-  if (state) {
-    state->hangCapturedThisEpisode = true;
-    state->captureMayBeSlowShutdownThisEpisode =
-      MayBeSlowShutdown(stateFlags, decision.isLoading, state->gameQuitRequested);
-    state->captureThresholdSecThisEpisode = decision.thresholdSec;
-    state->episodeHeartbeatQpc = proc.shm ? proc.shm->header.last_heartbeat_qpc : 0u;
-  }
   return HangTickResult::kContinue;
 }
 
@@ -201,7 +244,7 @@ void ReleaseHeldHangDump(
     outBase,
     L"Analyzing the held hang dump (" + std::wstring(why) + L"): " +
       std::filesystem::path(held.dumpPath).filename().wstring());
-  StartDumpToolHeadlessIfConfigured(cfg, held.dumpPath, outBase);
+  StartDumpToolHeadlessIfConfigured(cfg, held.dumpPath, outBase, L"held_hang");
 }
 
 void MaybeFinalizePendingHangEtwCapture(
@@ -257,7 +300,7 @@ void MaybeFinalizePendingHangEtwCapture(
   if (!pending->manifestPath.empty()) {
     std::wstring updErr;
     if (!TryUpdateIncidentManifestEtw(pending->manifestPath, pending->etwPath, etwStatus, &updErr)) {
-      AppendLogLine(outBase, L"Incident manifest ETW update failed: " + updErr);
+      AppendLogLine(outBase, L"Incident manifest ETW update failed: " + updErr + L": " + pending->manifestPath.wstring());
     }
   }
   *pending = PendingHangEtwCapture{};

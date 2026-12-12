@@ -158,7 +158,17 @@ std::optional<CrashLoggerExceptionLine> ParseCrashLoggerExceptionLineAscii(std::
 struct CrashLoggerIds {
   std::uint32_t process_id = 0;
   std::uint32_t exception_tid = 0;
+  bool conflicting_reports = false;
 };
+struct CrashLoggerReport {
+  std::string_view text;
+  CrashLoggerIds ids;
+  bool isolated = false;
+};
+// An ID-less old log and a concatenation of contradictory reports do not
+// carry the same evidence. Only a uniquely identified section may be used.
+CrashLoggerReport SelectCrashLoggerReportAscii(
+  std::string_view text, std::uint32_t processId, std::uint32_t exceptionTid);
 CrashLoggerIds ParseCrashLoggerIdsAscii(std::string_view logUtf8);
 std::uint32_t ParseCrashLoggerFreezeMainThreadIdAscii(std::string_view logUtf8);
 

@@ -23,7 +23,6 @@ struct PendingCrashRecaptureContext
   std::uint32_t unknownStreak = 0;
   std::uint32_t bucketSeenCount = 0;
   RecaptureDecision recaptureDecision{};
-  std::filesystem::path manifestPath;
 };
 
 DWORD CrashAnalysisTimeoutMs(const skydiag::helper::HelperConfig& cfg);

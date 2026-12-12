@@ -6,6 +6,7 @@
 
 #include "CaptureCommon.h"
 #include "CrashCapture.h"
+#include "DumpToolLaunch.h"
 #include "HelperLog.h"
 
 namespace skydiag::helper::internal {
@@ -72,7 +73,9 @@ void CleanupFilteredCrashArtifacts(
   }
 
   if (state->pendingCrashAnalysis.active) {
+    SkipPendingRecapture(outBase, &state->pendingCrashAnalysis, "filtered_crash");
     if (state->pendingCrashAnalysis.process) {
+      ForgetDumpToolAnalysis(state->pendingCrashAnalysis.process);
       if (!TerminateProcess(state->pendingCrashAnalysis.process, 1)) {
         AppendLogLine(
           outBase,
@@ -193,18 +196,11 @@ void ReleasePendingCrashAnalysisAtShutdown(const std::filesystem::path& outBase,
   if (!state || !state->pendingCrashAnalysis.active) {
     return;
   }
-  // The game exited after a crash (the cleanup of a normal exit already
-  // stopped the analyzer; a crash kept through an exit with code 0 comes here
-  // as any other). Stopping it now would lose the report when no viewer runs
-  // (AutoOpenViewerOnCrash=0): let it finish, unless the viewer opened at
-  // exit is analyzing the same dump.
-  if (state->crashViewerLaunchedAtExit) {
-    AppendLogLine(outBase, L"Helper shutting down; the crash viewer analyzes the same dump, so the tracked analyzer is stopped.");
-    ClearPendingCrashAnalysis(&state->pendingCrashAnalysis);
-  } else {
-    AppendLogLine(outBase, L"Helper shutting down while crash analysis is still running; leaving it to finish the report.");
-    DetachPendingCrashAnalysis(&state->pendingCrashAnalysis);
-  }
+  // A viewer process is not proof of publication. Keep the analyzer alive
+  // even if the viewer was launched. Filtered crashes are stopped separately.
+  SkipPendingRecapture(outBase, &state->pendingCrashAnalysis, "process_exited");
+  AppendLogLine(outBase, L"Helper shutting down while crash analysis is still running; leaving it to finish the report.");
+  DetachPendingCrashAnalysis(&state->pendingCrashAnalysis);
 }
 
 bool HandleLateRecoveryTick(

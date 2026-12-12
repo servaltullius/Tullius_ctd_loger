@@ -102,6 +102,7 @@ void TestOutputWriterEmitsAllFields()
     "\"symbolization\"",
     "\"resources\"",
     "\"actionable_candidates\"",
+    "\"candidate_rows\"",
     "\"freeze_analysis\"",
     "\"first_chance_context\"",
     "\"evidence\"",
@@ -319,7 +320,7 @@ void TestCrashLoggerFrameCandidateFamilySourceGuards()
     "dump_tool/src/CandidateConsensus.cpp",
     "dump_tool/src/EvidenceBuilderCandidates.cpp",
   });
-  const std::string summarySrc = ReadProjectText("dump_tool/src/OutputWriter.Summary.cpp");
+  const std::string summarySrc = ReadProjectText("dump_tool/src/OutputWriter.Candidates.cpp");
 
   AssertContains(candidateSrc, "crash_logger_frame", "Candidate consensus must recognize the crash_logger_frame family.");
   AssertContains(candidateSrc, "cross_validated", "Candidate consensus must still emit cross_validated actionable candidates.");

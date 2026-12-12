@@ -21,6 +21,7 @@
 #include "SkyrimDiag/CloseRequestHooks.h"
 #include "SkyrimDiag/CrashHandler.h"
 #include "SkyrimDiag/EventSinks.h"
+#include "SkyrimDiag/PluginRegistration.h"
 #include "SkyrimDiag/Heartbeat.h"
 #include "SkyrimDiag/ResourceLog.h"
 #include "SkyrimDiag/SharedMemory.h"
@@ -46,11 +47,24 @@ skydiag::plugin::HeartbeatConfig HeartbeatConfigFrom(const PluginConfig& cfg) no
   };
 }
 
+void NoteUnavailable(std::uint32_t flag) noexcept
+{
+  if (auto* shm = skydiag::plugin::GetShared()) {
+    InterlockedOr(reinterpret_cast<volatile LONG*>(&shm->header.state_flags), static_cast<LONG>(flag));
+  }
+}
+
 void OnDataLoaded(const PluginConfig& cfg)
 {
+  static skydiag::plugin::DataLoadedGate gate;
+  if (!gate.Enter()) return;
   // Register menu sinks before checking LoadingMenu so a LoadingMenu open
   // right around kDataLoaded cannot slip between the check and registration.
-  skydiag::plugin::RegisterEventSinks(cfg.logMenus);
+  const bool menuSinkReady = skydiag::plugin::RegisterEventSinks(cfg.logMenus);
+  if (!menuSinkReady) {
+    NoteUnavailable(skydiag::kState_MenuSinkUnavailable);
+    spdlog::warn("SkyrimDiag: menu event registration failed (UI unavailable). Loading and menu tracking are limited.");
+  }
 
   // If we're no longer in the loading menu, clear the initial loading flag.
   if (auto* shm = skydiag::plugin::GetShared()) {
@@ -74,11 +88,12 @@ void OnDataLoaded(const PluginConfig& cfg)
     }
   }
 
-  spdlog::info("SkyrimDiag: data loaded; heartbeat={}ms crashHookMode={} unhandledCrashHoldMs={} logMenus={}",
+  spdlog::info("SkyrimDiag: data loaded; heartbeat={}ms crashHookMode={} unhandledCrashHoldMs={} logMenus={} menuSink={}",
                cfg.heartbeatIntervalMs,
                cfg.crashHookMode,
                cfg.unhandledCrashHoldMs,
-               cfg.logMenus);
+               cfg.logMenus,
+               menuSinkReady ? "ready" : "unavailable");
 }
 
 void OnSkseMessage(SKSE::MessagingInterface::Message* message)
@@ -204,11 +219,13 @@ std::string DescribeCodeAddressForLog(std::uintptr_t address)
   const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
   const std::wstring_view full(path, length);
   const auto slash = full.find_last_of(L"\\/");
-  const std::wstring_view name = slash == std::wstring_view::npos ? full : full.substr(slash + 1);
+  const auto start = slash == std::wstring_view::npos ? 0u : slash + 1u;
   char nameUtf8[MAX_PATH * 3]{};
-  WideCharToMultiByte(
-    CP_UTF8, 0, name.data(), static_cast<int>(name.size()), nameUtf8, static_cast<int>(sizeof(nameUtf8)) - 1,
-    nullptr, nullptr);
+  if (start < full.size()) {
+    WideCharToMultiByte(
+      CP_UTF8, 0, path + start, static_cast<int>(full.size() - start), nameUtf8, static_cast<int>(sizeof(nameUtf8)) - 1,
+      nullptr, nullptr);
+  }
   std::snprintf(text, sizeof(text), "%s+0x%llX", nameUtf8,
     static_cast<unsigned long long>(address - reinterpret_cast<std::uintptr_t>(module)));
   return text;
@@ -395,8 +412,8 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
     skydiag::plugin::Note(
         /*tag=*/0x53455353494F4E31ull); // "SESSION1" (tag only)
 
-    // Start as early as possible: the helper relies on main-thread heartbeat
-    // updates.
+    // The task queue heartbeat can run before kDataLoaded. Its scheduler
+    // is independent of SKSE messaging registration below.
     skydiag::plugin::StartHeartbeatScheduler(HeartbeatConfigFrom(g_cfg));
 
     StartHelperIfConfigured(g_cfg);
@@ -427,11 +444,17 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
       }
     }
 
-    if (auto *msg = SKSE::GetMessagingInterface()) {
-      msg->RegisterListener(OnSkseMessage);
+    using skydiag::plugin::MessagingStatus;
+    const auto messaging = skydiag::plugin::RegisterMessaging(SKSE::GetMessagingInterface(), OnSkseMessage);
+    if (messaging != MessagingStatus::Registered) {
+      const bool missing = messaging == MessagingStatus::NoInterface;
+      NoteUnavailable(missing ? skydiag::kState_MessagingMissing : skydiag::kState_ListenerRejected);
+      spdlog::warn("SkyrimDiag: {}. Game lifecycle messages and menu/save-load events unavailable. Heartbeat tasks use a separate interface.",
+                   missing ? "SKSE messaging interface unavailable" : "SKSE RegisterListener failed");
     }
 
-    spdlog::info("SkyrimDiag: loaded (v{})", SKSE::GetPluginVersion().string("."));
+    spdlog::info("SkyrimDiag: loaded (v{}, messaging={})", SKSE::GetPluginVersion().string("."),
+                 messaging == MessagingStatus::Registered ? "ready" : "degraded");
     return true;
   } catch (...) {
     // Never unwind through the SKSE C ABI. Once SKSE initialization completed,
