@@ -10,6 +10,7 @@ import sys
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from build_root import build_root
 from release_contract import (
     BUILD_PROVENANCE_FILENAME,
     LICENSE_ZIP_ENTRY,
@@ -689,16 +690,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--zip", required=True, dest="zip_path")
-    parser.add_argument("--build-dir", default="build-win")
-    parser.add_argument("--winui-dir", default="build-winui")
+    parser.add_argument("--build-dir")
+    parser.add_argument("--winui-dir")
     parser.add_argument("--config", default="RelWithDebInfo")
     parser.add_argument("--require-clean", action="store_true")
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve()
     zip_path = _resolve(repo_root, args.zip_path)
-    build_dir = _resolve(repo_root, args.build_dir)
-    winui_dir = _resolve(repo_root, args.winui_dir)
+    build_dir = _resolve(repo_root, args.build_dir) if args.build_dir else build_root(repo_root) / "build-win"
+    winui_dir = _resolve(repo_root, args.winui_dir) if args.winui_dir else build_root(repo_root) / "build-winui"
 
     try:
         verify_release_zip(

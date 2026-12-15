@@ -29,4 +29,7 @@ if [[ ! -f "${BATCH_PATH}" ]]; then
 fi
 
 WIN_BATCH_PATH="$(wslpath -w "${BATCH_PATH}")"
-exec "${POWERSHELL_EXE}" -NoProfile -Command "& '${WIN_BATCH_PATH}'"
+if [[ -n "${SKYDIAG_BUILD_ROOT:-}" ]]; then
+  export WSLENV="SKYDIAG_BUILD_ROOT/p${WSLENV:+:$WSLENV}"
+fi
+exec "${POWERSHELL_EXE}" -NoProfile -Command "& '${WIN_BATCH_PATH}'; exit \$LASTEXITCODE"
