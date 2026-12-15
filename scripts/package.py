@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from build_root import build_root
 from release_contract import (
     BUILD_PROVENANCE_FILENAME,
     LICENSE_ZIP_ENTRY,
@@ -55,7 +56,7 @@ def main(argv: list[str]) -> int:
         description="Package SkyrimDiag as an MO2-friendly zip."
     )
     parser.add_argument(
-        "--build-dir", default="build", help="CMake build directory (default: build)"
+        "--build-dir", help="CMake directory (default: build-win under the build root)"
     )
     parser.add_argument(
         "--bin-dir", default="", help="Override binary output directory (optional)"
@@ -67,13 +68,12 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--winui-dir",
-        default="build-winui",
-        help="WinUI publish directory (default: build-winui)",
+        help="WinUI directory (default: build-winui under the build root)",
     )
     parser.add_argument(
         "--out",
         default="",
-        help="Output zip path (default: dist/Tullius_ctd_loger_v<version>.zip)",
+        help="Output zip path (default: versioned ZIP under the build root in dist/)",
     )
     parser.add_argument(
         "--no-pdb",
@@ -88,9 +88,10 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    build_dir = (root / args.build_dir).resolve()
+    outputs = build_root(root)
+    build_dir = (root / args.build_dir).resolve() if args.build_dir else outputs / "build-win"
     bin_dir = (root / args.bin_dir).resolve() if args.bin_dir else None
-    winui_dir = (root / args.winui_dir).resolve()
+    winui_dir = (root / args.winui_dir).resolve() if args.winui_dir else outputs / "build-winui"
 
     if not build_dir.exists():
         print(f"ERROR: build dir not found: {build_dir}", file=sys.stderr)
@@ -207,7 +208,7 @@ def main(argv: list[str]) -> int:
     out_zip = (
         Path(args.out)
         if args.out
-        else root / "dist" / release_zip_name(f"v{version}")
+        else outputs / "dist" / release_zip_name(f"v{version}")
     )
     if not out_zip.is_absolute():
         out_zip = (root / out_zip).resolve()

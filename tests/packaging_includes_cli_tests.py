@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -115,6 +116,7 @@ def _check_smoke_identity_family_contract() -> None:
 # What package.py and its provenance read from the repository root.
 PACKAGING_FIXTURE_FILES = (
     "scripts/package.py",
+    "scripts/build_root.py",
     "scripts/release_contract.py",
     "scripts/write_build_provenance.py",
     "CMakeLists.txt",
@@ -222,7 +224,7 @@ def main() -> int:
     assert "scripts/build-win.cmd" in gate_script, (
         "release gate must sync build-win.cmd alongside packaging scripts"
     )
-    assert 'WINUI_BUILD_ROOT="${WIN_ROOT}/build-winui"' in gate_script, (
+    assert 'WINUI_BUILD_ROOT="${OUTPUT_ROOT}/build-winui"' in gate_script, (
         "release gate must use the exact WinUI publish path instead of recursively selecting a candidate"
     )
     assert "cygpath -u" in gate_script, (
@@ -522,8 +524,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="skydiag_pkg_test_") as td:
         td_path = Path(td)
-        build_dir = td_path / "build"
-        winui_dir = td_path / "winui"
+        outputs = td_path / "external outputs"
+        build_dir = outputs / "build-win"
+        winui_dir = outputs / "build-winui"
         out_zip = td_path / "out.zip"
         fixture_root = _packaging_fixture_repo(td_path / "repo")
 
@@ -625,6 +628,18 @@ def main() -> int:
             )
 
         assert out_zip.is_file(), "package.py did not produce zip"
+
+        # Defaults must use this build, not old artifacts under the source tree.
+        subprocess.run(
+            [sys.executable, str(fixture_root / "scripts" / "package.py"), "--no-pdb"],
+            cwd=fixture_root,
+            env={**os.environ, "SKYDIAG_BUILD_ROOT": str(outputs)},
+            check=True,
+        )
+        version = _RELEASE_CONTRACT.project_version(fixture_root)
+        default_zip = outputs / "dist" / _RELEASE_CONTRACT.release_zip_name(f"v{version}")
+        assert default_zip.read_bytes() == out_zip.read_bytes()
+        assert not (fixture_root / "dist" / default_zip.name).exists()
 
         for output in REQUIRED_WINUI_BUILD_OUTPUTS:
             assert (winui_dir / output).is_file(), (

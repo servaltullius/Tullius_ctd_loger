@@ -82,11 +82,18 @@ For in-game validation without waiting:
 - In-game checks of known causes: `tools/crash_tester` (built only with `-DSKYDIAG_CRASH_TESTER=ON`, never packaged) is an SKSE plugin that causes crashes and freezes of known cause, by hotkey or unattended through `CrashTester.ini`; see its README.
 - Manual dump stress: `.github/workflows/dump-stress.yml` runs 16 shards (usually 16 runner hosts). Each prints its host details, optionally runs the whole Windows suite once (`full_suite_first`), then repeats selected tests (default: the helper smoke and crash dump context tests) until the first failure. It found the CI-only crash-dump failure (`0x800706F8`, earlier misread as `ERROR_PARTIAL_COPY`) on AMX hosts with Server 2022 dbghelp, fixed in v0.2.60-rc3. `io_trace` (default on) makes a failing dump report the failed file write. Run: `gh workflow run dump-stress.yml --ref main`. `-f defender_exclusion=true` excludes the workspace and test executables from Microsoft Defender.
 
+### Local build paths
+
+Run `python scripts/build_root.py` (or `python3` in WSL) from the checkout. If the drive has a top-level `skyrim-build` directory, the tools use its checkout-named subdirectory. Windows and the corresponding WSL mount resolve the same files. Without that shared folder the traditional checkout layout remains available for CI and standalone clones. An absolute `SKYDIAG_BUILD_ROOT` overrides both. Use distinct roots for checkouts of the same name and use the host's path syntax. WSL wrappers translate the override for Windows.
+
+Builds, WinUI intermediates and the versioned ZIP go under that root. The two tracked INI templates still come from the source tree. Explicit CLI paths take precedence. Do not pass an old relative build directory to package a shared build.
+
 Equivalent local commands:
 ```bash
-cmake -S . -B build-linux -G Ninja
-cmake --build build-linux
-ctest --test-dir build-linux --output-on-failure
+out="$(python3 scripts/build_root.py)/build-linux-test"
+cmake -S . -B "$out" -G Ninja
+cmake --build "$out"
+ctest --test-dir "$out" --output-on-failure --no-tests=error
 ```
 
 The CI-only checks below are not part of the default build, so run them locally
@@ -95,7 +102,7 @@ before pushing changes to the analyzer sources:
 # Fast Linux static-analysis subset. The printed list contains only production
 # sources reachable in the Linux compile database; it is intentionally not the
 # complete Windows product claim.
-bash scripts/run_clang_tidy.sh
+bash scripts/run_clang_tidy.sh "$(python3 scripts/build_root.py)/build-tidy"
 
 # Parser fuzz smoke. The crash-log parsers read files written by other mods, so
 # they take the least trusted input in the project.
@@ -114,7 +121,7 @@ contains every production `.cpp` under `dump_tool/src`, `helper/src`, and
 
 ```powershell
 python scripts/run_clang_tidy.py `
-  --build-dir build-win `
+  --build-dir "$(python scripts/build_root.py)/build-win" `
   --clang-tidy "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-tidy.exe" `
   --jobs 4
 ```
@@ -126,15 +133,17 @@ Run both test suites before packaging. The Windows suite covers the plugin, help
 From WSL, use the Windows CTest executable recorded by the native build. Run from the repository root and stop if any step fails.
 
 ```bash
-cmake -S . -B build-linux-test -G Ninja
-cmake --build build-linux-test
-ctest --test-dir build-linux-test --output-on-failure
+out="$(python3 scripts/build_root.py)/build-linux-test"
+cmake -S . -B "$out" -G Ninja
+cmake --build "$out"
+ctest --test-dir "$out" --output-on-failure --no-tests=error
 bash scripts/build-win-from-wsl.sh
 bash scripts/build-winui-from-wsl.sh
-win_ctest="$(sed -n 's/^CMAKE_CTEST_COMMAND:INTERNAL=//p' build-win/CMakeCache.txt | tr -d '\r')"
-"$(wslpath -u "$win_ctest")" --test-dir "$(wslpath -w "$PWD/build-win")" \
+outputs="$(python3 scripts/build_root.py)"
+win_ctest="$(sed -n 's/^CMAKE_CTEST_COMMAND:INTERNAL=//p' "$outputs/build-win/CMakeCache.txt" | tr -d '\r')"
+"$(wslpath -u "$win_ctest")" --test-dir "$(wslpath -w "$outputs/build-win")" \
   -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600 --no-tests=error
-python3 scripts/package.py --build-dir build-win --config RelWithDebInfo --winui-dir build-winui --no-pdb
+python3 scripts/package.py --config RelWithDebInfo --no-pdb
 bash scripts/verify_release_gate.sh
 ```
 
@@ -162,7 +171,7 @@ checkout and verify the exact ZIP with clean provenance enabled.
 ```bash
 SKYDIAG_REQUIRE_CLEAN_PROVENANCE=1 \
 SKYDIAG_RELEASE_CONFIG=RelWithDebInfo \
-bash scripts/verify_release_gate.sh "$PWD" "$PWD" "$PWD/dist/Tullius_ctd_loger_v<version-or-rc>.zip"
+bash scripts/verify_release_gate.sh "$PWD" "$PWD" "$outputs/dist/Tullius_ctd_loger_v<version-or-rc>.zip"
 ```
 
 Windows-only synthetic helper runtime trigger checks:
@@ -171,18 +180,19 @@ Windows-only synthetic helper runtime trigger checks:
 - To repeat just these three tests after a successful `build-win`, run them sequentially.
 
 ```powershell
-build-win\bin\skydiag_helper_runtime_smoke_tests.exe
-build-win\bin\skydiag_helper_false_positive_runtime_tests.exe
-build-win\bin\skydiag_helper_hang_runtime_tests.exe
+$bin = Join-Path (python scripts/build_root.py) 'build-win\bin'
+& "$bin\skydiag_helper_runtime_smoke_tests.exe"
+& "$bin\skydiag_helper_false_positive_runtime_tests.exe"
+& "$bin\skydiag_helper_hang_runtime_tests.exe"
 ```
 
 If launching from WSL, prefer Windows PowerShell `Start-Process -Wait -PassThru` and run them one at a time:
 
 ```bash
-SKYDIAG_REPO="$(wslpath -w "$PWD")" /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$tests = @(
-  (Join-Path $env:SKYDIAG_REPO "build-win\bin\skydiag_helper_runtime_smoke_tests.exe"),
-  (Join-Path $env:SKYDIAG_REPO "build-win\bin\skydiag_helper_false_positive_runtime_tests.exe"),
-  (Join-Path $env:SKYDIAG_REPO "build-win\bin\skydiag_helper_hang_runtime_tests.exe")
+WSLENV="SKYDIAG_OUTPUT/p:${WSLENV:-}" SKYDIAG_OUTPUT="$(python3 scripts/build_root.py)" /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$tests = @(
+  (Join-Path $env:SKYDIAG_OUTPUT "build-win\bin\skydiag_helper_runtime_smoke_tests.exe"),
+  (Join-Path $env:SKYDIAG_OUTPUT "build-win\bin\skydiag_helper_false_positive_runtime_tests.exe"),
+  (Join-Path $env:SKYDIAG_OUTPUT "build-win\bin\skydiag_helper_hang_runtime_tests.exe")
 ); foreach ($test in $tests) { $p = Start-Process -FilePath $test -Wait -PassThru -NoNewWindow; if ($p.ExitCode -ne 0) { exit $p.ExitCode } }'
 ```
 
@@ -250,10 +260,10 @@ The release gate's reviewed-corpus step (`scripts/analyze_bucket_quality.py`, ab
 python scripts/accuracy_benchmark.py add-case --corpus <corpus> --id <id> --kind ctd --origin incident \
   --dump <SkyrimDiag_Crash_*.dmp> --crash-logger-log <crash-*.log> \
   --expect-module <SomeMod.dll> --note "<how the cause was confirmed>" \
-  --cli build-win/bin/SkyrimDiagDumpToolCli.exe
+  --cli "$(python3 scripts/build_root.py)/build-win/bin/SkyrimDiagDumpToolCli.exe"
 python scripts/accuracy_benchmark.py add-case --corpus <corpus> --id <id> --kind freeze --origin controlled \
   --dump <SkyrimDiag_Hang_*.dmp> --expect-quick-case engine_lock_deadlock \
-  --note "<how the cycle was reproduced>" --cli build-win/bin/SkyrimDiagDumpToolCli.exe
+  --note "<how the cycle was reproduced>" --cli "$(python3 scripts/build_root.py)/build-win/bin/SkyrimDiagDumpToolCli.exe"
 python scripts/accuracy_benchmark.py score --corpus <corpus> --out-json <corpus>/report.json
 ```
 
@@ -276,7 +286,7 @@ Keep the corpus outside the repo: the summaries carry mod lists and local paths.
 ```bash
 python scripts/compare_analyses.py --dumps <folder of .dmp or files> \
   --base-cli <baseline build>/SkyrimDiagDumpToolCli.exe \
-  --new-cli build-win/bin/SkyrimDiagDumpToolCli.exe --jobs 3 --out <short folder outside the repo>
+  --new-cli "$(python3 scripts/build_root.py)/build-win/bin/SkyrimDiagDumpToolCli.exe" --jobs 3 --out <short folder outside the repo>
 ```
 
 A released zip makes a convenient baseline (its `SKSE/Plugins/SkyrimDiagDumpToolCli.exe`). Each analysis maps a whole dump, so keep `--jobs` low. The summaries stay in `--out` (default: a new temp folder) for a closer look; remove it afterwards. `--fail-on-diff` exits with 1 when anything changed. Dumps and their summaries carry mod lists and local paths: never commit them.
@@ -290,7 +300,7 @@ A released zip makes a convenient baseline (its `SKSE/Plugins/SkyrimDiagDumpTool
 
 After building on Windows, create an MO2-friendly zip:
 ```powershell
-python scripts/package.py --build-dir build-win --no-pdb
+python scripts/package.py --no-pdb
 ```
 
 The packager requires self-contained WinUI publish output from `build-winui` (override path with `--winui-dir`) and includes a top-level WinUI launcher plus the real WinUI app/runtime under `SKSE/Plugins/SkyrimDiagWinUI/app/`.
@@ -409,7 +419,9 @@ Run the native build, publish the self-contained viewer and run the full Windows
 ```powershell
 .\scripts\build-win.cmd
 .\scripts\build-winui.cmd
-ctest --test-dir build-win -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600 --no-tests=error
+$build = Join-Path (python scripts/build_root.py) 'build-win'
+$ctest = (Select-String -LiteralPath "$build\CMakeCache.txt" -Pattern '^CMAKE_CTEST_COMMAND:INTERNAL=').Line.Split('=', 2)[1]
+& $ctest --test-dir "$build" -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600 --no-tests=error
 ```
 
 WSL entry points:

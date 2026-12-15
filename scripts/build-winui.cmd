@@ -10,17 +10,24 @@ if errorlevel 1 (
 
 set "SRC=%CD%"
 call "%SRC%\scripts\build-path.cmd"
+set "OUTPUT_ROOT="
+for /f "delims=" %%D in ('python -B scripts\build_root.py') do set "OUTPUT_ROOT=%%D"
+if not defined OUTPUT_ROOT (
+  echo ERROR: unable to resolve the build root
+  set "EXITCODE=1"
+  goto :cleanup
+)
 set "PROJECT=%SRC%\dump_tool_winui\SkyrimDiagDumpToolWinUI.csproj"
-set "OUT=%SRC%\build-winui"
-set "STAGING_OUT=%SRC%\build-winui.next"
-set "PREVIOUS_OUT=%SRC%\build-winui.previous"
+set "OUT=%OUTPUT_ROOT%\build-winui"
+set "STAGING_OUT=%OUTPUT_ROOT%\build-winui.next"
+set "PREVIOUS_OUT=%OUTPUT_ROOT%\build-winui.previous"
 set "RID=win-x64"
 set "TFM=net8.0-windows10.0.19041.0"
 set "WINUI_PLATFORM=x64"
-set "XAML_BUILD_ROOT=%SRC%\dump_tool_winui\bin\%WINUI_PLATFORM%\Release"
-set "XAML_INTERMEDIATE_ROOT=%SRC%\dump_tool_winui\obj\%WINUI_PLATFORM%\Release"
+set "XAML_BUILD_ROOT=%OUTPUT_ROOT%\dump_tool_winui\bin\%WINUI_PLATFORM%\Release"
+set "XAML_INTERMEDIATE_ROOT=%OUTPUT_ROOT%\dump_tool_winui\obj\%WINUI_PLATFORM%\Release"
 set "XAML_BUILD_OUT=%XAML_BUILD_ROOT%\%TFM%\%RID%"
-set "WINUI_MANIFEST=%SRC%\dump_tool_winui\obj\SkyrimDiagVersion\app.manifest"
+set "WINUI_MANIFEST=%OUTPUT_ROOT%\dump_tool_winui\obj\SkyrimDiagVersion\app.manifest"
 set "PROJECT_VERSION="
 set "INFORMATIONAL_VERSION="
 
@@ -80,6 +87,8 @@ if exist "%XAML_INTERMEDIATE_ROOT%" (
 
 dotnet publish "%PROJECT%" -c Release -r %RID% --self-contained true --output "%STAGING_OUT%" ^
   -p:Platform=%WINUI_PLATFORM% ^
+  "-p:BaseOutputPath=%OUTPUT_ROOT%\dump_tool_winui\bin/" ^
+  "-p:BaseIntermediateOutputPath=%OUTPUT_ROOT%\dump_tool_winui\obj/" ^
   -p:WindowsAppSDKSelfContained=true ^
   -p:PublishSingleFile=false ^
   -p:PublishTrimmed=false ^

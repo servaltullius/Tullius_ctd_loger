@@ -1209,11 +1209,13 @@ def check_release_gate_behaviour(failures: list[str]) -> None:
         for name, winui_list, entries, expected, unexpected, expected_stderr in cases:
             root = Path(tmp) / name.replace(" ", "_")
             (root / "scripts").mkdir(parents=True)
+            (root / "scripts" / "build_root.py").write_bytes((REPO_ROOT / "scripts" / "build_root.py").read_bytes())
             (root / "scripts" / "verify_release_gate.sh").write_bytes(gate_text.encode("utf-8"))
             (root / "scripts" / "release_contract.py").write_text(
                 _FAKE_RELEASE_CONTRACT + winui_list, encoding="utf-8")
-            (root / "build-winui").mkdir()
-            (root / "build-winui" / "App.exe").write_bytes(b"")
+            outputs = root / "other outputs"
+            (outputs / "build-winui").mkdir(parents=True)
+            (outputs / "build-winui" / "App.exe").write_bytes(b"")
             zip_path = root / "dist" / "Fake_v1.2.3.zip"
             zip_path.parent.mkdir()
             with zipfile.ZipFile(zip_path, "w") as archive:
@@ -1222,6 +1224,7 @@ def check_release_gate_behaviour(failures: list[str]) -> None:
             result = subprocess.run(
                 [bash, (root / "scripts" / "verify_release_gate.sh").as_posix(),
                  root.as_posix(), root.as_posix(), zip_path.as_posix()],
+                env={**os.environ, "SKYDIAG_BUILD_ROOT": str(outputs)},
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
             )
             if result.returncode == 0:

@@ -2,11 +2,14 @@
 
 Use this file only for build and verification entry points.
 
+Run from the source root. `scripts/build_root.py` locates the output directory shared by Windows and WSL. Use its build-win, build-winui and dist subdirectories, never stale copies in the checkout. For another checkout of the same name, set a distinct absolute `SKYDIAG_BUILD_ROOT` before building.
+
 ## Linux fast verification
 ```bash
-cmake -S . -B build-linux-test -G Ninja
-cmake --build build-linux-test
-ctest --test-dir build-linux-test --output-on-failure
+out="$(python3 scripts/build_root.py)/build-linux-test"
+cmake -S . -B "$out" -G Ninja
+cmake --build "$out"
+ctest --test-dir "$out" --output-on-failure --no-tests=error
 ```
 
 ## Windows builds (native Windows)
@@ -17,7 +20,9 @@ scripts\\build-winui.cmd
 
 ## Windows tests (native Windows)
 ```powershell
-ctest --test-dir build-win -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600 --no-tests=error
+$build = Join-Path (python scripts/build_root.py) 'build-win'
+$ctest = (Select-String -LiteralPath "$build\CMakeCache.txt" -Pattern '^CMAKE_CTEST_COMMAND:INTERNAL=').Line.Split('=', 2)[1]
+& $ctest --test-dir "$build" -C RelWithDebInfo --parallel 3 --output-on-failure --timeout 600 --no-tests=error
 ```
 
 ## Windows builds from WSL
@@ -28,7 +33,7 @@ bash scripts/build-winui-from-wsl.sh
 
 ## Packaging
 ```bash
-python scripts/package.py --build-dir build-win --no-pdb
+python scripts/package.py --no-pdb
 ```
 
 ## Release gate

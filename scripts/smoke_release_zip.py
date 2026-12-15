@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from build_root import build_root
 from release_contract import native_artifact_path
 
 WINDOWS_EPOCH_FILETIME_100NS = 116_444_736_000_000_000
@@ -258,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--zip", required=True, dest="zip_path")
-    parser.add_argument("--build-dir", default="build-win")
+    parser.add_argument("--build-dir")
     parser.add_argument("--config", default="RelWithDebInfo")
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args(argv)
@@ -268,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         smoke_release_zip(
             root,
             _resolve(root, args.zip_path),
-            _resolve(root, args.build_dir),
+            _resolve(root, args.build_dir) if args.build_dir else build_root(root) / "build-win",
             args.config,
             args.timeout,
         )
