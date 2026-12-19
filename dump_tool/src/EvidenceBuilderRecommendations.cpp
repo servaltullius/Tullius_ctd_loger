@@ -522,7 +522,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     ctx.isHookFramework &&
     hasNonHookStackCandidate;
   const bool allowFaultModuleTopSuspectRecommendations =
-    !ctx.isHookFramework || hasNonHookStackCandidate;
+    ctx.inputOrigin == InputOrigin::kNone && (!ctx.isHookFramework || hasNonHookStackCandidate);
   const ActionableCandidate* topCandidate = !r.actionable_candidates.empty() ? &r.actionable_candidates[0] : nullptr;
   const ActionableCandidate* secondCandidate = FindConflictPeer(r.actionable_candidates);
   const bool hasActionableCandidates = (topCandidate != nullptr);
@@ -548,7 +548,9 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
          L"경쟁 문제를 알려 주세요. 타이밍에 따라 나는 크래시라, 한 번 안 난다고 해결된 것은 아닙니다."));
   }
 
-  if (!r.null_jump_scan_context.empty() && r.suspects.empty() && r.signature_match &&
+  if (ctx.inputOrigin != InputOrigin::kNone) {
+    r.recommendations.push_back((en ? L"[Actionable candidate] " : L"[행동 우선 후보] ") + r.quick_answer.action);
+  } else if (!r.null_jump_scan_context.empty() && r.suspects.empty() && r.signature_match &&
       r.signature_match->id == "ACCESS_VIOLATION_NULL") {
     // The generic signature asks the user to reinstall a top suspect. There
     // is no such suspect here.
@@ -828,7 +830,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   // Nor does a deadlock on the engine's own locks (engine_lock_deadlock).
   const bool stackIsCallPathOnly = lockOwnerWait || r.engine_spin.nan_detected ||
     r.freeze_analysis.state_id == "engine_lock_deadlock";
-  if (!stackIsCallPathOnly) {
+  if (!stackIsCallPathOnly && ctx.inputOrigin == InputOrigin::kNone) {
     AddActionableCandidateRecommendations(
       r,
       en,

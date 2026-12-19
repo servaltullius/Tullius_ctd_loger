@@ -335,7 +335,16 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     r.evidence.push_back(std::move(e));
   }
 
-  if (!r.suspects.empty() || ctx.mainThreadWaiter) {
+  if (ctx.inputOrigin != InputOrigin::kNone) {
+    EvidenceItem roles{};
+    roles.confidence_level = i18n::ConfidenceLevel::kLow;
+    roles.confidence = ConfidenceText(lang, roles.confidence_level);
+    roles.title = ctx.inputOrigin == InputOrigin::kEventCaller
+      ? (en ? L"Event caller and crash site" : L"이벤트 호출 모드와 오류 위치")
+      : (en ? L"Spell source and crash site" : L"주문 출처와 오류 위치");
+    roles.details = r.quick_answer.context_note + L" " + r.quick_answer.why_not_certain;
+    r.evidence.push_back(std::move(roles));
+  } else if (!r.suspects.empty() || ctx.mainThreadWaiter) {
     const SuspectItem* selectedTop = nullptr;
     const bool freezeWithModule = !r.modal_dialog_wait.detected && IsFreezeWithModuleCause(r.quick_answer);
     const bool freezeScan = !ctx.hasModule && ctx.isHangLike && !r.hook_stub_race.detected &&

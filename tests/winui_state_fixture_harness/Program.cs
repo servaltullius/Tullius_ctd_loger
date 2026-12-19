@@ -784,6 +784,28 @@ internal static partial class Program
         Require(safetyVm.QuickAnswerModFile == "Example.dll" && safetyVm.QuickAnswerContextNote.Length == 0,
             "ordinary mod leads should not duplicate their plain headline in QuickAnswerContextNote");
 
+        var input = node.DeepClone();
+        input["quick_answer"]!["context_note"] = "Origin.dll called Example.dll.";
+        input["quick_answer"]!["suspect_file"] = "Origin.dll";
+        input["exception"]!["inferred_mod_name"] = "Receiver";
+        input["actionable_candidates"] = JsonNode.Parse("""
+            [{"module_filename":"Origin.dll","display_name":"Origin","status_id":"reference_clue"},
+             {"module_filename":"Example.dll","display_name":"Example","mod_name":"Receiver","status_id":"related"}]
+            """);
+        input["candidate_rows"] = JsonNode.Parse("""[{"kind":"actionable","index":0},{"kind":"actionable","index":1}]""");
+        input["recommendations"] = new JsonArray("[Actionable candidate] Recorded action");
+        foreach (var role in new[] { "event_caller", "spell_source" })
+        {
+            input["quick_answer"]!["case"] = role;
+            await File.WriteAllTextAsync(path, input.ToJsonString());
+            safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            var copied = safetyVm.BuildSummaryClipboardText()!;
+            Require(copied.Contains("Fault site mod: Receiver") && copied.Contains("Next action: Recorded action") &&
+                    safetyVm.QuickAnswerModFile == "Origin.dll" &&
+                    safetyVm.BuildCommunityShareText()!.Contains("Origin.dll called Example.dll."),
+                "the first check and the receiving mod must remain distinct in copied text");
+        }
+
         // Fallback with empty exception location and empty dump path must not emit dangling label-only lines.
         node["exception"] = new JsonObject { ["module_plus_offset"] = "" };
         await File.WriteAllTextAsync(path, node.ToJsonString());

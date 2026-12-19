@@ -251,7 +251,17 @@ internal sealed partial class MainWindowViewModel
             lines.Add("Module+Offset: " + summary.ModulePlusOffset);
         }
 
-        if (!string.IsNullOrWhiteSpace(summary.InferredModName))
+        if (summary.QuickAnswer?.HasInputOrigin == true)
+        {
+            // InferredModName can refer to the spell plugin or be empty
+            // when the first candidate differs from the faulting file.
+            var file = summary.ModulePlusOffset.Split('+', 2)[0];
+            var site = summary.ActionableCandidates.FirstOrDefault(c =>
+                file.Length > 0 && string.Equals(c.ModuleFilename, file, StringComparison.OrdinalIgnoreCase));
+            if (site != null && !string.IsNullOrWhiteSpace(site.ModName))
+                lines.Add(T("Fault site mod: ", "오류가 난 파일의 모드: ") + site.ModName);
+        }
+        else if (!string.IsNullOrWhiteSpace(summary.InferredModName))
         {
             lines.Add(BuildInferredModLine(summary));
         }

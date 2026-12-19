@@ -15,7 +15,7 @@ struct QuickAnswer
   // process_exit_crash / slow_shutdown / other_process / unknown. Empty when not built.
   std::string kind;
   // Which part of the analysis the answer comes from, for tests and tools:
-  // candidate / suspect / fault_module / object_ref / hook_stub_race /
+  // candidate / event_caller / spell_source / suspect / fault_module / object_ref / hook_stub_race /
   // hook_framework / external_software / known_issue / modal_dialog /
   // crash_logger_thread_dump / gpu_driver / lock_owner / blocked_thread /
   // thread_group / engine_lock_deadlock / engine_spin_nan / damaged_save / snapshot / manual_snapshot /

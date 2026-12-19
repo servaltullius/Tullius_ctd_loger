@@ -280,6 +280,9 @@ internal sealed partial class MainWindowViewModel
 
     private string BuildNextActionSummary(AnalysisSummary summary)
     {
+        if (summary.QuickAnswer is { HasInputOrigin: true } input && !string.IsNullOrWhiteSpace(input.Action))
+            return input.Action;
+
         // The analyzer picks the same entry as the text report's NextAction
         // (including modal-dialog actions like Address Library missing or
         // incompatible plugin, and slow-shutdown guidance). Only a
