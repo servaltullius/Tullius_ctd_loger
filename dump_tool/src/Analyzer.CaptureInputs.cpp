@@ -520,7 +520,29 @@ void ParseBlackboxStream(
     out.resources.erase(out.resources.begin(), out.resources.end() - kMaxKeep);
   }
 
-  if (mo2Index && !out.resources.empty()) {
+  out.recent_scripts.clear();
+  if (bbSize >= sizeof(skydiag::ExtendedLayout)) {
+    const auto& scripts = static_cast<const skydiag::ExtendedLayout*>(bbPtr)->scripts;
+    if (scripts.magic == skydiag::kScriptTraceMagic) {
+      const std::uint32_t count = scripts.write_index;
+      for (auto i = count > skydiag::kScriptCapacity ? count - skydiag::kScriptCapacity : 0u; i < count; ++i) {
+        const auto& entry = scripts.entries[i % skydiag::kScriptCapacity];
+        if (entry.seq != i * 2u || !entry.tid || entry.qpc < start) continue;
+        const auto n = strnlen(entry.path_utf8, sizeof(entry.path_utf8));
+        if (!n || n == sizeof(entry.path_utf8)) continue;
+        auto path = Utf8ToWide(std::string_view(entry.path_utf8, n));
+        if (!path.ends_with(L".pex") || path.find_first_of(L":\r\n") != std::wstring::npos ||
+            path.find(L"..") != std::wstring::npos || path.starts_with(L"\\") || path.starts_with(L"/")) continue;
+        auto& row = out.recent_scripts.emplace_back();
+        row.path = std::move(path);
+        row.kind = L"pex";
+        row.tid = entry.tid;
+        row.t_ms = 1000.0 * static_cast<double>(entry.qpc - start) / static_cast<double>(freq);
+      }
+    }
+  }
+
+  if (mo2Index && (!out.resources.empty() || !out.recent_scripts.empty())) {
     std::unordered_map<std::wstring, std::vector<std::wstring>> mo2ProvidersCache;
     Mo2FolderCache localMo2FolderCache;
     Mo2FolderCache& mo2FolderCache = sharedMo2FolderCache ? *sharedMo2FolderCache : localMo2FolderCache;
@@ -539,7 +561,7 @@ void ParseBlackboxStream(
       return key;
     };
 
-    for (auto& rr : out.resources) {
+    auto resolve = [&](ResourceRow& rr) {
       const std::wstring key = normMo2Key(rr.path);
       auto it = mo2ProvidersCache.find(key);
       if (it == mo2ProvidersCache.end()) {
@@ -549,7 +571,9 @@ void ParseBlackboxStream(
         rr.providers = it->second;
       }
       rr.is_conflict = rr.providers.size() >= 2;
-    }
+    };
+    for (auto& rr : out.resources) resolve(rr);
+    for (auto& rr : out.recent_scripts) resolve(rr);
   }
 }
 

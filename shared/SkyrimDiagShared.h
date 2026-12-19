@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -205,5 +206,20 @@ struct SharedLayout {
 };
 
 static_assert(std::is_trivially_copyable_v<SharedLayout>);
+
+// Optional v4 suffix. Old mappings and dumps end after SharedLayout.
+inline constexpr std::uint32_t kScriptTraceMagic = 0x31584550u;  // PEX1
+inline constexpr std::uint32_t kScriptCapacity = 64;
+struct ScriptTrace {
+  std::uint32_t magic = 0;
+  volatile std::uint32_t write_index = 0;
+  ResourceEntry entries[kScriptCapacity]{};
+};
+struct ExtendedLayout {
+  SharedLayout prefix{};
+  ScriptTrace scripts{};
+};
+static_assert(offsetof(ExtendedLayout, scripts) == sizeof(SharedLayout));
+static_assert(alignof(ExtendedLayout) == alignof(SharedLayout));
 
 }  // namespace skydiag

@@ -491,7 +491,7 @@ public sealed record QuickAnswerItem(
     string ContextNote = "")
 {
     public bool IsFreezeKind => Kind is "freeze" or "loading";
-    public bool HasInputOrigin => Kind == "crash" && Case is "event_caller" or "spell_source" or "casting_spell" or "effect_mesh";
+    public bool HasInputOrigin => Kind == "crash" && Case is "event_caller" or "spell_source" or "casting_spell" or "effect_mesh" or "script_source";
     public bool HasFreezeModuleCause =>
         IsFreezeKind && Case != "gpu_driver" && !string.IsNullOrWhiteSpace(SuspectFile);
 

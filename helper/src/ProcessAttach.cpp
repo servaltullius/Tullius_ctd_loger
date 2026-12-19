@@ -128,6 +128,10 @@ bool AttachByPid(std::uint32_t pid, AttachedProcess& out, std::wstring* err)
   {
     MEMORY_BASIC_INFORMATION mbi{};
     if (VirtualQuery(view, &mbi, sizeof(mbi)) != 0 && mbi.RegionSize > 0) {
+      if (mbi.RegionSize >= sizeof(skydiag::ExtendedLayout) &&
+          static_cast<const skydiag::ExtendedLayout*>(view)->scripts.magic == skydiag::kScriptTraceMagic) {
+        out.shmSize = sizeof(skydiag::ExtendedLayout);
+      }
       if (mbi.RegionSize < out.shmSize) {
         if (err) *err = L"Shared memory view too small (RegionSize=" + std::to_wstring(static_cast<std::uint64_t>(mbi.RegionSize)) +
           L", expected=" + std::to_wstring(static_cast<std::uint64_t>(out.shmSize)) + L")";

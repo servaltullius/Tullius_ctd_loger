@@ -933,6 +933,26 @@ void TestRecoveredCrashThaw_AllowsStableFollowupSnapshot()
   Require(secondInfo.faultingTid == 202u, "Follow-up snapshot must retain one coherent crash record");
 }
 
+void TestOptionalScriptTrace()
+{
+  // Avoid the large aggregate temporary MSVC emits for nested {} initializers.
+  auto storage = std::make_unique<std::byte[]>(sizeof(skydiag::ExtendedLayout));
+  auto* shared = reinterpret_cast<skydiag::ExtendedLayout*>(storage.get());
+  shared->scripts.magic = skydiag::kScriptTraceMagic;
+  shared->scripts.write_index = 2;
+  shared->scripts.entries[0].tid = 71;
+  shared->scripts.entries[1].seq = 3;
+  shared->scripts.entries[1].tid = 72;
+  StableSharedSnapshot snapshot{};
+  Require(CaptureStableSharedSnapshot(&shared->prefix, sizeof(*shared), &snapshot) &&
+          snapshot.byteSize == sizeof(*shared), "Keep the optional script stream");
+  const auto& scripts = reinterpret_cast<const skydiag::ExtendedLayout*>(snapshot.layout())->scripts;
+  Require(scripts.magic == skydiag::kScriptTraceMagic && scripts.write_index == 2 &&
+          scripts.entries[0].tid == 71 && scripts.entries[1].tid == 0, "Reject torn script entries");
+  Require(CaptureStableSharedSnapshot(&shared->prefix, sizeof(shared->prefix), &snapshot) &&
+          snapshot.byteSize == sizeof(shared->prefix), "Legacy v4 mappings have no script stream");
+}
+
 void TestStableSnapshot_PerEntrySeqlocksRejectTornRingData()
 {
   auto shared = MakeSharedLayout();
@@ -1242,6 +1262,7 @@ int wmain(int argc, wchar_t** argv)
     TestHandleCrashEventTick_ReleasesARecoveredCrashAfterItsDump();
     TestHandleCrashEventTick_RepeatedHandledFaultChecksRecoveryBeforeDump();
     TestRecoveredCrashThaw_AllowsStableFollowupSnapshot();
+    TestOptionalScriptTrace();
     TestStableSnapshot_PerEntrySeqlocksRejectTornRingData();
     TestHandleCrashEventTick_RejectsUncommittedCrashSequenceBeforeDump();
     TestCleanupCrashArtifactsAfterZeroExit_RemovesHandledStrongCrashArtifacts();

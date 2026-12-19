@@ -1,4 +1,5 @@
 #include "OutputWriter.h"
+#include "RecordedCrashLogger.h"
 #include "OutputWriterPipeline.h"
 #include "OutputWriterInternals.h"
 #include "SkyrimDiagLongPath.h"
@@ -333,6 +334,12 @@ bool WriteOutputs(const AnalysisResult& r, std::wstring* err)
   if (!writeFamily(summaryPath, reportPath, blackboxPath, wctPath)) {
       if (err) *err = writeErr;
       return false;
+  }
+  try {
+    SaveCrashLoggerEvidence(identityBase, r);
+  } catch (const std::exception&) {
+    // Optional local cache. A successful report remains usable without it.
+    OutputDebugStringW(L"SkyrimDiag: Could not save optional Crash Logger evidence.\n");
   }
 
   if (err) err->clear();

@@ -18,7 +18,8 @@ inline bool IsInterestingResourcePath(std::string_view path) noexcept
   const char c3 = ToLowerAscii(path.back());
   return (c1 == 'n' && c2 == 'i' && c3 == 'f') ||
          (c1 == 'h' && c2 == 'k' && c3 == 'x') ||
-         (c1 == 't' && c2 == 'r' && c3 == 'i');
+         (c1 == 't' && c2 == 'r' && c3 == 'i') ||
+         (c1 == 'p' && c2 == 'e' && c3 == 'x');
 }
 
 // Best-effort: record an interesting resource path (e.g. meshes/*.nif) into shared memory.

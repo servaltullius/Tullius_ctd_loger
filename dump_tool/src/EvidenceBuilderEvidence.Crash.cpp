@@ -482,6 +482,35 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
 void BuildResourceEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
+  if (r.crash_logger_recorded) {
+    EvidenceItem item{};
+    item.confidence_level = i18n::ConfidenceLevel::kLow;
+    item.confidence = ConfidenceText(lang, item.confidence_level);
+    item.title = ctx.en ? L"Saved Crash Logger evidence" : L"저장된 Crash Logger 근거";
+    item.details = ctx.en
+      ? L"The original log is absent. These saved fields matched the same dump and its recovered calls."
+      : L"원본 로그가 없어 같은 덤프와 호출 경로를 다시 확인한 뒤 저장된 항목을 사용했습니다.";
+    r.evidence.push_back(std::move(item));
+  }
+  if (!r.recent_scripts.empty() && ctx.isCrashLike && !ctx.isHangLike && !ctx.isManualCapture) {
+    EvidenceItem clue{};
+    clue.confidence_level = i18n::ConfidenceLevel::kLow;
+    clue.confidence = ConfidenceText(lang, clue.confidence_level);
+    clue.title = ctx.en ? L"Recent loose script opens" : L"최근 열어 본 개별 스크립트";
+    clue.details = ctx.en ? L"Current providers. Opening a file alone does not establish a cause."
+                          : L"분석 시점의 공급 모드입니다. 파일을 열었다는 사실만으로 원인을 확정할 수 없습니다.";
+    std::vector<std::wstring_view> shown;
+    for (bool same : {true, false}) {
+      for (auto it = r.recent_scripts.rbegin(); it != r.recent_scripts.rend() && shown.size() < 4; ++it) {
+        if ((r.exc_tid == it->tid) != same) continue;
+        if (std::find(shown.begin(), shown.end(), it->path) != shown.end()) continue;
+        clue.details += L"\n" + it->path + L" (TID " + std::to_wstring(it->tid) + L")";
+        if (!it->providers.empty()) clue.details += L" · " + it->providers.front();
+        shown.push_back(it->path);
+      }
+    }
+    r.evidence.push_back(std::move(clue));
+  }
   if (!r.register_resources.empty() && ctx.isCrashLike && !ctx.isHangLike && !ctx.isManualCapture) {
     const bool english = ctx.en;
     EvidenceItem clue{};

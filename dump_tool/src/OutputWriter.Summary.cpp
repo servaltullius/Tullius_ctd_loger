@@ -541,6 +541,8 @@ void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResul
   }
   if (!r.matched_frame_functions.empty()) {
     auto& linked = summary["crash_logger"]["dump_match"];
+    linked["source"] = r.crash_logger_recorded ? "recorded" : "live";
+    if (r.crash_logger_recorded) linked["recorded_log_sha256"] = r.recorded_log_sha256;
     linked["frames"] = r.matched_frame_functions.size();
     linked["named_frames"] = std::count_if(r.matched_frame_functions.begin(), r.matched_frame_functions.end(),
       [](const auto& name) { return !name.empty(); });
@@ -931,13 +933,12 @@ void AddResourcesJson(nlohmann::json& summary, const AnalysisResult& r, bool red
                { "skipped", r.bsa_scan.skipped }, { "limited", r.bsa_scan.limited },
                { "incomplete_folders", r.bsa_scan.incomplete_folders } } },
   };
-  summary["resources"] = nlohmann::json::array();
-  for (const auto& rr : r.resources) {
+  const auto resourceJson = [&](const ResourceRow& rr) {
     nlohmann::json providers = nlohmann::json::array();
     for (const auto& p : rr.providers) {
       providers.push_back(WideToUtf8(p));
     }
-    summary["resources"].push_back({
+    return nlohmann::json{
       { "t_ms", rr.t_ms },
       { "tid", rr.tid },
       { "kind", WideToUtf8(rr.kind) },
@@ -945,7 +946,21 @@ void AddResourcesJson(nlohmann::json& summary, const AnalysisResult& r, bool red
       { "providers", std::move(providers) },
       { "archive_providers", ArchiveProvidersJson(rr.archive_providers) },
       { "is_conflict", rr.is_conflict },
-    });
+    };
+  };
+  summary["resources"] = nlohmann::json::array();
+  for (const auto& rr : r.resources) summary["resources"].push_back(resourceJson(rr));
+  summary["recent_scripts"] = nlohmann::json::array();
+  for (const auto& rr : r.recent_scripts) summary["recent_scripts"].push_back(resourceJson(rr));
+  const auto& script = r.script_evidence;
+  if (script.examined || script.skipped || script.limited) {
+    summary["script_evidence"] = {
+      {"source", "analysis_time"}, {"file", WideToUtf8(script.file)}, {"mod", WideToUtf8(script.provider.mod)},
+      {"archive", WideToUtf8(script.provider.archive)}, {"matched_identifiers", script.identifiers},
+      {"long_string_match", script.exact}, {"ambiguous", script.ambiguous}, {"examined", script.examined},
+      {"skipped", script.skipped}, {"limited", script.limited},
+      {"partial", script.skipped || script.limited || r.bsa_scan.skipped || r.bsa_scan.incomplete_folders}
+    };
   }
 }
 

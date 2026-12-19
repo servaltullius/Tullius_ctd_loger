@@ -18,6 +18,10 @@
 #include "MinidumpUtil.h"
 #include "OutputWriter.h"
 #include "OutputWriterInternals.h"
+#include "RecordedCrashLogger.h"
+#include "ScriptEvidence.h"
+#include "Mo2Index.h"
+#include <lz4frame.h>
 #include "SkyrimDiagLongPath.h"
 
 namespace {
@@ -169,6 +173,182 @@ void WriteEvidence(
   std::wstring err;
   assert(WriteTextUtf8(directory / filename, evidence.dump(2) + "\n", &err));
   assert(err.empty());
+}
+
+void TestRecordedEvidence()
+{
+  using namespace skydiag::dump_tool;
+  const auto root = MakeTempDir(L"recorded");
+  AnalysisResult sample{};
+  sample.dump_path = (root / L"case.dmp").wstring();
+  sample.dump_identity = {std::string(64, '1'), 24, 7};
+  sample.crash_logger_searched = true;
+  sample.pid = 37;
+  sample.exc_tid = sample.stackwalk_primary_tid = 83;
+  sample.exc_addr = 1000;
+  sample.stackwalk_primary_pcs = {1000, 2000};
+  sample.stackwalk_primary_modules = {L"A.dll", L"B.dll"};
+  auto live = sample;
+  live.crash_logger_process_id = live.pid;
+  live.crash_logger_exception_tid = live.exc_tid;
+  live.crash_logger_exception_address = live.exc_addr;
+  live.crash_logger_log_sha256 = std::string(64, 'a');
+  live.crash_logger_log_path = L"private.log";
+  live.crash_logger_pairing_confidence = "high";
+  live.matched_frame_functions = {L"first", L"second"};
+  live.crash_logger_direct_fault_eligible = true;
+  live.crash_logger_direct_fault_module = L"A.dll";
+  live.crash_logger_probable_streak_eligible = true;
+  live.crash_logger_probable_streak_module = L"B.dll";
+  live.crash_logger_probable_streak_start_depth = 1;
+  live.crash_logger_probable_streak_length = 2;
+  live.register_resources.push_back({"RDX", L"meshes\\a.nif", {}, {}});
+  live.crash_logger_object_refs.push_back({L"Source.esp", L"SpellItem", L"RCX", L"private", L"0xF1", 1, 10});
+  const auto path = IdentityArtifactDirectory(root, sample.dump_identity);
+  std::filesystem::create_directories(path);
+  SaveCrashLoggerEvidence(path, live);
+  const auto record = path / L"CrashLoggerEvidence.json";
+  assert(ReadAllText(record).find("private") == std::string::npos);
+  auto replay = sample;
+  assert(RestoreCrashLoggerEvidence(replay) && replay.crash_logger_recorded);
+  assert(replay.crash_logger_direct_fault_eligible && replay.crash_logger_direct_fault_module == L"A.dll");
+  assert(replay.crash_logger_probable_streak_length == 1 && replay.crash_logger_probable_streak_module == L"B.dll");
+  assert(replay.register_resources.size() == 1 && replay.crash_logger_object_refs.size() == 1 &&
+         replay.matched_frame_functions == live.matched_frame_functions && replay.crash_logger_log_path.empty());
+  replay = sample;
+  replay.use_crash_logger = false;
+  assert(!RestoreCrashLoggerEvidence(replay));
+  replay = sample;
+  replay.crash_logger_candidates.emplace_back();
+  assert(!RestoreCrashLoggerEvidence(replay));
+  replay = sample;
+  ++replay.stackwalk_primary_pcs[1];
+  assert(!RestoreCrashLoggerEvidence(replay));
+  replay = sample;
+  ++replay.pid;
+  assert(!RestoreCrashLoggerEvidence(replay));
+  auto damaged = nlohmann::json::parse(ReadAllText(record));
+  damaged["record"]["functions"][1] = "different";
+  assert(WriteTextUtf8(record, damaged.dump(), nullptr));
+  assert(!RestoreCrashLoggerEvidence(sample) && sample.matched_frame_functions.empty());
+  const auto nested = root / std::wstring(84, L'a') / std::wstring(84, L'b') / std::wstring(64, L'c');
+  const auto longDir = IdentityArtifactDirectory(nested, sample.dump_identity);
+  std::error_code ec;
+  skydiag::CreateDirectoriesForIo(longDir, ec);
+  assert(!ec && longDir.wstring().size() > MAX_PATH);
+  live.crash_logger_object_refs.front().best_object_type = L"A/B";
+  SaveCrashLoggerEvidence(longDir, live);
+  replay = sample;
+  replay.out_dir = nested.wstring();
+  assert(RestoreCrashLoggerEvidence(replay) && replay.ambiguous_spell_argument);
+  assert(replay.crash_logger_object_refs.size() == 1 && replay.crash_logger_object_refs.front().best_object_type.empty());
+  assert(replay.matched_frame_functions == live.matched_frame_functions);
+  skydiag::RemoveAllForIo(skydiag::ExtendedLengthPath(root), ec);
+  assert(!ec);
+}
+
+void TestScriptMatching()
+{
+  using namespace skydiag::dump_tool;
+  const auto root = MakeTempDir(L"pex");
+  Mo2Index index;
+  index.profileDir = root;
+  index.modlistPath = root / "modlist.txt";
+  index.modDirs = {root / "mod"};
+  index.modNames = {L"Example"};
+  std::filesystem::create_directories(root / "mod/scripts");
+  assert(WriteTextUtf8(index.modlistPath, "+Example\n", nullptr));
+  assert(WriteTextUtf8(root / "plugins.txt", "*Sample.esp\n", nullptr));
+  const std::string fragment = "Distinct";
+  const std::string value = std::string(4096, 'a') + fragment;
+  std::string stack(4096, '\0');
+  stack.replace(30, 24, value.substr(4080));
+  stack.replace(60, 10, "AlphaValue");
+  stack.replace(90, 11, "SecondNaXYZ");
+  AnalysisResult r{};
+  r.signature_match.emplace().id = "PAPYRUS_SCRIPT_LOAD";
+  r.exc_code = 0xc0000005u;
+  auto& f = r.fault_instruction;
+  f.verdict = "noncanonical";
+  f.access = "write";
+  f.mnemonic = "mov";
+  f.access_size = 1;
+  f.address_matches = true;
+  f.index_register = f.overwritten_text_register = "rcx";
+  f.base_value = value.size();
+  f.overwritten_text = fragment;
+  const auto run = [&]() {
+    r.script_evidence = {};
+    TraceScriptEvidence(index, {}, {}, stack, r);
+    return r.script_evidence;
+  };
+  const auto pex = [](const std::string& line) {
+    std::string data("\xfa\x57\xc0\xde", 4);
+    data.resize(23, '\0');
+    data.push_back(3);
+    for (const auto& s : {std::string("AlphaValue"), std::string("SecondName"), line}) {
+      data.push_back(static_cast<char>(s.size() >> 8));
+      data.push_back(static_cast<char>(s.size()));
+      data += s;
+    }
+    return data;
+  };
+  const auto write = [](const auto& path, const std::string& text) {
+    std::ofstream stream(path, std::ios::binary);
+    stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+    assert(stream);
+  };
+  const auto loose = root / "mod/scripts/Loose.pex";
+  write(loose, pex("fixed"));
+  const auto weak = run();
+  assert(weak.file == L"Loose.pex" && !weak.exact && weak.identifiers == 2);
+  index.modNames[0] = L"Data";
+  assert(run().file.empty());
+  index.modNames[0] = L"Example";
+  write(root / "mod/scripts/Other.pex", pex("fixed"));
+  assert(run().file.empty());
+  write(loose, pex(value));
+  assert(run().exact);
+  const std::string suffix = "FirstSegment0001SecondSegment002";
+  const auto split = value + "12345678" + suffix;
+  f.base_value = split.size();
+  write(loose, pex(split));
+  stack.replace(30, 16, 16, '\0');
+  stack.replace(128, 16, suffix.substr(0, 16));
+  assert(!run().exact);
+  stack.replace(240, 16, suffix.substr(16));
+  assert(run().exact);
+  f.base_value = value.size();
+  stack.replace(30, 24, value.substr(4080));
+  f.address_matches = false;
+  assert(!run().examined);
+  f.address_matches = true;
+  write(loose, pex(value).substr(0, 10));
+  const auto raw = pex(value);
+  std::string frame(LZ4F_compressFrameBound(raw.size(), nullptr), '\0');
+  const auto compressed = LZ4F_compressFrame(frame.data(), frame.size(), raw.data(), raw.size(), nullptr);
+  assert(!LZ4F_isError(compressed));
+  frame.resize(compressed);
+  std::string archive;
+  const auto word = [&](unsigned v) {
+    for (int i = 0; i < 4; ++i) archive.push_back(static_cast<char>(v >> (8 * i)));
+  };
+  for (unsigned v : {0x00415342u, 105u, 36u, 7u, 1u, 1u, 8u, 8u, 0u, 0u, 0u, 1u, 0u, 68u, 0u}) word(v);
+  archive.append("\x08scripts\0", 9);
+  word(0);
+  word(0);
+  word(4 + static_cast<unsigned>(frame.size()));
+  word(93);
+  archive.append("Arc.pex\0", 8);
+  word(static_cast<unsigned>(raw.size()));
+  write(root / "mod/Sample.bsa", archive + frame);
+  const auto hit = run();
+  assert(hit.file == L"Arc.pex" && hit.exact && hit.provider.archive == L"Sample.bsa");
+  write(loose, pex(value));
+  assert(run().ambiguous);
+  write(root / "mod/scripts/Arc.pex", "invalid");
+  assert(run().file == L"Loose.pex");
+  std::filesystem::remove_all(root);
 }
 
 void TestAtomicWriterSurvivesLegacyStaleTempCollision()
@@ -808,6 +988,8 @@ void TestLongPathHelpers()
 
 int main()
 {
+  TestRecordedEvidence();
+  TestScriptMatching();
   TestAtomicWriterSurvivesLegacyStaleTempCollision();
   TestDumpIdentityHashAndStorageKey();
   TestDumpIdentityStaysBoundToMappedHandleAcrossPathReplacement();

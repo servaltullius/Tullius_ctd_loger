@@ -554,6 +554,19 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
     }
   }
   r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
+  if (!r.script_evidence.file.empty() && r.quick_answer.case_id == "script_source" &&
+      r.quick_answer.suspect_file == r.script_evidence.file && r.actionable_candidates.empty()) {
+    auto& source = r.actionable_candidates.emplace_back();
+    source.primary_identifier = r.script_evidence.file;
+    source.display_name = source.primary_identifier;
+    source.mod_name = r.script_evidence.provider.mod;
+    source.status_id = "reference_clue";
+    source.supporting_families = {"script_string_table"};
+    source.family_count = 1;
+    source.confidence_level = r.script_evidence.exact ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    source.confidence = i18n::ConfidenceText(lang, source.confidence_level);
+    source.explanation = r.quick_answer.context_note + L" " + r.quick_answer.why_not_certain;
+  }
   internal::BuildEvidenceItems(r, lang, ctx);
   if (!r.null_jump_scan_context.empty()) {
     EvidenceItem scan{};
