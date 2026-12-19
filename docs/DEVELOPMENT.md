@@ -271,6 +271,15 @@ Set `--origin incident` for a real failure and `--origin controlled` for a delib
 
 Use `--unlabelled` for coverage alone. When the dump and the original log agree on the faulting DLL and offset, `--fault-site-module <file.dll>` records that observation separately from a causal label. `fault_site_lead` counts agreement, disagreement and absent leads. A different lead may correctly identify a caller. Reserve `--expect-module` for reviewed attribution.
 
+### Checking the caller and the fault site
+
+`EvidenceBuilderInputOrigin.cpp` uses the exception thread's walked modules. A neighboring DLL may appear in `quick_answer.context_note` while the ranking stays unchanged. Reordering requires an unconflicted pair, a decoded read through a zero base register, and consecutive frames of the potential input provider within the shallow call path. A weak outer frame or a separate reference to the same spell plugin can remain in the list. History can record both participants. A repeated sighting or a recent resource alone does not settle attribution. Two cases can change the first check.
+
+- `event_caller` requires a null form conversion called by a symbolized event handler directly or through one recognized source check on that handler, with the calling DLL immediately outside the handler.
+- `spell_source` requires a casting function and a spell in an argument register with one source plugin. A same-stem DLL must occur on the path, possibly across game or known hook frames. The register may have been reused. The DLL's presence does not establish a direct call or a malformed spell.
+
+Both checks retain the faulting module, raw suspect order and scores. The actionable order and quick answer give the input provider low confidence. Read `candidate_rows` in order without sorting by score. Verify both views against the same reviewed labels with and without the paired log. Track previously correct, wrong and abstained answers separately, and group repeated incidents by underlying defect. Treat logs used to design the rule as development cases.
+
 For a head-to-head comparison read `comparison.<origin>.<kind>.paired_metrics`. Every view there uses the same verified incidents. `paired_by_fault_site` and `paired_by_attribution` expose concentration on a single DLL or diagnosis. A missing log counts as unavailable in the standalone Crash Logger view. Its absence can neither award a correct abstention nor penalize a missed lead. A verified log without a usable stack can still yield an empty lead.
 
 The CLI locates the Crash Logger log independently. If it pairs a log, supply the same file or a byte-identical copy with `--crash-logger-log`. The benchmark hashes the exact bytes it parses and compares the result with `crash_logger.log_sha256`. A different directory is fine. Editing line endings changes the hash. A missing hash, a mismatch or rejected evidence stops registration before any existing case is replaced.

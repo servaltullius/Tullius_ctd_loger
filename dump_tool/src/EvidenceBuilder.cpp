@@ -514,6 +514,8 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
       internal::BuildActionableCandidates(r, lang, ctx);
     }
   }
+  r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
+  internal::PrioritizeInputOrigin(r, lang, ctx);
   for (auto& candidate : r.actionable_candidates) {
     candidate.standalone_callstack = internal::CandidateHasStandaloneCallstackSupport(r, candidate);
   }
@@ -551,7 +553,6 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
       }
     }
   }
-  r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
   r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
   internal::BuildEvidenceItems(r, lang, ctx);
   if (!r.null_jump_scan_context.empty()) {

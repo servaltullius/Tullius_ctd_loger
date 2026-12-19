@@ -54,6 +54,8 @@ struct HitchSummary
   std::uint64_t p95Ms = 0;
 };
 
+enum class InputOrigin { kNone, kEventCaller, kSpellSource };
+
 struct EvidenceBuildContext
 {
   bool en = false;
@@ -99,6 +101,9 @@ struct EvidenceBuildContext
   // stack both land in the fault DLL. Medium when the stack is strong
   // (BuildActionableCandidates), so the outputs do not call it a lone clue.
   bool weakFaultLocationTopCandidateWithStack = false;
+  InputOrigin inputOrigin = InputOrigin::kNone;
+  std::wstring directCaller;  // adjacent on the faulting thread, even when the ranking stays put
+  std::wstring spellSource;
 
   HitchSummary hitch{};
   std::optional<WctInfo> wct{};
@@ -292,6 +297,7 @@ std::wstring OtherSaveLoadedSentence(const SaveLoadInfo& saveLoad, bool en);
 
 // Split parts of BuildEvidenceAndSummaryImpl.
 void BuildActionableCandidates(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
+void PrioritizeInputOrigin(AnalysisResult& r, i18n::Language lang, EvidenceBuildContext& ctx);
 void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);

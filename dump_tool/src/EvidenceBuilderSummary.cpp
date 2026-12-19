@@ -729,7 +729,10 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
       topCandidate &&
       CandidateHasObjectRefSupport(*topCandidate);
 
-    if (topCandidateMatchesFaultModule && weakFaultLocationTopCandidate) {
+    if (ctx.inputOrigin != InputOrigin::kNone) {
+      summary = QuickAnswerHeadlineLine(r.quick_answer) + L". " + r.quick_answer.context_note + L" " +
+        r.quick_answer.why_not_certain;
+    } else if (topCandidateMatchesFaultModule && weakFaultLocationTopCandidate) {
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       const bool nearby = HasNearbyProbableDll(r);
       const std::wstring compareEn = nearby
@@ -1259,6 +1262,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     }
   }
 
+  if (ctx.inputOrigin == InputOrigin::kNone && !ctx.directCaller.empty() && !r.quick_answer.context_note.empty()) {
+    summary += L" " + r.quick_answer.context_note;
+  }
   if (r.signature_match.has_value()) {
     const auto& sig = *r.signature_match;
     if (sig.scope == "root_cause") {

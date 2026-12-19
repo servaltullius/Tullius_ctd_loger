@@ -140,6 +140,156 @@ ActionableCandidate Candidate(
   return c;
 }
 
+AnalysisResult InputCrash(bool event)
+{
+  auto r = CrashIn(L"Receiver.dll", L"Effect Handler");
+  r.exc_tid = r.stackwalk_primary_tid = 17;
+  r.suspects_from_stackwalk = true;
+  r.fault_instruction.verdict = "null_pointer";
+  r.fault_instruction.access = "read";
+  r.fault_instruction.address_matches = true;
+  r.fault_instruction.address = r.fault_instruction.effective_address = 24;
+  r.fault_instruction.base_register = event ? "rcx" : "rax";
+  r.stackwalk_primary_modules = { L"Receiver.dll", event ? L"Receiver.dll" : L"SkyrimSE.exe",
+                                  L"Origin.dll", L"Origin.dll" };
+  r.stackwalk_primary_frames = {
+    event ? L"Receiver.dll!RE::TESForm::As<RE::TESAmmo,void>+0x4" : L"Receiver.dll!CastHook::RequestCast+0x10",
+    event ? L"Receiver.dll!DamageSink::ProcessEvent+0x2b" : L"SkyrimSE.exe+0x200",
+    L"Origin.dll+0x31", L"Origin.dll+0x55"
+  };
+  for (const bool receiver : { true, false }) {
+    SuspectItem item{};
+    item.module_filename = receiver ? L"Receiver.dll" : L"Origin.dll";
+    item.inferred_mod_name = receiver ? L"Effect Handler" : L"Example Skills";
+    item.first_depth = receiver ? 0u : 2u;
+    item.score = receiver ? 16 : 8;
+    item.confidence_level = receiver ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    r.suspects.push_back(item);
+  }
+  if (!event) {
+    auto& spell = r.dump_objects.emplace_back();
+    spell.type_name = L"SpellItem";
+    spell.module = L"SkyrimSE.exe";
+    spell.is_form = true;
+    spell.form_id = 0x07000123;
+    spell.form_type = 22;
+    spell.location = L"RDX";
+    spell.source_files = { L"ORIGIN.esl" };
+  }
+  return r;
+}
+
+void TestInputOrigin()
+{
+  for (const auto lang : kLanguages) {
+    for (const bool event : { true, false }) {
+      auto r = InputCrash(event);
+      BuildEvidenceAndSummary(r, lang);
+      const auto& qa = r.quick_answer;
+      Require(qa.case_id == (event ? "event_caller" : "spell_source"), "distinguish caller and spell provider");
+      Require(qa.suspect_file == L"Origin.dll" && qa.likelihood == "low" && !qa.why_not_certain.empty(),
+              "input origin is a tentative first check");
+      Require(Contains(qa.context_note, L"Receiver.dll") && Contains(qa.context_note, L"Origin.dll") &&
+              Contains(r.summary_sentence, qa.context_note), "preserve both roles in the summary");
+      Require(event || Contains(qa.action, L"ORIGIN.esl"), "identify the actual spell file");
+      Require(r.actionable_candidates.size() == 2 && r.actionable_candidates.front().module_filename == qa.suspect_file &&
+              r.actionable_candidates.back().module_filename == r.fault_module_filename &&
+              r.actionable_candidates.front().score < r.actionable_candidates.back().score &&
+              r.suspects.front().module_filename == r.fault_module_filename, "keep raw stack and evidence weights intact");
+      Require(std::ranges::any_of(r.recommendations, [&](const auto& line) { return Contains(line, qa.action); }) &&
+              std::ranges::any_of(r.evidence, [&](const auto& item) { return Contains(item.details, qa.context_note); }),
+              "checklist and evidence must agree with the answer");
+      RequirePlainWords(qa, "plain input origin answer");
+      RequireNoDisableInstructions(qa.action);
+    }
+  }
+
+  const auto via = [](std::wstring method) {
+    auto r = InputCrash(true);
+    r.stackwalk_primary_frames.insert(r.stackwalk_primary_frames.begin() + 1, L"Receiver.dll!" + method + L"+0x20");
+    r.stackwalk_primary_modules.insert(r.stackwalk_primary_modules.begin() + 1, L"Receiver.dll");
+    r.suspects[1].first_depth = 3;
+    return r;
+  };
+  const auto checkRole = [](AnalysisResult r, const char* expected, const char* message) {
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    if (r.quick_answer.case_id != expected) {
+      std::fprintf(stderr, "%s: got %s, %zu candidates\n", message, r.quick_answer.case_id.c_str(),
+                   r.actionable_candidates.size());
+      return false;
+    }
+    return true;
+  };
+  bool valid = true;
+  auto repeated = via(L"DamageSink::CheckSourceType");
+  repeated.bucket_candidate_repeats = { { "effect-handler", 1 }, { "example-skills", 1 } };
+  valid &= checkRole(repeated, "event_caller", "history records both participants in a repeated event");
+  valid &= checkRole(via(L"Cache::Refresh"), "candidate", "the receiver accessed its own cache");
+  valid &= checkRole(via(L"DamageSink::UpdateState"), "candidate", "an internal helper need not read the event");
+  auto outer = InputCrash(true);
+  SuspectItem bystander{};
+  bystander.module_filename = L"Outer.dll";
+  bystander.first_depth = 9;
+  bystander.confidence_level = i18n::ConfidenceLevel::kLow;
+  bystander.score = 1;
+  outer.stackwalk_primary_modules.resize(9, L"SkyrimSE.exe");
+  outer.stackwalk_primary_modules.push_back(bystander.module_filename);
+  outer.suspects.push_back(bystander);
+  valid &= checkRole(outer, "event_caller", "a weak outer frame is not a competing caller");
+  auto paired = InputCrash(false);
+  paired.crash_logger_direct_fault_module = paired.fault_module_filename;
+  paired.crash_logger_direct_fault_eligible = true;
+  auto& ref = paired.crash_logger_object_refs.emplace_back();
+  ref.esp_name = L"ORIGIN.esl";
+  ref.best_object_type = L"SpellItem*";
+  ref.best_location = L"RDX";
+  ref.relevance_score = 13;
+  valid &= checkRole(paired, "spell_source", "the same spell file can have a separate MO2 name");
+  ref.esp_name = L"Other.esl";
+  valid &= checkRole(paired, "candidate", "a different spell in the same register is contradictory");
+  Require(valid, "input evidence must distinguish competing candidates from corroboration");
+
+  auto ordinary = InputCrash(true);
+  ordinary.stackwalk_primary_frames[0] = L"Receiver.dll!LocalState::Update+0x10";
+  BuildEvidenceAndSummary(ordinary, i18n::Language::kEnglish);
+  Require(ordinary.quick_answer.suspect_file == L"Receiver.dll" &&
+          Contains(ordinary.quick_answer.context_note, L"Origin.dll") &&
+          Contains(ordinary.quick_answer.context_note, L"Receiver.dll") &&
+          Contains(ordinary.summary_sentence, ordinary.quick_answer.context_note),
+          "describe adjacent callers without presuming they supplied bad data");
+
+  const auto unchanged = [](bool event, auto change) {
+    auto r = InputCrash(event);
+    change(r);
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    Require(r.quick_answer.case_id != "event_caller" && r.quick_answer.case_id != "spell_source" &&
+            (r.actionable_candidates.empty() || r.actionable_candidates.front().module_filename != L"Origin.dll"),
+            "weak or conflicting input evidence must not move the caller ahead");
+  };
+  unchanged(true, [](auto& r) { r.suspects_from_stackwalk = false; });
+  unchanged(true, [](auto& r) { r.exc_tid = 99; });
+  unchanged(true, [](auto& r) { r.is_second_fault_capture = true; });
+  unchanged(true, [](auto& r) { r.earlier_exception.detected = true; });
+  unchanged(true, [](auto& r) { r.crash_logger_pairing_ambiguous = true; });
+  unchanged(true, [](auto& r) { r.crash_logger_direct_fault_module = L"Other.dll"; });
+  unchanged(true, [](auto& r) { r.fault_instruction.base_value = 4; });
+  unchanged(true, [](auto& r) { r.fault_instruction.access = "write"; });
+  unchanged(true, [](auto& r) { r.fault_instruction.address_matches = false; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_modules.pop_back(); });
+  unchanged(true, [](auto& r) { r.suspects[1].first_depth.reset(); });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_frames[0] = L"Receiver.dll!Cache::Lookup+0x1"; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_frames[1] = L"Receiver.dll+0x20 [Sink::ProcessEvent.cpp:4]"; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_frames[1] = L"Other.dll!Sink::ProcessEvent+0x1"; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_modules[2] = L"SkyrimSE.exe"; });
+  unchanged(false, [](auto& r) { r.dump_objects.clear(); });
+  unchanged(false, [](auto& r) { r.dump_objects[0].location = L"RSP+20"; });
+  unchanged(false, [](auto& r) { r.fault_instruction.base_register = "rdx"; });
+  unchanged(false, [](auto& r) { r.dump_objects[0].source_files = { L"OriginPatch.esp" }; });
+  unchanged(false, [](auto& r) { r.dump_objects[0].source_files.push_back(L"Patch.esp"); });
+  unchanged(false, [](auto& r) { r.stackwalk_primary_modules[1] = L"ThirdParty.dll"; });
+  unchanged(false, [](auto& r) { r.stackwalk_primary_frames[0] = L"Receiver.dll!Actor::Update+0x2"; });
+}
+
 void TestCrashWithHighCandidate()
 {
   for (const auto lang : kLanguages) {
@@ -4353,6 +4503,7 @@ int main()
     TestRecommendationsDoNotDisableCandidates();
     TestTroubleshootingStepsDoNotDisableCandidates();
     TestEngineLockDeadlockTroubleshooting();
+    TestInputOrigin();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
     TestCrashLoggerFreezeDumpFaultAnswer();

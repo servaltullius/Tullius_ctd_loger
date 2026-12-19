@@ -44,6 +44,7 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EvidenceBuilder.cpp
   src/EvidenceBuilder.h
   src/EvidenceBuilderCandidates.cpp
+  src/EvidenceBuilderInputOrigin.cpp
   src/EvidenceBuilderEvidence.cpp
   src/EvidenceBuilderEvidencePipeline.h
   src/EvidenceBuilderEvidence.Context.cpp
