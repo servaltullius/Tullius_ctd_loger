@@ -149,6 +149,19 @@ void WriteReportHeader(std::ostringstream& rpt, const AnalysisResult& r, bool en
     rpt << (en ? "Classification: PROCESS_EXIT_CRASH"
                : "분류: 프로세스 종료 중 오류") << "\n";
   }
+  if (const auto& group = r.freeze_recurrence; !group.key.empty()) {
+    rpt << "Freeze group " << group.key << " match=" << group.match << " occurrences=" << group.occurrences
+        << " first_capture_unix=" << group.first_capture_unix;
+    if (group.previous_capture_unix) rpt << " previous_capture_unix=" << group.previous_capture_unix;
+    rpt << "\n";
+  }
+  if (const auto& close = r.freeze_close; !close.relation.empty()) {
+    rpt << "Freeze close request " << close.kind << " relation=" << close.relation;
+    if (close.seconds_after_heartbeat) {
+      rpt << " seconds_after_heartbeat=" << *close.seconds_after_heartbeat << " threshold_sec=" << close.threshold_sec;
+    }
+    rpt << "\n";
+  }
   if (r.quit_before_freeze.detected) {
     // ADR-0035: a freeze after the game's quit flag, not a freeze in play.
     rpt << (en ? "Classification: SLOW_SHUTDOWN (not a freeze in play; " : "분류: 느린 종료 (플레이 중 프리징 아님; ")
@@ -683,7 +696,7 @@ void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en
         for (std::size_t i = 0; i < deadlock.bystanders.size(); ++i) {
           rpt << (i == 0 ? "" : ",") << deadlock.bystanders[i].tid;
         }
-        rpt << " cycle=" << WideToUtf8(DescribeConfirmedEngineLockCycle(deadlock, /*en=*/true));
+        rpt << " cycle=" << WideToUtf8(DescribeConfirmedEngineLockCycle(deadlock, /*en=*/true, r.freeze_thread_objects));
       } else if (!deadlock.cycle.empty()) {
         rpt << " cycle=" << WideToUtf8(DescribeEngineLockCycle(deadlock, /*en=*/true));
       }
@@ -691,6 +704,21 @@ void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en
         rpt << " pattern=" << deadlock.known_pattern;
       }
       rpt << "\n";
+    }
+    if (confirmedCycle) {
+      for (const auto& link : deadlock.cycle) {
+        rpt << "  waiter=" << link.tid << " wants=" << link.wants << " lock=" << internal::HexLower(link.lock_address)
+            << " owner=" << link.owner_tid << " held_as=" << link.held_as << " evidence=" << link.evidence;
+        if (!link.caller.module.empty()) rpt << " caller=" << WideToUtf8(GameFrameText(link.caller));
+        if (link.holder_frame) rpt << " holder_frame=" << WideToUtf8(GameLockHolderFrameText(*link.holder_frame));
+        const auto object = FindNearbyLockObject(link, r.freeze_thread_objects);
+        if (object.ambiguous) rpt << " nearby_object=ambiguous";
+        if (!object.type.empty()) {
+          rpt << " possible_object=" << WideToUtf8(object.type) << "+" << internal::HexLower(object.offset)
+              << " seen_by=" << (object.seen_by_waiter ? (object.seen_by_owner ? "both" : "waiter") : "owner");
+        }
+        rpt << "\n";
+      }
     }
     // ADR-0010 addendum: the objects those threads pointed at (a clue).
     for (const auto& thread : r.freeze_thread_objects) {

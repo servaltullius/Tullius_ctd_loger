@@ -85,7 +85,10 @@ internal sealed partial class MainWindowViewModel
         }
         if (summary.HistoryCorrelationCount > 1)
         {
-            PlainClueItems.Add(IncidentHeading.Kind == "freeze"
+            PlainClueItems.Add(summary.RepeatedWaitOnly
+                ? T($"The same wait pattern appeared {summary.HistoryCorrelationCount} times. The causes may differ.",
+                    $"같은 대기 양상이 {summary.HistoryCorrelationCount}회 보였습니다. 원인은 서로 다를 수 있습니다.")
+                : IncidentHeading.Kind == "freeze"
                 ? T($"The same freeze pattern showed up {summary.HistoryCorrelationCount} times.",
                     $"이전에 기록된 프리징과 같은 형태가 총 {summary.HistoryCorrelationCount}번 반복 확인됐습니다.")
                 : T($"The same crash pattern showed up {summary.HistoryCorrelationCount} times.",

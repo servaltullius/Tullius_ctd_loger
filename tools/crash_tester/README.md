@@ -86,11 +86,13 @@ cmake --build build-ct --target CrashTester SkyrimCrashGuardStub
 
 ## 무인 실행
 
+반복 프리징 시험에는 `AutoScenario=17`을 씁니다. 이 시험은 `SaveName`을 무시하고 메인 메뉴가 열리면 `StartDelaySec`(5~120초) 뒤에 UI 작업을 20초씩 두 번 멈춥니다. 두 정지 사이에는 20초간 회복 시간을 둡니다. 메인 메뉴가 닫혔거나 로딩 메뉴가 열려 있으면 중단합니다. 시험 중에는 Helper의 메뉴와 게임 중 감지 시간을 모두 10초로 두고, 두 번째 리포트의 `freeze_analysis.recurrence.occurrences`가 2인지 확인하세요. 저장이나 의도적 충돌은 없습니다.
+
 `Documents\My Games\Skyrim Special Edition\SKSE\CrashTester.ini`(MO2 가상 폴더가 아닌 실제 폴더라 실행 중에 바꿔도 됨):
 
 ```
 [CrashTester]
-AutoScenario=1      ; 1: 프리징 2번 뒤 가장 가까운 NPC로 F1, 2: F2, 3: F3, 4: F6, 5: F7, 6: F8, 7: F9, 8: F10, 9: F11, 10: F5, 11: Insert, 12: Delete, 13: End, 14: Home, 15: PageUp, 16: PageDown, 0: 단축키만
+AutoScenario=1      ; 1: 프리징 2번 뒤 가장 가까운 NPC로 F1, 2: F2, 3: F3, 4: F6, 5: F7, 6: F8, 7: F9, 8: F10, 9: F11, 10: F5, 11: Insert, 12: Delete, 13: End, 14: Home, 15: PageUp, 16: PageDown, 17: 메인 메뉴 프리징 2회, 0: 단축키만
 SaveName=<세이브 파일 이름, .ess 제외>
 StartDelaySec=20
 RepeatCount=6         ; Insert 시나리오가 예외를 내는 횟수(1~50). 단축키에도 적용

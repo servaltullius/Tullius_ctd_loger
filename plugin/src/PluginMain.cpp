@@ -47,7 +47,7 @@ skydiag::plugin::HeartbeatConfig HeartbeatConfigFrom(const PluginConfig& cfg) no
   };
 }
 
-void NoteUnavailable(std::uint32_t flag) noexcept
+void SetSessionFlag(std::uint32_t flag) noexcept
 {
   if (auto* shm = skydiag::plugin::GetShared()) {
     InterlockedOr(reinterpret_cast<volatile LONG*>(&shm->header.state_flags), static_cast<LONG>(flag));
@@ -62,7 +62,7 @@ void OnDataLoaded(const PluginConfig& cfg)
   // right around kDataLoaded cannot slip between the check and registration.
   const bool menuSinkReady = skydiag::plugin::RegisterEventSinks(cfg.logMenus);
   if (!menuSinkReady) {
-    NoteUnavailable(skydiag::kState_MenuSinkUnavailable);
+    SetSessionFlag(skydiag::kState_MenuSinkUnavailable);
     spdlog::warn("SkyrimDiag: menu event registration failed (UI unavailable). Loading and menu tracking are limited.");
   }
 
@@ -112,6 +112,7 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
     skydiag::plugin::RefreshCrashLoggerModuleRanges();
     // ADR-0036: every SKSE plugin is loaded by now, so the ranges are final.
     skydiag::plugin::NoteCrashLoggerModuleRangesFinal();
+    SetSessionFlag(skydiag::kState_SksePluginsLoaded);
   }
   if (message->type == SKSE::MessagingInterface::kPostLoad ||
       message->type == SKSE::MessagingInterface::kPostPostLoad ||
@@ -151,6 +152,13 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
   }
   if (message->type == SKSE::MessagingInterface::kDataLoaded) {
     OnDataLoaded(g_cfg);
+  }
+  if (message->type == SKSE::MessagingInterface::kPreLoadGame ||
+      message->type == SKSE::MessagingInterface::kNewGame ||
+      message->type == SKSE::MessagingInterface::kPostLoadGame) {
+    // NGIO generates at the main menu. Resume capture when a save starts
+    // loading, even if the progress file is still there.
+    SetSessionFlag(skydiag::kState_PlayRequested);
   }
   // ADR-0025: which save a load started with, so a crash before it finished
   // can be matched with earlier crashes loading the same save. SKSE passes the
@@ -448,7 +456,7 @@ SKSEPluginLoad(const SKSE::LoadInterface *skse) {
     const auto messaging = skydiag::plugin::RegisterMessaging(SKSE::GetMessagingInterface(), OnSkseMessage);
     if (messaging != MessagingStatus::Registered) {
       const bool missing = messaging == MessagingStatus::NoInterface;
-      NoteUnavailable(missing ? skydiag::kState_MessagingMissing : skydiag::kState_ListenerRejected);
+      SetSessionFlag(missing ? skydiag::kState_MessagingMissing : skydiag::kState_ListenerRejected);
       spdlog::warn("SkyrimDiag: {}. Game lifecycle messages and menu/save-load events unavailable. Heartbeat tasks use a separate interface.",
                    missing ? "SKSE messaging interface unavailable" : "SKSE RegisterListener failed");
     }

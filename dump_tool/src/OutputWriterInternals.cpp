@@ -737,6 +737,9 @@ std::string VerifiedRootIncident(
   if (JsonValueOr(manifest, "incident_id", std::string{}) != id) {
     return {};
   }
+  if (kind == "hang" && SameFileName(filename, L"SkyrimDiag_Hang_" + ts + L".dmp")) {
+    return id;
+  }
   if (kind == "crash" && SameFileName(filename, L"SkyrimDiag_Crash_" + ts + L".dmp")) {
     return id;
   }

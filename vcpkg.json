@@ -1,6 +1,6 @@
 {
   "name": "skyrimdiag",
-  "version-string": "0.2.83",
+  "version-string": "0.2.84",
   "dependencies": [
     "directxtk",
     "nlohmann-json",

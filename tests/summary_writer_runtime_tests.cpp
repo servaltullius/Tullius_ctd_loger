@@ -560,6 +560,28 @@ void TestIncidentBoundToCapture()
   checkOutcome(R"({"status":"written","written":true,"dump":"capture_Richer.dmp"})", "written", true);
   WriteText(dir / filename, R"({"capture_kind":"hang","pid":42})");
   Require(analyze().incident_capture_kind.empty(), "ignore a contradictory capture kind");
+  const auto hangPath = dir / L"SkyrimDiag_Hang_20261019_120000_123.dmp";
+  const auto hangId = "hang_20261019_120000_123_pid42";
+  nlohmann::json hang = { { "capture_kind", "hang" }, { "timestamp_local", "20261019_120000_123" },
+    { "pid", 42 }, { "incident_id", hangId }, { "artifacts", { { "dump", hangPath.filename().string() } } } };
+  const auto bind = [&](const nlohmann::json& doc) {
+    WriteText(dir / L"SkyrimDiag_Incident_Hang_20261019_120000_123.json", doc.dump());
+    auto result = MakeMinimalResult();
+    result.pid = 42;
+    skydiag::dump_tool::LoadIncidentCaptureProfile(hangPath.wstring(), out.wstring(), result);
+    return result.incident_snapshot->root_id;
+  };
+  Require(bind(hang) == hangId, "bind a verified hang manifest to the dump");
+  for (const auto* field : { "capture_kind", "timestamp_local", "pid", "incident_id", "artifacts" }) {
+    auto missingField = hang;
+    missingField.erase(field);
+    Require(bind(missingField).empty(), "incomplete metadata must not identify a hang");
+  }
+  hang["incident_id"] = "hang_20261019_120000_123_pid41";
+  Require(bind(hang).empty(), "reject a different process in the hang ID");
+  hang["incident_id"] = hangId;
+  hang["artifacts"]["dump"] = "SkyrimDiag_Hang_20261019_120000_124.dmp";
+  Require(bind(hang).empty(), "reject a different hang artifact");
   std::filesystem::remove_all(dir);
 }
 

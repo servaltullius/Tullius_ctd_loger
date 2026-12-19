@@ -548,7 +548,14 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
          L"경쟁 문제를 알려 주세요. 타이밍에 따라 나는 크래시라, 한 번 안 난다고 해결된 것은 아닙니다."));
   }
 
-  if (r.signature_match.has_value()) {
+  if (!r.null_jump_scan_context.empty() && r.suspects.empty() && r.signature_match &&
+      r.signature_match->id == "ACCESS_VIOLATION_NULL") {
+    // The generic signature asks the user to reinstall a top suspect. There
+    // is no such suspect here.
+    r.recommendations.push_back(en
+      ? L"[Check] Share this report and what the game was doing when it crashed. The stack scan alone cannot identify a mod."
+      : L"[점검] 튕겼을 때 하던 일과 함께 보고서를 공유하세요. 스택 메모리만으로는 모드를 특정할 수 없습니다.");
+  } else if (r.signature_match.has_value()) {
     for (const auto& rec : r.signature_match->recommendations) {
       if (!rec.empty()) {
         r.recommendations.push_back(rec);

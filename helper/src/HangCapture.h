@@ -9,6 +9,7 @@
 
 #include "SkyrimDiagHelper/HangSuppression.h"
 #include "SkyrimDiagShared.h"
+#include "QuitRequestWatcher.h"
 
 namespace skydiag::helper {
 struct AttachedProcess;
@@ -137,11 +138,9 @@ struct HangCaptureState
   bool wasLoading = false;
   std::uint64_t loadStartQpc = 0;
 
-  // ADR-0035: the plugin recorded the game's quit flag this session
-  // (QuitRequestWatcher, polled by the helper loop). Not an episode field:
-  // ResetHangCaptureEpisode leaves it, as the game does not come back from a
-  // quit.
-  bool gameQuitRequested = false;
+  // ADR-0035: retain the first quit across episodes, including its timestamp
+  // so a request in the retry window cannot hide an already reportable hang.
+  QuitRequestWatcher quitRequests{};
 
   PendingHangEtwCapture pendingEtw{};
   HeldHangDump heldDump{};

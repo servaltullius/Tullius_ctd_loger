@@ -479,6 +479,43 @@ internal static partial class Program
         Require(Read() is { NeedsReanalysis: true } changed && changed.SummaryPath == identityPath,
             "a changed save-load history must still require reanalysis of the matching build");
 
+        node.Remove("save_load");
+        node["quick_answer"]!["kind"] = "freeze";
+        var recurrence = new JsonObject { ["key"] = "FRZ1-group", ["capture_unix"] = 20,
+            ["history_fingerprint"] = "0000000000000000", ["occurrences"] = 1 };
+        node["freeze_analysis"] = new JsonObject { ["recurrence"] = recurrence };
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        var historyPath = Path.Combine(outDir, "crash_history.json");
+        var rows = new JsonArray(
+            new JsonObject { ["freeze_group_key"] = "other", ["capture_unix"] = 5, ["dump_identity_key"] = "x" },
+            new JsonObject { ["freeze_group_key"] = "FRZ1-group", ["capture_unix"] = 30, ["dump_identity_key"] = "c" },
+            new JsonObject { ["freeze_group_key"] = "FRZ1-group", ["capture_unix"] = 20, ["dump_identity_key"] = "b" });
+        var history = new JsonObject { ["entries"] = rows };
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        Require(Read() is { NeedsReanalysis: false }, "another group and future freezes cannot stale the count");
+        rows.Add(new JsonObject { ["freeze_group_key"] = "FRZ1-group", ["capture_unix"] = 10,
+            ["dump_identity_key"] = "a", ["freeze_episode_key"] = "hb", ["root_incident_id"] = "hang_1" });
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        Require(Read() is { NeedsReanalysis: true }, "an older freeze analyzed later changes the saved count");
+        recurrence["history_fingerprint"] = "197e2e0ce642f1ac";
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        Require(Read() is { NeedsReanalysis: false }, "refreshed native fingerprint must be reusable");
+        rows[3]!["root_incident_id"] = "hang_2";
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        Require(Read() is { NeedsReanalysis: true }, "changing the earlier incident binding invalidates the count");
+        File.Delete(historyPath);
+        Require(Read() is { NeedsReanalysis: true }, "removing the earlier history invalidates the count");
+
+        node["freeze_analysis"] = new JsonObject { ["history_pending"] = true, ["recurrence"] = null };
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        Require(Read() is { NeedsReanalysis: true } && !File.Exists(historyPath),
+            "a pending freeze retries without creating history during the cache check");
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        using (File.Open(historyPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Require(Read() is { NeedsReanalysis: false }, "a locked history defers the retry");
+        Require(Read() is { NeedsReanalysis: true }, "an unlocked history retries a pending freeze");
+        File.Delete(historyPath);
+
         await File.WriteAllTextAsync(identityPath, "{ broken");
         Require(Read()?.SummaryPath == copyPath, "an unreadable identity summary must fall back to the copy");
         node["dump_identity"] = otherIdentity.ToJsonObject();
@@ -1601,6 +1638,38 @@ internal static partial class Program
                     vm.PlainClueItems[1].Contains(korean ? "프리징" : "freeze pattern") &&
                     vm.PlainCheckItems.Count == 0,
                 "a freeze should explain what the game was waiting for, use freeze wording for repeats, and discard earlier steps");
+
+            var oldFreeze = node["freeze_analysis"]?.DeepClone();
+            node["freeze_analysis"] = new JsonObject
+            {
+                ["recurrence"] = new JsonObject { ["occurrences"] = 2, ["match"] = "wait_site" },
+            };
+            var likelihood = korean ? "가능성 중간" : "possible";
+            var note = korean ? "같은 대기 2회. 원인은 다를 수 있습니다." : "Same wait 2 times. Causes may differ.";
+            answer["likelihood_text"] = likelihood;
+            answer["context_note"] = note;
+            var waitSummary = Load(node);
+            vm.PopulateSummary(waitSummary);
+            var sharedLines = vm.BuildQuickAnswerLines(waitSummary);
+            Require(sharedLines[0] == primary + " — " + likelihood && sharedLines[1] == note &&
+                    vm.QuickAnswerContextNote == note, "display and share the repeat caveat after the graded suspect");
+            Require(vm.ShowCorrelationBadge && vm.CorrelationBadgeText.Contains("2") &&
+                    vm.CorrelationBadgeText.Contains(korean ? "원인은 다를" : "Causes may differ") &&
+                    vm.PlainClueItems.Last().Contains(korean ? "원인은 서로 다를" : "causes may differ"),
+                "the badge and clue must distinguish a repeated wait from a shared cause");
+            answer.Remove("context_note");
+            answer.Remove("likelihood_text");
+            node["freeze_analysis"]!["recurrence"]!["match"] = "mechanism";
+            vm.PopulateSummary(Load(node));
+            Require(vm.ShowCorrelationBadge && vm.CorrelationBadgeText.Contains("2") &&
+                    vm.PlainClueItems.Last().Contains("2") && vm.QuickAnswerContextNote.Length == 0 &&
+                    !vm.CorrelationBadgeText.Contains(korean ? "원인은 다를" : "Causes may differ"),
+                "mechanism counts must use episodes instead of raw buckets");
+            node["freeze_analysis"]!["recurrence"] = null;
+            vm.PopulateSummary(Load(node));
+            Require(!vm.ShowCorrelationBadge && vm.PlainClueItems.Count == 1,
+                "a weak freeze signature must not show the generic repeat count");
+            node["freeze_analysis"] = oldFreeze;
 
             // lock_owner freeze where QuickAnswerModFile != ActionableCandidates[0] must explain QuickAnswer's mod.
             node.Remove("history_correlation");

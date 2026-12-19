@@ -359,7 +359,15 @@ bool HandleProcessExitTick(
       const auto heartbeat = ReadHeartbeatAtExit(cfg, proc, state->adaptiveLoadingThresholdSec);
       const bool stalledSinceCapture = heartbeat.known && hang.captureThresholdSecThisEpisode != 0u &&
         heartbeat.secondsSince >= static_cast<double>(hang.captureThresholdSecThisEpisode);
-      state->slowShutdownAtExit = IsSlowShutdownAtExit(
+      // A late Alt+F4 or window close can be the player's response to a
+      // freeze. Drain the final events too, even if no more hang ticks ran.
+      NoteGameQuitRequest(proc, outBase, &state->hangState);
+      const bool closedAfterStall = hang.quitRequests.CloseAfterStall(
+        proc.shm, hang.episodeHeartbeatQpc, hang.captureThresholdSecThisEpisode);
+      if (closedAfterStall && hang.hangCapturedThisEpisode) {
+        AppendLogLine(outBase, L"Close request after the hang threshold. Keeping the earlier freeze dump.");
+      }
+      state->slowShutdownAtExit = !closedAfterStall && IsSlowShutdownAtExit(
         exitCode,
         hang.HangCaptureAttempted(),
         hang.captureMayBeSlowShutdownThisEpisode || hang.closingSeenAfterCaptureThisEpisode,

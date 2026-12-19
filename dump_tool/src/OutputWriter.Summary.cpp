@@ -226,6 +226,9 @@ void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool red
       { "why_not_certain", WideToUtf8(qa.why_not_certain) },
       { "how_it_crashed", WideToUtf8(qa.how_it_crashed) },
     };
+    if (!qa.context_note.empty()) {
+      summary["quick_answer"]["context_note"] = WideToUtf8(qa.context_note);
+    }
   }
   summary["crash_bucket_key"] = WideToUtf8(r.crash_bucket_key);
   summary["crash_bucket_version"] = r.crash_bucket_version;
@@ -281,6 +284,14 @@ void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool red
       { "during_startup", r.process_exit.during_startup },
       { "fault_module", WideToUtf8(r.fault_module_filename) },
     };
+  }
+  if (const auto& close = r.freeze_close; !close.relation.empty()) {
+    auto& context = summary["freeze_close"];
+    context = { { "relation", close.relation }, { "kind", close.kind }, { "quit_flag", close.quit_flag } };
+    if (close.seconds_after_heartbeat) {
+      context["seconds_after_heartbeat"] = *close.seconds_after_heartbeat;
+      context["threshold_seconds"] = close.threshold_sec;
+    }
   }
   // Additive (ADR-0035): the quit this freeze followed.
   if (r.quit_before_freeze.detected) {
@@ -899,6 +910,19 @@ void AddFreezeWaitJson(nlohmann::json& summary, const AnalysisResult& r)
 {
   summary["freeze_analysis"] = nlohmann::json::object();
   summary["freeze_analysis"]["state_id"] = r.freeze_analysis.state_id;
+  if (r.freeze_history_pending) summary["freeze_analysis"]["history_pending"] = true;
+  if (const auto& group = r.freeze_recurrence; !group.key.empty()) {
+    auto& recurrence = summary["freeze_analysis"]["recurrence"];
+    recurrence = {
+      { "key", group.key }, { "match", group.match }, { "occurrences", group.occurrences },
+      { "capture_unix", group.capture_unix }, { "history_fingerprint", group.history_fingerprint },
+      { "first_capture_unix", group.first_capture_unix },
+    };
+    if (group.previous_capture_unix) recurrence["previous_capture_unix"] = group.previous_capture_unix;
+  } else if (r.is_hang_like) {
+    // A missing field in an older report still allows legacy bucket counts.
+    summary["freeze_analysis"]["recurrence"] = nullptr;
+  }
   summary["freeze_analysis"]["confidence"] = WideToUtf8(r.freeze_analysis.confidence);
   summary["freeze_analysis"]["support_quality"] = r.freeze_analysis.support_quality;
   summary["freeze_analysis"]["thread_module_consensus"] = {
@@ -958,6 +982,9 @@ void AddFreezeWaitJson(nlohmann::json& summary, const AnalysisResult& r)
       { "waiting_mod_name", WideToUtf8(r.main_thread_wait.waiting_mod_name) },
       { "path_modules", std::move(path) },
     };
+    if (r.main_thread_wait.wait_site_rva) {
+      summary["freeze_analysis"]["main_thread_wait"]["wait_site_rva"] = r.main_thread_wait.wait_site_rva;
+    }
     if (r.main_thread_wait.blocked_thread_tid != 0u) {
       summary["freeze_analysis"]["main_thread_wait"]["blocked_thread"] = {
         { "tid", r.main_thread_wait.blocked_thread_tid },
@@ -1099,6 +1126,19 @@ void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r
           entry["lock_address"] = hex(link.lock_address);
           entry["held_as"] = link.held_as;
           entry["evidence"] = link.evidence;
+          entry["owner_inferred"] = link.evidence == "read_scope";
+          if (!link.wants.empty()) entry["wants"] = link.wants;
+          if (!link.caller.module.empty()) entry["caller"] = WideToUtf8(GameFrameText(link.caller));
+          const auto object = FindNearbyLockObject(link, r.freeze_thread_objects);
+          if (object.ambiguous) {
+            entry["nearby_object_ambiguous"] = true;
+          } else if (!object.type.empty()) {
+            entry["nearby_object"] = {
+              { "basis", "address_proximity" }, { "type", WideToUtf8(object.type) },
+              { "offset", hex(object.offset) }, { "seen_by_waiter", object.seen_by_waiter },
+              { "seen_by_owner", object.seen_by_owner },
+            };
+          }
           if (link.holder_frame) {
             entry["holder_frame"] = holderFrameJson(*link.holder_frame);
           }

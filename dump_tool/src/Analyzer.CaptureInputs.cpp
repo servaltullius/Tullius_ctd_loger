@@ -420,9 +420,13 @@ void ParseBlackboxStream(
   // The counters start equal. The heartbeat task updates the latter when it first runs.
   out.blackbox_heartbeat_not_started =
     start != 0u && snap->header.qpc_freq != 0u && snap->header.last_heartbeat_qpc == start;
-  out.blackbox_last_heartbeat_ms = (snap->header.last_heartbeat_qpc > start)
+  out.blackbox_last_heartbeat_ms = (start && snap->header.qpc_freq && snap->header.last_heartbeat_qpc > start)
     ? (1000.0 * (static_cast<double>(snap->header.last_heartbeat_qpc - start) / static_cast<double>(freq)))
     : -1.0;
+  if (start && snap->header.qpc_freq && snap->header.last_heartbeat_qpc > start) {
+    out.freeze_episode_key = std::to_string(bucket::Fnv1a64(
+      std::to_string(start) + "|" + std::to_string(snap->header.last_heartbeat_qpc)));
+  }
   const std::uint32_t writeIndex = snap->header.write_index;
   const std::uint32_t begin = (writeIndex > cap) ? (writeIndex - cap) : 0;
 
@@ -1601,6 +1605,16 @@ void AnalyzeMainThreadWait(
     const bool hasLockOwner =
       lockOwner.has_value() && lockOwnerTid != 0u && lockOwnerTid != modalProbeTid && ownerInDump;
     out.main_thread_wait = ClassifyMainThreadWait(mainThreadFrames);
+    auto& wait = out.main_thread_wait;
+    if (!wait.wait_api.empty() && !wait.waiting_module.empty()) {
+      for (const auto& frame : mainThreadFrames) {
+        if (frame.module_filename != wait.waiting_module) continue;
+        if (const auto index = FindModuleIndexForAddress(allModules, frame.pc)) {
+          wait.wait_site_rva = frame.pc - allModules[*index].base;
+        }
+        break;
+      }
+    }
     if (!gameThreadFrames.empty()) {
       // Pool membership reads every game-started thread: a running pool peer
       // can be missing from the side walk.

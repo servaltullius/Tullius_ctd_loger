@@ -440,6 +440,40 @@ def test_score_preserves_observations_but_counts_each_event_once():
         assert report["cases_scored"] == 0 and report["excluded_cases"] == {"dump SHA-256 mismatch": 1}
 
 
+def test_verified_pair_denominators_and_unlabelled_coverage():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cli = root / "fake_cli.py"
+        cli.write_text(FAKE_CLI, encoding="utf-8")
+        corpus = root / "corpus"
+        for i, label in enumerate((["--expect-module", "Real.dll"], ["--expect-module", "real.dll"],
+                                   ["--fault-site-module", "Real.dll"], ["--expect-none"], ["--unlabelled"])):
+            case_dir = root / str(i)
+            case_dir.mkdir()
+            dump = case_dir / "incident.dmp"
+            dump.write_bytes(str(i).encode())
+            opts = ["add-case", "--corpus", str(corpus), "--id", str(i), "--kind", "ctd" if i < 4 else "freeze",
+                    "--origin", "incident", "--dump", str(dump)]
+            if i < 3:
+                log = case_dir / "crash.log"
+                log.write_text(CONTENT_CATALOG_LOG, encoding="utf-8")
+                opts += ["--crash-logger-log", str(log)]
+            assert bench.main([*opts, *label, "--cli", sys.executable, str(cli)]) == 0
+        report = bench.score_corpus(corpus)
+        comparison = report["comparison"]["incident"]
+        ctd = comparison["ctd"]
+        assert ctd["incidents"] == 4 and ctd["verified_pairs"] == 3 and ctd["no_log"] == 1
+        assert len(ctd["paired_by_attribution"]) == 1 and ctd["paired_by_attribution"][0]["incidents"] == 2
+        assert all(view["cases"] == 2 and view["unlabelled"] == 1 for view in ctd["paired_metrics"].values())
+        assert ctd["paired_metrics"]["tullius_with_crash_logger"]["unlabelled_leads"] == 1
+        sites = ctd["paired_by_fault_site"]["real.dll"]
+        assert sites["tullius_only"]["different"] == 1 and sites["tullius_with_crash_logger"]["same"] == 1
+        assert comparison["freeze"]["verified_pairs"] == 0
+        assert report["overall"]["crash_logger"]["unavailable"] == 2
+        assert report["overall"]["crash_logger"]["cases"] == 2
+        assert report["overall"]["tullius_only"]["cases"] == 3
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for test in tests:

@@ -32,6 +32,19 @@ struct CrashHistoryEntry
   std::string root_incident_id;     // validated helper manifest only
   bool is_recapture = false;
   std::vector<std::string> related_dump_keys;
+  std::string freeze_group_key;
+  std::string freeze_episode_key;  // same session and stopped heartbeat
+};
+
+struct FreezeRecurrence
+{
+  std::string key;
+  std::string match;  // mechanism / wait_site
+  std::size_t occurrences = 0;
+  std::uint64_t capture_unix = 0;
+  std::string history_fingerprint;  // earlier observations in this group, for saved reports
+  std::uint64_t first_capture_unix = 0;
+  std::uint64_t previous_capture_unix = 0;
 };
 
 struct ModuleStats
@@ -111,6 +124,7 @@ public:
     std::string_view dumpIdentityKey = {},
     std::string_view rootId = {}, bool recapture = false);
   std::vector<ModuleStats> GetModuleStats(std::size_t lastN = 0) const;
+  FreezeRecurrence GetFreezeRecurrence(const CrashHistoryEntry& current) const;
   BucketStats GetBucketStats(const std::string& bucketKey) const;
   std::vector<BucketCandidateStats> GetBucketCandidateStats(const std::string& bucketKey) const;
   // An empty key counts nothing. "Earlier" is by the dumps' capture times, so

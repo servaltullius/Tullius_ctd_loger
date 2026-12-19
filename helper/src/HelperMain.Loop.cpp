@@ -124,21 +124,19 @@ void RecordFinishedSaveLoads(const AttachedProcess& proc, const std::filesystem:
   }
 }
 
-// ADR-0035: once the game's quit flag is recorded, a freeze is its shutdown.
+// ADR-0035: the quit flag explains subsequent stalls.
 void NoteGameQuitRequest(
   const AttachedProcess& proc,
   const std::filesystem::path& outBase,
-  QuitRequestWatcher* watcher,
   HangCaptureState* hang)
 {
-  if (!watcher->Poll(proc.shm)) {
+  if (!hang->quitRequests.Poll(proc.shm)) {
     return;
   }
-  hang->gameQuitRequested = true;
   AppendLogLine(
     outBase,
-    std::wstring(L"The game was asked to quit (") + skydiag::CloseRequestKindLabel(watcher->Kind())
-      + L"); a freeze from here on is its shutdown, and a normal exit after one is a slow shutdown.");
+    std::wstring(L"The game was asked to quit (") + skydiag::CloseRequestKindLabel(hang->quitRequests.Kind())
+      + L"). A stall that already crossed the hang threshold keeps its dump.");
 }
 
 void LogSkippedCrashLoggerExceptions(
@@ -252,7 +250,7 @@ void RunHelperLoop(
     }
 
     RecordFinishedSaveLoads(proc, outBase, &state->saveLoads);
-    NoteGameQuitRequest(proc, outBase, &state->quitRequests, &state->hangState);
+    NoteGameQuitRequest(proc, outBase, &state->hangState);
 
     if (!proc.crashEvent) {
       const auto nowTick = GetTickCount64();

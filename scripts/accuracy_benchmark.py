@@ -2,7 +2,11 @@
 """Accuracy benchmark: how often each view names the right cause of a crash.
 
 A corpus is a directory with manifest.json and cases/<id>/. Every case is a
-real or test incident whose cause a person confirmed, scored three ways:
+real or test incident. Only independently labelled fields are scored.
+Use --unlabelled for coverage and lead counts without a correctness claim.
+--fault-site-module compares a reviewed exception location with the first
+lead. This does not label that module as the cause.
+Compare the same verified pairs three ways:
 
 - tullius_only: our analyzer without a Crash Logger log (--no-crash-logger)
 - tullius_with_crash_logger: our analyzer with the paired Crash Logger log
@@ -35,7 +39,7 @@ summaries carry mod lists and paths) and keep the dumps where they are.
 
   python scripts/accuracy_benchmark.py add-case --corpus <dir> --id <id> \
       --kind ctd|freeze --origin incident|controlled --dump <dmp> [--crash-logger-log <log>] \
-      [--expect-module <dll or mod> ... | --expect-none] \
+      [--expect-module <dll or mod> ... | --expect-none | --unlabelled] \
       [--expect-known-cause <signature id>] [--expect-quick-case <case id>] \
       [--expect-quick-action <English text>] [--note <text>] \
       --cli build-win/bin/SkyrimDiagDumpToolCli.exe
@@ -210,6 +214,9 @@ def score_view(view: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any]:
             result[field] = actual
         if guidance:
             result["guidance"] = guidance
+    site = norm(truth.get("fault_site_module", ""))
+    if site:
+        result["fault_site_lead"] = "absent" if not has_lead else ("same" if _hit(lead, {site}) else "different")
     want_cause = str(truth.get("known_cause", "")).strip()
     if want_cause and "known_cause" in view:
         result["known_cause_hit"] = view["known_cause"] == want_cause
@@ -234,6 +241,8 @@ def _metrics(cases_out: list[dict[str, Any]]) -> dict[str, Any]:
     for case in cases_out:
         for name, result in case["views"].items():
             t = totals[name]
+            if result["outcome"] == "unavailable":
+                continue
             if result["outcome"] != "unlabelled":
                 t["cases"] += 1
                 t[result["outcome"]] += 1
@@ -250,7 +259,10 @@ def _metrics(cases_out: list[dict[str, Any]]) -> dict[str, Any]:
     overall = {
         name: {
             "cases": t["cases"],
-            "unlabelled": len(cases_out) - t["cases"],
+            "unlabelled": sum(c["views"][name]["outcome"] == "unlabelled" for c in cases_out),
+            "unavailable": sum(c["views"][name]["outcome"] == "unavailable" for c in cases_out),
+            "unlabelled_leads": sum(c["views"][name]["outcome"] == "unlabelled" and bool(c["views"][name]["lead"])
+                                    for c in cases_out),
             "top1_accuracy": rate(t["correct"], t["cases"]),
             "wrong_lead_rate": rate(t["wrong"], t["cases"]),
             "abstain_rate": rate(t["abstain"], t["cases"]),
@@ -259,6 +271,10 @@ def _metrics(cases_out: list[dict[str, Any]]) -> dict[str, Any]:
         }
         for name, t in totals.items()
     }
+    for name in VIEWS:
+        sites = Counter(c["views"][name]["fault_site_lead"] for c in cases_out if "fault_site_lead" in c["views"][name])
+        if sites:
+            overall[name]["fault_site_lead"] = {key: sites[key] for key in ("same", "different", "absent")}
     for name in QUICK_ANSWER_VIEWS:
         guidance = {}
         for field in ("case", "action"):
@@ -331,7 +347,7 @@ def _log_verification(case: dict[str, Any], summary: dict[str, Any], view: dict[
 def _conflicting_labels(cases: list[dict[str, Any]]) -> bool:
     # Missing guidance is not a contrary label. Compare only independent
     # answers to the same question, ignoring the ordering of module aliases.
-    labels: dict[str, set] = {"modules": set(), "known_cause": set(), "case": set(), "action": set()}
+    labels: dict[str, set] = {"modules": set(), "known_cause": set(), "case": set(), "action": set(), "site": set()}
     for case in cases:
         truth = case["truth"]
         values = truth.get("modules")
@@ -341,6 +357,8 @@ def _conflicting_labels(cases: list[dict[str, Any]]) -> bool:
             labels["modules"].add(modules)
         if truth.get("none") is True:
             labels["modules"].add(None)
+        if truth.get("fault_site_module"):
+            labels["site"].add(norm(truth["fault_site_module"]))
         if truth.get("known_cause"):
             labels["known_cause"].add(truth["known_cause"].strip())
         for field in ("case", "action"):
@@ -373,7 +391,8 @@ def _select_cases(cases: list[dict[str, Any]], identities: list[IncidentIdentity
         def preference(i: int) -> tuple:
             truth = cases[i]["truth"]
             return (bool(truth.get("modules") or truth.get("none")), i not in recaptures,
-                    len(truth.get("quick_answer", {})), bool(truth.get("known_cause")), cases[i]["id"])
+                    len(truth.get("quick_answer", {})), bool(truth.get("known_cause")),
+                    bool(truth.get("fault_site_module")), cases[i]["id"])
 
         best = max(eligible, key=preference)
         selected.append(cases[best])
@@ -382,6 +401,34 @@ def _select_cases(cases: list[dict[str, Any]], identities: list[IncidentIdentity
                 cases[i]["excluded_reason"] = "duplicate incident"
                 cases[i]["duplicate_of"] = cases[best]["id"]
     return selected
+
+
+def _pair_comparison(cases: list[dict[str, Any]]) -> dict[str, Any]:
+    """Same incidents for every view. Expose repetition of one reviewed label."""
+    paired = [c for c in cases if c["log_verification"] == "verified"]
+    sites: dict[str, list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for case in paired:
+        truth = case["truth"]
+        if site := norm(truth.get("fault_site_module", "")):
+            sites.setdefault(site, []).append(case)
+        labels = tuple(sorted({norm(m) for m in truth.get("modules", []) if isinstance(m, str) and m.strip()}))
+        if labels or truth.get("none") is True:
+            groups.setdefault(labels, []).append(case)
+    return {
+        "incidents": len(cases),
+        "verified_pairs": len(paired),
+        "no_log": len(cases) - len(paired),
+        "paired_metrics": _metrics(paired),
+        "paired_by_fault_site": {
+            site: {name: view["fault_site_lead"] for name, view in _metrics(rows).items()}
+            for site, rows in sorted(sites.items())
+        },
+        "paired_by_attribution": [
+            {"modules": list(labels), "none": not labels, "incidents": len(rows), "metrics": _metrics(rows)}
+            for labels, rows in sorted(groups.items())
+        ],
+    }
 
 
 def score_corpus(corpus: Path) -> dict[str, Any]:
@@ -407,6 +454,8 @@ def score_corpus(corpus: Path) -> dict[str, Any]:
         if status not in {"verified", "no_log"}:
             reason = f"Crash Logger log: {status}"
         scored = {name: score_view(view, truth) for name, view in views.items()}
+        if status == "no_log":
+            scored["crash_logger"] = {"outcome": "unavailable", "lead": "", "top3": None}
         cases_out.append({"id": case["id"], "kind": case.get("kind", ""), "origin": _origin(case),
                           "identity_kind": identity.kind, "log_verification": status, "excluded_reason": reason,
                           "truth": truth, "views": scored})
@@ -423,6 +472,11 @@ def score_corpus(corpus: Path) -> dict[str, Any]:
         "analyzer_builds": dict(builds),
         "matches_current_analyzer": set(builds) == {current},
         "by_origin": by_origin,
+        "comparison": {
+            origin: {kind: _pair_comparison([c for c in selected if c["origin"] == origin and c["kind"] == kind])
+                     for kind in sorted({c["kind"] for c in selected if c["origin"] == origin})}
+            for origin in by_origin
+        },
         "overall": _metrics(selected),  # Kept for existing JSON consumers.
         "cases_scored": len(selected),
         "excluded_cases": dict(Counter(case["excluded_reason"] for case in cases_out if case["excluded_reason"])),
@@ -444,6 +498,8 @@ def _print_metrics(metrics: dict[str, Any]) -> None:
             o = metrics[name]
             print(f"  {name:38} {o['cases']:>8} {fmt(o['top1_accuracy']):>6} {fmt(o['wrong_lead_rate']):>6} "
                   f"{fmt(o['abstain_rate']):>8} {fmt(o['top3_recall']):>6} {fmt(o['known_cause_rate']):>6}")
+            if site := o.get("fault_site_lead"):
+                print(f"    lead vs fault site: same={site['same']} different={site['different']} absent={site['absent']}")
             for field, counts in o.get("guidance", {}).items():
                 print(f"    reviewed {field}: {fmt(counts['accuracy'])}  correct={counts['correct']}  "
                       f"wrong={counts['wrong']}  missing={counts['missing']}")
@@ -459,6 +515,11 @@ def print_table(report: dict[str, Any]) -> None:
         counts = metrics["tullius_only"]
         print(f"--- {origin} --- {counts['cases']} with attribution labels, {counts['unlabelled']} without")
         _print_metrics(metrics)
+        for kind, cohort in report["comparison"][origin].items():
+            print(f"  {kind or 'unknown'}: {cohort['verified_pairs']}/{cohort['incidents']} verified pairs, "
+                  f"{len(cohort['paired_by_attribution'])} distinct attribution labels")
+            if cohort["verified_pairs"]:
+                _print_metrics(cohort["paired_metrics"])
     for case in report["cases"]:
         if case["excluded_reason"]:
             print(f"{case['id']} excluded: {case['excluded_reason']}")
@@ -559,7 +620,12 @@ def add_case(args: argparse.Namespace) -> int:
             if not label.strip():
                 raise SystemExit(f"--expect-quick-{field} needs a nonempty label")
             guidance[field] = label.strip()
-    if not (args.expect_none or args.expect_module or guidance or args.expect_known_cause):
+    if args.fault_site_module is not None and not args.fault_site_module.strip():
+        raise SystemExit("--fault-site-module needs a nonempty module name")
+    labelled = bool(args.expect_none or args.expect_module or guidance or args.expect_known_cause or args.fault_site_module)
+    if args.unlabelled and labelled:
+        raise SystemExit("--unlabelled cannot be combined with an expected result")
+    if not (labelled or args.unlabelled):
         raise SystemExit("give an attribution label, a verified quick answer, or a known cause")
     case_dir = corpus / "cases" / args.id
     if case_dir.exists() and not args.replace:
@@ -587,6 +653,8 @@ def add_case(args: argparse.Namespace) -> int:
         truth["none"] = True
     elif args.expect_module:
         truth["modules"] = [m.strip() for m in args.expect_module]
+    if args.fault_site_module:
+        truth["fault_site_module"] = args.fault_site_module.strip()
     if args.expect_known_cause:
         truth["known_cause"] = args.expect_known_cause.strip()
     if guidance:
@@ -620,6 +688,8 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--crash-logger-log", type=Path)
     add.add_argument("--expect-module", action="append", default=[])
     add.add_argument("--expect-none", action="store_true")
+    add.add_argument("--unlabelled", action="store_true", help="include for coverage only, never for accuracy")
+    add.add_argument("--fault-site-module", help="reviewed exception module, scored separately from causation")
     add.add_argument("--expect-known-cause")
     add.add_argument("--expect-quick-case", help="reviewed quick-answer case ID")
     add.add_argument("--expect-quick-action", help="reviewed English quick-answer action text")
