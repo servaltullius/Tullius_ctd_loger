@@ -11,6 +11,21 @@
 
 namespace skydiag::dump_tool::internal {
 
+namespace {
+
+std::wstring ArchiveClue(const std::vector<BsaProvider>& providers, bool en)
+{
+  std::wstring result;
+  for (const auto& p : providers) {
+    if (result.empty()) result = en ? L" — BSA at analysis time: " : L" — 분석 시점의 BSA: ";
+    else result += L", ";
+    result += p.mod + L" (" + p.archive + L")";
+  }
+  return result;
+}
+
+}  // namespace
+
 void BuildCrashLoggerEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
   const bool en = ctx.en;
@@ -335,6 +350,38 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     r.evidence.push_back(std::move(e));
   }
 
+  if (!r.repeated_modules.empty() && ctx.isCrashLike && !ctx.isHangLike && !ctx.isManualCapture) {
+    std::vector<std::wstring> changed;
+    std::vector<std::wstring> same;
+    std::vector<std::wstring> added;
+    std::vector<std::wstring> removed;
+    for (const auto& mod : r.repeated_modules) {
+      auto& list = mod.presence == ModuleComparison::Presence::kAdded ? added :
+        mod.presence == ModuleComparison::Presence::kRemoved ? removed : mod.changed ? changed : same;
+      list.push_back(Utf8ToWide(mod.filename));
+    }
+    EvidenceItem history{};
+    history.confidence_level = i18n::ConfidenceLevel::kLow;
+    history.confidence = ConfidenceText(lang, history.confidence_level);
+    history.title = en ? L"DLLs on the same crash path" : L"같은 유형의 이전 충돌과 DLL 비교";
+    if (!added.empty() || !removed.empty()) {
+      if (!added.empty()) history.details += (en ? L"Only loaded this time as SKSE plugins: " : L"이번에만 로드된 SKSE 플러그인  ") + JoinList(added, 6, L", ") + L"\n";
+      if (!removed.empty()) history.details += (en ? L"Only loaded last time as SKSE plugins: " : L"이전에만 로드된 SKSE 플러그인  ") + JoinList(removed, 6, L", ") + L"\n";
+      history.details += en ? L"The crash recurred across different setups. Check what both runs shared. "
+                            : L"구성이 달라져도 재발했습니다. 두 실행에 공통된 조건도 확인하세요. ";
+    }
+    if (!changed.empty()) {
+      history.details += (en ? L"Different build indicators for " : L"빌드 정보가 달라진 DLL은 ") +
+        JoinList(changed, 6, L", ") + (en ? L". Check the version and patches. The same crash also occurred before the change. "
+                                          : L"입니다. 버전과 패치를 확인하세요. 변경 전에도 같은 유형의 충돌이 발생했습니다. ");
+    }
+    if (!same.empty()) {
+      history.details += (en ? L"Matching PE timestamp and image size for " : L"PE 타임스탬프와 이미지 크기가 같은 DLL은 ") +
+        JoinList(same, 6, L", ") + (en ? L". This cannot confirm identical files." : L"입니다. 파일이 완전히 같은지는 알 수 없습니다.");
+    }
+    r.evidence.push_back(std::move(history));
+  }
+
   if (ctx.inputOrigin != InputOrigin::kNone) {
     EvidenceItem roles{};
     roles.confidence_level = i18n::ConfidenceLevel::kLow;
@@ -342,7 +389,14 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     roles.title = ctx.inputOrigin == InputOrigin::kEventCaller
       ? (en ? L"Event caller and crash site" : L"이벤트 호출 모드와 오류 위치")
       : (en ? L"Spell source and crash site" : L"주문 출처와 오류 위치");
+    if (ctx.inputOrigin == InputOrigin::kEffectMesh) {
+      roles.title = en ? L"Effect mesh and crash site" : L"이펙트 메시와 오류 위치";
+    }
     roles.details = r.quick_answer.context_note + L" " + r.quick_answer.why_not_certain;
+    if (!r.matched_frame_functions.empty()) {
+      roles.details += (en ? L" Matching frames in the dump and Crash Logger log: " : L" 덤프와 Crash Logger의 호출 경로가 일치한 프레임 수는 ") +
+        std::to_wstring(r.matched_frame_functions.size()) + (en ? L"." : L"개입니다.");
+    }
     r.evidence.push_back(std::move(roles));
   } else if (!r.suspects.empty() || ctx.mainThreadWaiter) {
     const SuspectItem* selectedTop = nullptr;
@@ -428,6 +482,62 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
 
 void BuildResourceEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
+  if (!r.register_resources.empty() && ctx.isCrashLike && !ctx.isHangLike && !ctx.isManualCapture) {
+    const bool english = ctx.en;
+    EvidenceItem clue{};
+    clue.confidence_level = i18n::ConfidenceLevel::kLow;
+    clue.confidence = ConfidenceText(lang, clue.confidence_level);
+    clue.title = english ? L"Files in Crash Logger registers" : L"Crash Logger 레지스터에 남은 파일";
+    for (const auto& row : r.register_resources) {
+      if (!clue.details.empty()) clue.details += L"\n";
+      clue.details += Utf8ToWide(row.location) + L"  " + row.path;
+      if (row.providers.empty() && row.archive_providers.empty()) {
+        clue.details += english ? L" (provider unknown)" : L" (공급 모드 미확인)";
+      } else if (!row.providers.empty()) {
+        clue.details += L" — " + JoinList(row.providers, 8, L", ");
+      }
+      clue.details += ArchiveClue(row.archive_providers, english);
+    }
+    if (r.mo2_providers_source == "analysis_time") {
+      clue.details += english ? L"\nThe current MO2 profile may differ from the crash setup."
+                              : L"\n현재 MO2 프로필이 충돌 당시와 다를 수 있습니다.";
+    } else if (r.mo2_providers_source == "crash_time") {
+      clue.details += english ? L"\nThe mod list was captured during play. Files were checked at analysis time."
+                              : L"\n모드 목록은 게임 실행 중에 기록했고 파일은 분석 시점에 확인했습니다.";
+    }
+    clue.details += english ? L"\nCheck these files and any overrides. Their presence alone cannot establish the cause."
+                            : L"\n해당 파일과 덮어쓰기를 확인하세요. 파일이 보인다는 사실만으로 원인을 확정할 수 없습니다.";
+    r.evidence.push_back(std::move(clue));
+  }
+  std::vector<std::wstring> archived;
+  for (auto it = r.resources.rbegin(); it != r.resources.rend() && archived.size() < 4; ++it) {
+    if (it->archive_providers.empty()) continue;
+    auto line = it->path + ArchiveClue(it->archive_providers, ctx.en);
+    if (std::find(archived.begin(), archived.end(), line) == archived.end()) archived.push_back(std::move(line));
+  }
+  const auto& scan = r.bsa_scan;
+  const bool partial = scan.skipped || scan.limited || scan.incomplete_folders;
+  if (!archived.empty() || partial) {
+    EvidenceItem clue{};
+    clue.confidence_level = i18n::ConfidenceLevel::kLow;
+    clue.confidence = ConfidenceText(lang, clue.confidence_level);
+    clue.title = ctx.en ? L"BSA file lookup at analysis time" : L"분석 시점의 BSA 파일 조회";
+    clue.details = JoinList(archived, 4, L"\n");
+    if (!archived.empty()) {
+      clue.details += ctx.en ? L"\nAn archive match cannot establish which copy the game used or what caused the crash."
+                             : L"\n같은 경로가 있어도 게임에서 읽은 사본이나 충돌 원인을 확정할 수 없습니다.";
+    }
+    if (partial) {
+      if (!clue.details.empty()) clue.details += L"\n";
+      clue.details += ctx.en ? L"Some providers may be missing." : L"일부 공급자가 누락될 수 있습니다.";
+      if (scan.skipped) clue.details += ctx.en ? L" Skipped archives: " + std::to_wstring(scan.skipped) + L"."
+                                              : L" BSA " + std::to_wstring(scan.skipped) + L"개를 건너뛰었습니다.";
+      if (scan.incomplete_folders) clue.details += ctx.en ? L" Some folders could not be checked."
+                                                         : L" 일부 폴더를 확인하지 못했습니다.";
+      if (scan.limited) clue.details += ctx.en ? L" Lookup limit reached." : L" 조회 한도에 도달했습니다.";
+    }
+    r.evidence.push_back(std::move(clue));
+  }
   if (r.resources.empty()) return;
 
   const bool en = ctx.en;

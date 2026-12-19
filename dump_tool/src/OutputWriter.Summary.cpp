@@ -45,6 +45,16 @@ using skydiag::dump_tool::internal::output_writer::TruncateUtf8;
 
 namespace {
 
+nlohmann::json ArchiveProvidersJson(const std::vector<BsaProvider>& providers)
+{
+  auto result = nlohmann::json::array();
+  for (const auto& p : providers) {
+    result.push_back({ { "mod", WideToUtf8(p.mod) }, { "archive", WideToUtf8(p.archive) } });
+    if (!p.mod_folder.empty() && p.mod_folder != p.mod) result.back()["mod_folder"] = WideToUtf8(p.mod_folder);
+  }
+  return result;
+}
+
 // ADR-0010: one object read from the dump, as dump_objects[] and
 // freeze_analysis.thread_objects[].objects[] carry it.
 nlohmann::json DumpObjectJson(const DumpObject& object)
@@ -525,6 +535,35 @@ void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResul
   summary["crash_logger"]["first_actionable_probable_eligible"] = r.crash_logger_first_actionable_probable_eligible;
   summary["crash_logger"]["probable_streak_eligible"] = r.crash_logger_probable_streak_eligible;
   summary["crash_logger"]["frame_signal_strength"] = r.crash_logger_frame_signal_strength;
+  if (r.matched_frame_functions.empty() && r.crash_logger_process_id) {
+    summary["crash_logger"]["dump_match_status"] = r.early_frame_conflict ? "frame_conflict" :
+      !r.exc_addr ? "no_fault_address" : r.stackwalk_primary_pcs.size() < 2 ? "short_stack" : "unverified";
+  }
+  if (!r.matched_frame_functions.empty()) {
+    auto& linked = summary["crash_logger"]["dump_match"];
+    linked["frames"] = r.matched_frame_functions.size();
+    linked["named_frames"] = std::count_if(r.matched_frame_functions.begin(), r.matched_frame_functions.end(),
+      [](const auto& name) { return !name.empty(); });
+    linked["verified_null_base"] = r.matched_null_base;
+    for (const auto& row : r.register_resources) {
+      auto providers = nlohmann::json::array();
+      for (const auto& mod : row.providers) providers.push_back(WideToUtf8(mod));
+      linked["register_files"].push_back({
+        { "register", row.location }, { "path", WideToUtf8(row.path) },
+        { "providers_source", r.mo2_providers_source }, { "providers", providers },
+        { "archive_providers", ArchiveProvidersJson(row.archive_providers) }
+      });
+    }
+    for (const auto& mod : r.repeated_modules) {
+      auto& entry = linked["previous_same_bucket"].emplace_back();
+      entry["module"] = mod.filename;
+      if (mod.presence == ModuleComparison::Presence::kBoth) {
+        entry["build_changed"] = mod.changed;
+      } else {
+        entry["loaded_as_skse_plugin"] = mod.presence == ModuleComparison::Presence::kAdded ? "current_only" : "previous_only";
+      }
+    }
+  }
   if (!r.crash_logger_cpp_exception_type.empty() ||
       !r.crash_logger_cpp_exception_info.empty() ||
       !r.crash_logger_cpp_exception_throw_location.empty() ||
@@ -888,6 +927,9 @@ void AddResourcesJson(nlohmann::json& summary, const AnalysisResult& r, bool red
   summary["mo2"] = {
     { "providers_source", r.mo2_providers_source },
     { "profile", WideToUtf8(r.mo2_profile_name) },
+    { "bsa", { { "source", "analysis_time" }, { "indexed", r.bsa_scan.indexed },
+               { "skipped", r.bsa_scan.skipped }, { "limited", r.bsa_scan.limited },
+               { "incomplete_folders", r.bsa_scan.incomplete_folders } } },
   };
   summary["resources"] = nlohmann::json::array();
   for (const auto& rr : r.resources) {
@@ -901,6 +943,7 @@ void AddResourcesJson(nlohmann::json& summary, const AnalysisResult& r, bool red
       { "kind", WideToUtf8(rr.kind) },
       { "path", WideToUtf8(MaybeRedactPath(rr.path, redactPaths)) },
       { "providers", std::move(providers) },
+      { "archive_providers", ArchiveProvidersJson(rr.archive_providers) },
       { "is_conflict", rr.is_conflict },
     });
   }

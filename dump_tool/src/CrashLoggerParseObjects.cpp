@@ -408,8 +408,80 @@ std::optional<std::string> RegisterNameAtLineStart(std::string_view trimmed)
 
 }  // namespace
 
-std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_view logUtf8)
+// Only relative Data assets can be looked up in the MO2 index. Crash Logger
+// often prints a bare script or a mesh path relative to meshes.
+static std::string RegisterAssetPath(std::string_view value)
 {
+  if (value.size() <= 4 || value.size() > 240 || value.find_first_of(":*?\"<>|") != value.npos ||
+      std::ranges::any_of(value, [](unsigned char ch) { return ch < 32; })) return {};
+  std::string path(value);
+  std::replace(path.begin(), path.end(), '/', '\\');
+  if (AsciiLower(path).starts_with("data\\")) path.erase(0, 5);
+  auto rest = std::string_view(path);
+  for (;;) {
+    const auto slash = rest.find('\\');
+    const auto part = rest.substr(0, slash);
+    if (part.empty() || part.front() == ' ' || part.back() == ' ' || part.back() == '.') return {};
+    if (slash == rest.npos) break;
+    rest.remove_prefix(slash + 1);
+  }
+  if (rest.size() <= 4) return {};
+  const auto lower = AsciiLower(path);
+  if (lower.ends_with(".pex")) {
+    if (lower.starts_with("scripts\\")) return path;
+    return lower.find('\\') == lower.npos ? "scripts\\" + path : std::string{};
+  }
+  if (lower.ends_with(".nif")) return lower.starts_with("meshes\\") ? path : "meshes\\" + path;
+  if (lower.ends_with(".dds") && lower.starts_with("textures\\")) return path;
+  return {};
+}
+
+std::vector<RegisterAsset> ParseRegisterAssetsAscii(std::string_view logUtf8)
+{
+  std::vector<RegisterAsset> result;
+  std::string reg;
+  std::string_view line;
+  bool registers = false;
+  while (result.size() < 12 && NextLineAscii(logUtf8, line)) {
+    const auto row = TrimAscii(line);
+    if (!registers) {
+      registers = row == "REGISTERS:";
+      continue;
+    }
+    if (row == "STACK:" || row == "MODULES:" || row == "PLUGINS:" ||
+        row == "SKSE PLUGINS:" || row.starts_with("CALL STACK") || row.starts_with("PROBABLE CALL STACK")) break;
+    if (row.empty() || row.size() > 2048) continue;
+    if (auto location = RegisterNameAtLineStart(row)) {
+      reg = *location;
+    } else if (reg.empty() || !(row.starts_with("File:") || row.starts_with("EffectTexture[") ||
+                                row.starts_with("Texture:") || row.starts_with("Model:"))) {
+      continue;
+    }
+    auto fields = row;
+    while (result.size() < 12) {
+      const auto open = fields.find('"');
+      if (open == fields.npos) break;
+      fields.remove_prefix(open + 1);
+      const auto close = fields.find('"');
+      if (close == fields.npos) break;
+      const auto path = RegisterAssetPath(fields.substr(0, close));
+      if (!path.empty() && std::ranges::none_of(result, [&](const auto& item) {
+            return item.location == reg && AsciiLower(item.path) == AsciiLower(path);
+          })) {
+        result.push_back({ reg, path });
+      }
+      fields.remove_prefix(close + 1);
+    }
+  }
+  return result;
+}
+
+std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(
+  std::string_view logUtf8, bool* ambiguousSpellArgument)
+{
+  if (ambiguousSpellArgument) *ambiguousSpellArgument = false;
+  bool sawSpellArgument = false;
+  bool inSpellArgument = false;
   std::vector<CrashLoggerObjectRef> results;
   if (logUtf8.empty()) return results;
 
@@ -531,6 +603,15 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
         currentRegister = *reg;
         registerDepth = depth;
         registerType = ExtractObjectType(trimmed);
+        // Check before filtering official plugins or aggregating by ESP.
+        // Older logs omit the pointer suffix and sometimes the RE prefix.
+        inSpellArgument = (*reg == "RCX" || *reg == "RDX" || *reg == "R8" || *reg == "R9") &&
+          (registerType == "SpellItem" || registerType == "RE::SpellItem" ||
+           registerType == "SpellItem*" || registerType == "RE::SpellItem*");
+        if (inSpellArgument) {
+          if (ambiguousSpellArgument && sawSpellArgument) *ambiguousSpellArgument = true;
+          sawSpellArgument = true;
+        }
         registerName = ExtractObjectName(trimmed);
         registerFormId.clear();
         registerRefStart = results.size();
@@ -558,6 +639,7 @@ std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_vi
         continue;
       }
       if (StartsWithCaseInsensitiveAscii(trimmed, "Modified by:")) {
+        if (inSpellArgument && ambiguousSpellArgument) *ambiguousSpellArgument = true;
         continue;
       }
       if (StartsWithCaseInsensitiveAscii(trimmed, "FormID:")) {

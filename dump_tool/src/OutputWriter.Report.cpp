@@ -932,6 +932,10 @@ void WriteSuspectsAndResources(std::ostringstream& rpt, const AnalysisResult& r,
         }
         rpt << " providers=" << WideToUtf8(JoinList(providers, 10, L", "));
       }
+      for (const auto& p : rr.archive_providers) {
+        rpt << (en ? " BSA (analysis time)=" : " BSA (분석 시점)=")
+            << WideToUtf8(p.mod) << " (" << WideToUtf8(p.archive) << ")";
+      }
       if (rr.is_conflict) {
         rpt << " (conflict)";
       }

@@ -336,6 +336,52 @@ std::optional<CrashLoggerCppExceptionDetails> ParseCrashLoggerCppExceptionDetail
   return out;
 }
 
+// Restrict the fallback to simple reads with a single base. The caller
+// also checks the exception record and the actual dump register value.
+std::string NullReadBaseAscii(std::string_view instruction, std::uint64_t readAddress)
+{
+  if (!readAddress || readAddress >= 0x10000) return {};
+  const auto text = AsciiLower(TrimAscii(instruction.substr(0, instruction.find('|'))));
+  const auto open = text.find('[');
+  const auto close = text.find(']');
+  if (open == text.npos || close == text.npos || close <= open) return {};
+  const auto prefix = std::string_view(text).substr(0, open);
+  const auto tail = std::string_view(text).substr(close + 1);
+  if (prefix == "cmp byte ptr " || prefix == "cmp dword ptr " || prefix == "cmp qword ptr ") {
+    if (!tail.starts_with(", 0x") || tail.size() <= 4 || tail.find_first_not_of("0123456789abcdef", 4) != tail.npos) return {};
+  } else if (!tail.empty() || (prefix != "mov rax, " && prefix != "mov rbx, " &&
+             prefix != "mov rcx, " && prefix != "mov rdx, " && prefix != "mov rsi, " && prefix != "mov rdi, ")) {
+    return {};
+  }
+  const auto operand = std::string_view(text).substr(open + 1, close - open - 1);
+  if (!operand.starts_with("rax+0x") && !operand.starts_with("rcx+0x")) return {};
+  std::uint64_t offset = 0;
+  const auto end = operand.data() + operand.size();
+  const auto [ptr, ec] = std::from_chars(operand.data() + 6, end, offset, 16);
+  return ec == std::errc{} && ptr == end && offset == readAddress ? std::string(operand.substr(0, 3)) : std::string{};
+}
+
+// Only the qualified name in the symbol field of a probable frame. Ignore
+// the source path, argument types, decorated name and parameter annotations.
+static std::string FrameFunction(std::string_view line)
+{
+  const auto pipe = line.find('|');
+  if (pipe == line.npos || line.size() > 4096) return {};
+  auto field = TrimAscii(line.substr(pipe + 1));
+  field = field.substr(0, field.find('|'));
+  const auto open = field.find('(');
+  if (open == field.npos) return {};
+  const auto prefix = TrimAscii(field.substr(0, open));
+  // Blanks within a template argument do not separate the return type.
+  const auto space = prefix.find_last_of(" \t", prefix.find('<'));
+  const auto name = prefix.substr(space == prefix.npos ? 0 : space + 1);
+  if (name.size() > 256 || name.find("::") == name.npos ||
+      name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:<>,~ ") != name.npos) {
+    return {};
+  }
+  return std::string(name);
+}
+
 CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(std::string_view logUtf8)
 {
   return ParseCrashLoggerFrameSignalsAscii(logUtf8, CrashLoggerSystemNamedModFn{});
@@ -396,6 +442,9 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
     }
 
     if (auto module = TryExtractModuleNameFromLineAscii(line)) {
+      if (rowKinds.size() < 32) {
+        out.probable_frames.push_back({ TryExtractFrameAddressAscii(line), *module, FrameFunction(line) });
+      }
       out.probable_modules_in_order.push_back(*module);
       const std::string moduleLower = AsciiLower(*module);
       const bool systemNamedMod = inSystemNamedMod(line, *module);
@@ -408,6 +457,7 @@ CrashLoggerFrameSignals ParseCrashLoggerFrameSignalsAscii(
     } else if (const auto trimmed = TrimAscii(line); !trimmed.empty() && trimmed.front() == '[') {
       // A frame in no module (JIT code, a freed DLL) keeps its place, so the
       // frames around it are not taken as adjacent (ThreadEntryHooks.h).
+      if (rowKinds.size() < 32) out.probable_frames.emplace_back();
       rowKinds.push_back(StackFrameKind::kUnknown);
     }
   }

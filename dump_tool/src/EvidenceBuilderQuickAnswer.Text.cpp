@@ -859,6 +859,31 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
   if (!freezePath) {
     if (ctx.inputOrigin != InputOrigin::kNone) {
       const auto& origin = r.actionable_candidates.front();
+      if (ctx.inputOrigin == InputOrigin::kCastingSpell || ctx.inputOrigin == InputOrigin::kEffectMesh) {
+        const bool mesh = ctx.inputOrigin == InputOrigin::kEffectMesh;
+        const auto lead = ModLead(r, mesh ? ctx.effectMesh : ctx.spellSource, origin.mod_name, i18n::ConfidenceLevel::kLow);
+        QuickAnswer crash = Finish(kind, lead, en);
+        crash.case_id = mesh ? "effect_mesh" : "casting_spell";
+        crash.headline = KindPhrase(kind, en) + (en ? L" Check " + Display(lead) + L" first."
+                                                   : L" 먼저 확인할 모드는 " + Display(lead) + L"입니다.");
+        if (mesh) {
+          crash.context_note = en ? L"The game ran out of slots for transparent shapes. A shape in memory used " + ctx.effectMesh + L"."
+                                  : L"게임의 반투명 도형 처리 한도를 넘었습니다. 메모리에서 확인된 도형에 " + ctx.effectMesh + L" 파일이 연결돼 있습니다.";
+          crash.action = en ? L"Check this effect and other effects visible at the same time."
+                            : L"이 이펙트와 동시에 화면에 표시된 다른 이펙트를 확인하세요.";
+          crash.why_not_certain = en ? L"The provider was checked at analysis time and may have changed. Several effects together can exceed the limit."
+                                    : L"분석 시점에 찾은 공급 모드가 사고 당시와 다를 수 있습니다. 여러 이펙트가 겹쳐 한도에 도달했을 수도 있습니다.";
+        } else {
+          crash.context_note = en ? L"The game crashed while finishing a cast. A spell from " + ctx.spellSource + L" was in a register."
+                                  : L"게임에서 시전을 마치던 중 오류가 났습니다. 레지스터에 " + ctx.spellSource + L"의 주문이 있었습니다.";
+          crash.action = en ? L"Check the spell's magic effects, projectiles and patches."
+                            : L"해당 주문의 마법 효과와 발사체 설정, 관련 패치를 확인하세요.";
+          crash.why_not_certain = en ? L"The register may hold another spell."
+                                    : L"레지스터에 남은 주문이 실제로 시전한 주문과 다를 수 있습니다.";
+        }
+        AddFaultInstructionClue(r, en, crash);
+        return crash;
+      }
       const auto lead = ModLead(r, origin.module_filename, origin.mod_name, i18n::ConfidenceLevel::kLow);
       const auto& site = r.fault_module_filename;
       const bool event = ctx.inputOrigin == InputOrigin::kEventCaller;

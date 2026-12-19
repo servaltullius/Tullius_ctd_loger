@@ -1518,6 +1518,7 @@ add_executable(skydiag_mo2_index_tests
   mo2_index_tests.cpp
   test_utf_stub.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/Mo2Index.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/BsaIndex.cpp"
 )
 
 target_include_directories(skydiag_mo2_index_tests PRIVATE

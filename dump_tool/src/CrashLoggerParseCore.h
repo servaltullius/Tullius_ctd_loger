@@ -19,7 +19,23 @@ struct CrashLoggerCppExceptionDetails {
   std::string module;
 };
 
+struct ProbableFrame {
+  std::uint64_t address = 0;
+  std::string module;
+  std::string function;
+};
+
+struct RegisterAsset {
+  std::string location;
+  std::string path;
+};
+
+std::vector<RegisterAsset> ParseRegisterAssetsAscii(std::string_view logUtf8);
+std::string NullReadBaseAscii(std::string_view instruction, std::uint64_t readAddress);
+
 struct CrashLoggerFrameSignals {
+  // A bounded prefix, including empty rows for frames in no known module.
+  std::vector<ProbableFrame> probable_frames;
   std::string direct_fault_module;
   std::string first_actionable_probable_module;
   std::string probable_streak_module;
@@ -218,7 +234,8 @@ std::vector<std::string> ExtractEspNamesFromLine(std::string_view line);
 std::string ExtractObjectType(std::string_view line);
 std::string ExtractObjectName(std::string_view line);
 std::string ExtractLocation(std::string_view trimmed);
-std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(std::string_view logUtf8);
+std::vector<CrashLoggerObjectRef> ParseCrashLoggerObjectRefsAscii(
+  std::string_view logUtf8, bool* ambiguousSpellArgument = nullptr);
 // Every object type Crash Logger names under POSSIBLE RELEVANT OBJECTS and
 // REGISTERS, and the thrown type under C++ EXCEPTION (std::bad_alloc),
 // without the trailing '*', first occurrence order, unique. Unlike

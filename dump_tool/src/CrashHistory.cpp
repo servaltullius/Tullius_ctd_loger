@@ -129,6 +129,10 @@ void UpsertHistoryEntry(std::vector<CrashHistoryEntry>* entries, CrashHistoryEnt
     } else {
       // Do not rename the recorded capture to a later copy or churn the
       // saved-load fingerprint when only the file time changed.
+      if (SameContent(row.dump_identity_key, entry.dump_identity_key) && entry.bucket_key == row.bucket_key) {
+        if (entry.matched_module_builds.empty()) entry.matched_module_builds = row.matched_module_builds;
+        if (entry.captured_plugin_dlls.empty()) entry.captured_plugin_dlls = row.captured_plugin_dlls;
+      }
       if (SameContent(row.dump_identity_key, entry.dump_identity_key) &&
           (!row.root_incident_id.empty() || entry.root_incident_id.empty())) {
         entry.dump_file = row.dump_file;
@@ -266,6 +270,33 @@ CrashHistoryLoad CrashHistory::Load(const std::filesystem::path& path)
           }
         }
       }
+      if (e.contains("captured_plugin_dlls") && e["captured_plugin_dlls"].is_array() &&
+          e["captured_plugin_dlls"].size() <= 1024) {
+        for (const auto& item : e["captured_plugin_dlls"]) {
+          if (!item.is_string()) {
+            row.captured_plugin_dlls.clear();
+            break;
+          }
+          const auto name = item.get<std::string>();
+          if (!name.ends_with(".dll") || name.size() > 255 || name.find_first_of("/\\:") != name.npos) {
+            row.captured_plugin_dlls.clear();
+            break;
+          }
+          row.captured_plugin_dlls.push_back(name);
+        }
+      }
+      if (e.contains("matched_module_builds") && e["matched_module_builds"].is_array()) {
+        for (const auto& build : e["matched_module_builds"]) {
+          if (row.matched_module_builds.size() >= 32) break;
+          if (!build.is_object()) continue;
+          const auto name = JsonValueOr(build, "filename", std::string{});
+          const auto stamp = JsonValueOr(build, "timestamp", std::uint32_t{});
+          const auto size = JsonValueOr(build, "image_size", std::uint64_t{});
+          if (name.ends_with(".dll") && name.size() <= 255 && name.find_first_of("/\\:") == name.npos && stamp && size) {
+            row.matched_module_builds.push_back({ name, stamp, size });
+          }
+        }
+      }
       if (e.contains("candidate_keys") && e["candidate_keys"].is_array()) {
         for (const auto& key : e["candidate_keys"]) {
           if (key.is_string()) {
@@ -307,6 +338,12 @@ bool CrashHistory::SaveToFile(const std::filesystem::path& path) const
         { "all_suspects", e.all_suspects },
         { "candidate_keys", e.candidate_keys },
       };
+      if (!e.captured_plugin_dlls.empty()) row["captured_plugin_dlls"] = e.captured_plugin_dlls;
+      for (const auto& build : e.matched_module_builds) {
+        row["matched_module_builds"].push_back({
+          { "filename", build.filename }, { "timestamp", build.timestamp }, { "image_size", build.image_size }
+        });
+      }
       if (!e.freeze_group_key.empty()) row["freeze_group_key"] = e.freeze_group_key;
       if (!e.freeze_episode_key.empty()) row["freeze_episode_key"] = e.freeze_episode_key;
       if (!e.root_incident_id.empty()) {
@@ -389,6 +426,52 @@ void CrashHistory::AddEntry(CrashHistoryEntry entry)
   while (m_entries.size() > kMaxEntries) {
     m_entries.erase(m_entries.begin());
   }
+}
+
+std::vector<ModuleComparison> CrashHistory::ComparePreviousModules(const CrashHistoryEntry& current) const
+{
+  if (current.bucket_key.empty() || !current.capture_unix || current.dump_identity_key.empty() ||
+      (current.matched_module_builds.empty() && current.captured_plugin_dlls.empty())) return {};
+  const CrashHistoryEntry* previous = nullptr;
+  bool tied = false;
+  for (const auto& row : m_entries) {
+    if (row.bucket_key != current.bucket_key || row.dump_identity_key.empty() ||
+        !row.capture_unix || row.capture_unix >= current.capture_unix ||
+        IncludesDump(row, current.dump_identity_key) ||
+        (!current.root_incident_id.empty() && row.root_incident_id == current.root_incident_id)) continue;
+    if (!previous || previous->capture_unix < row.capture_unix) {
+      previous = &row;
+      tied = false;
+    } else if (previous->capture_unix == row.capture_unix) {
+      tied = true;
+    }
+  }
+  if (!previous || tied) return {};
+  std::vector<ModuleComparison> result;
+  for (const auto& build : current.matched_module_builds) {
+    for (const auto& old : previous->matched_module_builds) {
+      if (old.filename != build.filename) continue;
+      result.push_back({ build.filename, old != build });
+      break;
+    }
+  }
+  // A short stack cannot prove that a DLL was absent. Compare the loaded
+  // SKSE plugin inventories and restrict output to the observed paths.
+  if (!previous->captured_plugin_dlls.empty() && !current.captured_plugin_dlls.empty()) {
+    const auto changes = [&](const CrashHistoryEntry& from, const CrashHistoryEntry& to,
+                             ModuleComparison::Presence presence) {
+      for (const auto& mod : from.matched_module_builds) {
+        if (std::ranges::find(from.captured_plugin_dlls, mod.filename) != from.captured_plugin_dlls.end() &&
+            std::ranges::find(to.captured_plugin_dlls, mod.filename) == to.captured_plugin_dlls.end() &&
+            std::ranges::none_of(to.matched_module_builds, [&](const auto& entry) { return entry.filename == mod.filename; })) {
+          result.push_back({ mod.filename, false, presence });
+        }
+      }
+    };
+    changes(current, *previous, ModuleComparison::Presence::kAdded);
+    changes(*previous, current, ModuleComparison::Presence::kRemoved);
+  }
+  return result;
 }
 
 std::size_t CrashHistory::RemoveEntriesForDumpFile(

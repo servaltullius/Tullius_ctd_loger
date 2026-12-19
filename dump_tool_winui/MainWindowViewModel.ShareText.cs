@@ -70,7 +70,7 @@ internal sealed partial class MainWindowViewModel
             AddSection(TroubleshootingTitle, summary.TroubleshootingSteps.Select(s => "- " + s));
             AddSection(T("Callstack", "콜스택"), summary.CallstackFrames.Select(f => "- " + f));
             AddSection(T("Recent resources", "최근 리소스"), summary.ResourceItems.Take(30).Select(r =>
-                $"- [{r.Kind}] {r.Path} · {r.Providers} {r.Conflict}".TrimEnd()));
+                $"- [{r.Kind}] {r.Path} · {r.ProviderText(IsKorean)} {r.Conflict}".TrimEnd()));
             AddSection(T("Blackbox events", "블랙박스 이벤트"), EventItems.TakeLast(50).Select(e =>
                 // The separate Blackbox.jsonl doesn't have the report's path masking.
                 "- " + Regex.Replace(e, @"(?<![\w:/\\])(?:[A-Za-z]:[\\/]|\\\\|//)[^\r\n""|]+", "<redacted>")));

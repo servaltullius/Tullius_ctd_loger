@@ -54,7 +54,7 @@ struct HitchSummary
   std::uint64_t p95Ms = 0;
 };
 
-enum class InputOrigin { kNone, kEventCaller, kSpellSource };
+enum class InputOrigin { kNone, kEventCaller, kSpellSource, kCastingSpell, kEffectMesh };
 
 struct EvidenceBuildContext
 {
@@ -104,6 +104,7 @@ struct EvidenceBuildContext
   InputOrigin inputOrigin = InputOrigin::kNone;
   std::wstring directCaller;  // adjacent on the faulting thread, even when the ranking stays put
   std::wstring spellSource;
+  std::wstring effectMesh;
 
   HitchSummary hitch{};
   std::optional<WctInfo> wct{};

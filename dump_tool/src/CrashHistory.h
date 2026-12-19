@@ -9,6 +9,22 @@
 
 namespace skydiag::dump_tool {
 
+struct ModuleBuild
+{
+  std::string filename;
+  std::uint32_t timestamp = 0;
+  std::uint64_t image_size = 0;
+  bool operator==(const ModuleBuild&) const = default;
+};
+
+struct ModuleComparison
+{
+  std::string filename;
+  bool changed = false;
+  enum class Presence { kBoth, kAdded, kRemoved };
+  Presence presence = Presence::kBoth;
+};
+
 struct CrashHistoryEntry
 {
   std::uint32_t candidate_key_version = 2;
@@ -21,6 +37,8 @@ struct CrashHistoryEntry
   std::string signature_id;
   std::vector<std::string> all_suspects;
   std::vector<std::string> candidate_keys;
+  std::vector<ModuleBuild> matched_module_builds;
+  std::vector<std::string> captured_plugin_dlls;
   // ADR-0025: when the dump was written (MINIDUMP_HEADER, seconds since
   // 1970), 0 when unknown; timestamp_utc is when it was first analyzed.
   std::uint64_t capture_unix = 0;
@@ -119,6 +137,8 @@ public:
   bool SaveToFile(const std::filesystem::path& path) const;
 
   void AddEntry(CrashHistoryEntry entry);
+  std::vector<ModuleComparison> ComparePreviousModules(
+    const CrashHistoryEntry& current) const;
   std::size_t RemoveEntriesForDumpFile(
     std::string_view dumpFile,
     std::string_view dumpIdentityKey = {},

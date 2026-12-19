@@ -684,6 +684,9 @@ internal static partial class Program
         node["resources"] = new JsonArray(Enumerable.Range(1, 31).Select(i => new JsonObject
         {
             ["path"] = $"textures/resource-{i}.dds",
+            ["archive_providers"] = i == 1 ? new JsonArray(
+                new JsonObject { ["mod"] = "Sky", ["archive"] = "Sky - Textures.bsa" },
+                new JsonObject { ["archive"] = "missing-mod.bsa" }) : null,
         }).ToArray());
 
         var path = Path.Combine(root, "detailed-diagnostics.json");
@@ -717,6 +720,7 @@ internal static partial class Program
                 "Freeze lead", "Recorded action", "Recorded uncertainty", "Recorded mechanism",
                 "Candidate 6", "Explanation 6", "Reference.esp", "0123ABCD", "Evidence 81", "Details 81",
                 "Step 13", "Frame 161", "textures/resource-30.dds", "Event #51 | <redacted>",
+                isKorean ? "분석 시점의 BSA: Sky (Sky - Textures.bsa)" : "BSA at analysis time: Sky (Sky - Textures.bsa)",
                 isKorean ? "## 콜스택" : "## Callstack",
             })
             {
@@ -804,6 +808,21 @@ internal static partial class Program
                     safetyVm.QuickAnswerModFile == "Origin.dll" &&
                     safetyVm.BuildCommunityShareText()!.Contains("Origin.dll called Example.dll."),
                 "the first check and the receiving mod must remain distinct in copied text");
+        }
+
+        input["exception"]!["module_plus_offset"] = "SkyrimSE.exe+0x123";
+        foreach (var (role, source) in new[] { ("casting_spell", "Example.esp"), ("effect_mesh", "Arc.nif") })
+        {
+            input["quick_answer"]!["case"] = role;
+            input["quick_answer"]!["suspect_file"] = source;
+            input["quick_answer"]!["context_note"] = $"Check the source of {source}.";
+            await File.WriteAllTextAsync(path, input.ToJsonString());
+            safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            var copied = safetyVm.BuildSummaryClipboardText()!;
+            Require(!copied.Contains("Fault site mod: Receiver") && copied.Contains("Next action: Recorded action") &&
+                    safetyVm.QuickAnswerModFile == source &&
+                    safetyVm.BuildCommunityShareText()!.Contains($"Check the source of {source}."),
+                "an engine crash must preserve the data source and its recorded action");
         }
 
         // Fallback with empty exception location and empty dump path must not emit dangling label-only lines.

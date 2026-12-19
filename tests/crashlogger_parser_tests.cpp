@@ -2071,8 +2071,59 @@ static void Test_ProcessHeadersAndMergedReports()
   assert(!SelectCrashLoggerReportAscii("CrashLoggerSSE\nPROBABLE CALL STACK:\n", 202, 23).ids.conflicting_reports);
 }
 
+static void TestMatchedFrameInputs()
+{
+  using namespace skydiag::dump_tool::crashlogger_core;
+  const auto parsed = ParseCrashLoggerFrameSignalsAscii(
+    "CALL STACK ([P]robable / [S]tack scan):\n"
+    "[0][P] 0x1010 Receiver.dll+0010 cmp byte ptr [rcx+0x1A], 0x29 | C:\\src\\f.h:15 int RE::TESForm::As<RE::Weapon,void>(void) [??]\n"
+    "[1][S] 0x1000 Fake.dll+0000 | void Never::ProcessEvent()\n"
+    "[2][P] 0x1020 Receiver.dll+0020 | C:\\src\\Foo::ProcessEvent.cpp:4 void Sink::ProcessEvent(void*) | params\n"
+    "[3][P] 0x2010 Caller.dll+0010 | C:\\src\\Sink::ProcessEvent.cpp:4\n"
+    "REGISTERS:\n");
+  assert(parsed.probable_frames.size() == 3);
+  assert(parsed.probable_frames[0].address == 0x1010);
+  assert(parsed.probable_frames[0].function == "RE::TESForm::As<RE::Weapon,void>");
+  assert(parsed.probable_frames[1].function == "Sink::ProcessEvent");
+  assert(parsed.probable_frames[2].function.empty());
+  const auto spaced = ParseCrashLoggerFrameSignalsAscii(
+    "PROBABLE CALL STACK:\n[0] 0x1234 R.dll+0010 | void RE::TESForm::As<class RE::Ammo, void>(void)\n");
+  assert(spaced.probable_frames.front().function == "RE::TESForm::As<class RE::Ammo, void>");
+  bool ambiguous = false;
+  ParseCrashLoggerObjectRefsAscii("REGISTERS:\n\tRCX 0x100 (SpellItem*) (\"Skyrim.esm\")\n"
+                                 "\tRDX 0x200 (SpellItem*) (\"Origin.esl\")\n", &ambiguous);
+  assert(ambiguous);
+  ParseCrashLoggerObjectRefsAscii("REGISTERS:\n\tRDX 0x200 (SpellItem*) (\"Origin.esl\")\n"
+                                 "\t\tModified by: Origin.esl -> Patch.esp\n", &ambiguous);
+  assert(ambiguous);
+  ParseCrashLoggerObjectRefsAscii("REGISTERS:\n\tRDX 0x200 (SpellItem*) (\"Origin.esl\")\n", &ambiguous);
+  assert(!ambiguous);
+  assert(NullReadBaseAscii("cmp byte ptr [rcx+0x1A], 0x29 | code", 26) == "rcx");
+  assert(NullReadBaseAscii("mov rcx, [rax+0x10]", 16) == "rax");
+  assert(NullReadBaseAscii("mov rcx, [rax+0x10]", 17).empty());
+  assert(NullReadBaseAscii("mov [rcx+0x10], rax", 16).empty());
+  assert(NullReadBaseAscii("mov rcx, [rax+rdx+0x10]", 16).empty());
+  const auto assets = ParseRegisterAssetsAscii(
+    "REGISTERS:\nRBP 0x100 (char*) \"Example.pex\"\n"
+    "RSI 0x200 (BSTriShape*) \"S\" (\"FX/Whirl.nif\")\n"
+    "  File: \"fx\\whirl.nif\"\n  EffectTexture[Source]: \"textures\\FX\\Whirl.dds\"\n"
+    "  File: \"..\\bad.nif\"\n  File: \"C:\\Users\\Private.nif\"\n  File: \"\\\\server\\bad.nif\"\n"
+    "  File: \"Scripts\\.. \\bad.pex\"\n  File: \"file:stream.pex\"\n"
+    "STACK:\nRDX 0x400 \"ignored.pex\"\n");
+  assert(assets.size() == 3 && assets.front().path == "scripts\\Example.pex");
+  assert(assets[1].location == "RSI" && assets[1].path == "meshes\\FX\\Whirl.nif");
+  assert(assets[2].path == "textures\\FX\\Whirl.dds");
+  const auto repeated = ParseRegisterAssetsAscii(
+    "REGISTERS:\nRAX 0x100 (BSFadeNode*) \"FX/Whirl.nif\"\nRSI 0x200 (BSTriShape*) \"FX/Whirl.nif\"\n");
+  assert(repeated.size() == 2 && repeated[0].location == "RAX" && repeated[1].location == "RSI");
+  const auto data = ParseRegisterAssetsAscii(
+    "REGISTERS:\nRDX 0x200 \"Data\\meshes\\a.nif\"\n  Texture: \"Data\\textures\\a.dds\"\n");
+  assert(data.size() == 2 && data[0].path == "meshes\\a.nif" && data[1].path == "textures\\a.dds");
+}
+
 int main()
 {
+  TestMatchedFrameInputs();
   Test_ProcessHeadersAndMergedReports();
   Test_ExtractEspRefs_LongHostileLinesStayLinear();
   Test_ThreadDumpProgress_TruncatedAndComplete();

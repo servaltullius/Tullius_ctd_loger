@@ -236,6 +236,11 @@ void TestInputOrigin()
   outer.stackwalk_primary_modules.push_back(bystander.module_filename);
   outer.suspects.push_back(bystander);
   valid &= checkRole(outer, "event_caller", "a weak outer frame is not a competing caller");
+  outer.bucket_candidate_repeats = { { "outer", 1 } };
+  valid &= checkRole(outer, "event_caller", "a previous weak outer frame is still only context");
+  auto spaced = InputCrash(true);
+  spaced.matched_frame_functions = { L"re::tesform::as<class re::tesammo, void>", L"", L"", L"" };
+  valid &= checkRole(spaced, "event_caller", "demangler spacing does not change a type");
   auto paired = InputCrash(false);
   paired.crash_logger_direct_fault_module = paired.fault_module_filename;
   paired.crash_logger_direct_fault_eligible = true;
@@ -245,9 +250,43 @@ void TestInputOrigin()
   ref.best_location = L"RDX";
   ref.relevance_score = 13;
   valid &= checkRole(paired, "spell_source", "the same spell file can have a separate MO2 name");
+  ref.best_object_type = L"RE::SpellItem";
+  valid &= checkRole(paired, "spell_source", "older logs omit the pointer suffix");
+  paired.matched_frame_functions = { L"casthook::requestcast", L"", L"", L"" };
+  ref.form_id = L"0x07000124";
+  valid &= checkRole(paired, "candidate", "same plugin but a different form is a contradiction");
+  ref.form_id = L"0x07000123";
+  auto partial = paired;
+  partial.dump_objects.clear();
+  partial.stackwalk_primary_frames[0] = L"Receiver.dll+0x100";
+  partial.fault_instruction = {};
+  partial.matched_null_base = "rax";
+  valid &= checkRole(partial, "spell_source", "verified log can recover missing symbols, read and spell");
+  partial.ambiguous_spell_argument = true;
+  valid &= checkRole(partial, "candidate", "a second spell or a patch prevents a unique source");
+  partial.ambiguous_spell_argument = false;
+  partial.matched_frame_functions.resize(2);
+  valid &= checkRole(partial, "candidate", "prefix must reach the spell source");
   ref.esp_name = L"Other.esl";
   valid &= checkRole(paired, "candidate", "a different spell in the same register is contradictory");
   Require(valid, "input evidence must distinguish competing candidates from corroboration");
+
+  auto linked = InputCrash(true);
+  linked.stackwalk_primary_frames[0] = L"Receiver.dll+0x100";
+  linked.stackwalk_primary_frames[1] = L"Receiver.dll+0x222";
+  linked.matched_frame_functions = { L"re::tesform::as<re::tesammo,void>", L"damagesink::processevent", L"", L"" };
+  linked.repeated_modules = { { "origin.dll", true }, { "receiver.dll", false } };
+  linked.mo2_providers_source = "analysis_time";
+  linked.register_resources = { { "RDX", L"scripts\\Ability.pex", { L"Scripts Patch", L"Original" } } };
+  BuildEvidenceAndSummary(linked, i18n::Language::kEnglish);
+  Require(linked.quick_answer.case_id == "event_caller" && linked.quick_answer.likelihood == "low" &&
+          std::ranges::any_of(linked.evidence, [](const auto& item) {
+            return Contains(item.details, L"Ability.pex") && Contains(item.details, L"Scripts Patch") &&
+                   Contains(item.details, L"Original") && Contains(item.details, L"current MO2");
+          }) && std::ranges::any_of(linked.evidence, [](const auto& item) {
+            return Contains(item.details, L"origin.dll") && Contains(item.details, L"receiver.dll") &&
+                   Contains(item.details, L"before the change");
+          }), "linked evidence remains contextual with no recent blackbox resources");
 
   auto ordinary = InputCrash(true);
   ordinary.stackwalk_primary_frames[0] = L"Receiver.dll!LocalState::Update+0x10";
@@ -271,6 +310,10 @@ void TestInputOrigin()
   unchanged(true, [](auto& r) { r.is_second_fault_capture = true; });
   unchanged(true, [](auto& r) { r.earlier_exception.detected = true; });
   unchanged(true, [](auto& r) { r.crash_logger_pairing_ambiguous = true; });
+  unchanged(true, [](auto& r) { r.crash_logger_exception_tid = 293; });
+  unchanged(true, [](auto& r) { r.early_frame_conflict = true; });
+  unchanged(true, [](auto& r) { r.matched_frame_functions = { L"cache::refresh", L"", L"", L"" }; });
+  unchanged(true, [](auto& r) { r.matched_null_base = "rax"; });
   unchanged(true, [](auto& r) { r.crash_logger_direct_fault_module = L"Other.dll"; });
   unchanged(true, [](auto& r) { r.fault_instruction.base_value = 4; });
   unchanged(true, [](auto& r) { r.fault_instruction.access = "write"; });
@@ -288,6 +331,113 @@ void TestInputOrigin()
   unchanged(false, [](auto& r) { r.dump_objects[0].source_files.push_back(L"Patch.esp"); });
   unchanged(false, [](auto& r) { r.stackwalk_primary_modules[1] = L"ThirdParty.dll"; });
   unchanged(false, [](auto& r) { r.stackwalk_primary_frames[0] = L"Receiver.dll!Actor::Update+0x2"; });
+}
+
+void TestMissingLogOwner()
+{
+  auto crash = [](bool mesh) {
+    auto r = CrashIn(L"SkyrimSE.exe", L"");
+    r.exc_tid = r.stackwalk_primary_tid = 12;
+    r.stackwalk_primary_modules.resize(8, L"SkyrimSE.exe");
+    r.stackwalk_primary_modules.back() = L"Distant.dll";
+    r.matched_frame_functions.resize(3);
+    r.crash_logger_first_actionable_probable_module = L"Distant.dll";
+    r.crash_logger_first_actionable_probable_depth = 7;
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.suspects_from_stackwalk = true;
+    auto& frame = r.suspects.emplace_back();
+    frame.module_filename = L"Distant.dll";
+    frame.first_depth = 7;
+    frame.confidence_level = i18n::ConfidenceLevel::kLow;
+    frame.score = 1;
+    auto& sig = r.signature_match.emplace();
+    sig.id = mesh ? "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170" : "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170";
+    sig.recommendations.push_back(L"Specific engine advice");
+    sig.confidence_level = i18n::ConfidenceLevel::kHigh;
+    r.fault_instruction.verdict = "null_pointer";
+    r.fault_instruction.address_matches = true;
+    r.fault_instruction.access = mesh ? "write" : "read";
+    r.fault_instruction.base_register = "rax";
+    auto& obj = r.dump_objects.emplace_back();
+    obj.module = L"SkyrimSE.exe";
+    obj.location = L"RSI";
+    if (mesh) {
+      obj.type_name = L"BSTriShape";
+      r.mo2_providers_source = "crash_time";
+      r.register_resources.push_back({ "RSI", L"meshes\\fx\\Arc.nif", { L"Arc effect" } });
+      auto& hit = r.resources.emplace_back();
+      hit.path = L"meshes\\fx\\arc.nif";
+      hit.providers = { L"Arc effect" };
+    } else {
+      obj.type_name = L"SpellItem";
+      obj.is_form = true;
+      obj.form_id = 0x02000123;
+      obj.source_files = { L"Lightning.esp" };
+      auto& caster = r.dump_objects.emplace_back();
+      caster.type_name = L"ActorMagicCaster";
+      caster.location = L"RDI";
+      caster.module = L"SkyrimSE.exe";
+    }
+    return r;
+  };
+  for (bool mesh : { true, false }) {
+    const auto verify = [mesh](AnalysisResult r, bool expected) {
+      BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+      const auto& q = r.quick_answer;
+      Require((q.case_id == (mesh ? "effect_mesh" : "casting_spell")) == expected, "require aligned game mechanism and data");
+      if (!expected) return;
+      Require(std::ranges::find(r.recommendations, L"Specific engine advice") != r.recommendations.end() &&
+              std::ranges::none_of(r.recommendations, [](const auto& rec) { return Contains(rec, L"Look at any SKSE plugin DLLs"); }),
+              "keep specific engine advice and omit generic outer DLL advice");
+      Require(q.likelihood == "low" && !q.why_not_certain.empty() && Contains(r.summary_sentence, q.context_note) &&
+              !Contains(r.summary_sentence, L"Distant.dll") &&
+              (mesh ? q.suspect_mod == L"Arc effect" && q.suspect_file == L"Arc.nif" : q.suspect_file == L"Lightning.esp") &&
+              r.suspects.front().module_filename == L"Distant.dll", "name the data source without inventing an ESP or changing the stack");
+    };
+    verify(crash(mesh), true);
+    auto changed = crash(mesh);
+    changed.bucket_candidate_repeats = { { "distant", 1 }, { mesh ? "arc effect" : "lightning", 1 } };
+    verify(changed, true);
+    changed.matched_frame_functions.clear();
+    verify(changed, false);
+    changed = crash(mesh);
+    changed.suspects.front().first_depth = 1;
+    verify(changed, false);
+    changed = crash(mesh);
+    if (mesh) changed.mo2_providers_source = "analysis_time";
+    else changed.dump_objects.pop_back();
+    verify(changed, false);
+    changed = crash(mesh);
+    if (mesh) changed.register_resources.front().providers.push_back(L"Patch");
+    else changed.dump_objects.front().source_files.push_back(L"Patch.esp");
+    verify(changed, false);
+    if (mesh) {
+      changed = crash(true);
+      auto& file = changed.register_resources.front();
+      auto& recent = changed.resources.front();
+      file.archive_providers.push_back({ L"Old version", L"Arc.bsa" });
+      recent.archive_providers = file.archive_providers;
+      verify(changed, true);
+      auto removed = changed;
+      removed.bsa_scan.incomplete_folders = true;
+      verify(removed, false);
+      auto repeated = changed;
+      repeated.register_resources.push_back({ "RAX", file.path, file.providers });
+      verify(repeated, true);
+      changed.bsa_scan.skipped = 1;
+      file.providers.clear();
+      recent.providers.clear();
+      verify(changed, false);
+      BuildEvidenceAndSummary(changed, i18n::Language::kEnglish);
+      Require(std::ranges::any_of(changed.evidence, [](const auto& clue) {
+        return Contains(clue.details, L"RSI") && Contains(clue.details, L"Old version (Arc.bsa)") &&
+               !Contains(clue.details, L"provider unknown");
+      }), "show archive-only register evidence without treating it as a captured provider");
+      Require(std::ranges::any_of(changed.evidence, [](const auto& clue) {
+        return Contains(clue.details, L"Skipped archives: 1");
+      }), "expose incomplete archive scans in report evidence");
+    }
+  }
 }
 
 void TestCrashWithHighCandidate()
@@ -4504,6 +4654,7 @@ int main()
     TestTroubleshootingStepsDoNotDisableCandidates();
     TestEngineLockDeadlockTroubleshooting();
     TestInputOrigin();
+    TestMissingLogOwner();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
     TestCrashLoggerFreezeDumpFaultAnswer();
