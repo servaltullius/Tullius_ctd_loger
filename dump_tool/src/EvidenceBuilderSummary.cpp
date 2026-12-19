@@ -710,6 +710,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         ? (L"Crash is reported in " + who + L" (known hook framework). This is often a victim location, so avoid treating it as a standalone root cause. (Confidence: Low)")
         : (L"크래시 위치가 " + who + L"(알려진 훅 프레임워크)로 보고되었습니다. 이 경우 피해 위치로 잡히는 일이 많아 단독 원인으로 단정하기 어렵습니다. (신뢰도: 낮음)");
     }
+  } else if (ctx.inputOrigin != InputOrigin::kNone) {
+    summary = QuickAnswerHeadlineLine(r.quick_answer) + L". " + r.quick_answer.context_note + L" " +
+      r.quick_answer.why_not_certain;
   } else if (hasModule && !isSystem && !isGameExe) {
     const bool topCandidateMatchesFaultModule =
       topCandidate &&
@@ -729,10 +732,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
       topCandidate &&
       CandidateHasObjectRefSupport(*topCandidate);
 
-    if (ctx.inputOrigin != InputOrigin::kNone) {
-      summary = QuickAnswerHeadlineLine(r.quick_answer) + L". " + r.quick_answer.context_note + L" " +
-        r.quick_answer.why_not_certain;
-    } else if (topCandidateMatchesFaultModule && weakFaultLocationTopCandidate) {
+    if (topCandidateMatchesFaultModule && weakFaultLocationTopCandidate) {
       const auto frameSupport = DescribeCrashLoggerFrameSupport(r, *topCandidate, en);
       const bool nearby = HasNearbyProbableDll(r);
       const std::wstring compareEn = nearby

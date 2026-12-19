@@ -52,12 +52,21 @@ internal sealed partial class AnalysisSummary
         return ParseObjectArray(root, "resources", item =>
         {
             var providers = ParseStringArray(item, "providers");
+            var archives = ParseObjectArray(item, "archive_providers", entry =>
+            {
+                var mod = ReadString(entry, "mod").Trim();
+                var archive = ReadString(entry, "archive").Trim();
+                return mod.Length > 0 && archive.Length > 0 ? $"{mod} ({archive})" : "";
+            });
             var kind = ReadString(item, "kind");
             return new ResourceViewItem(
                 string.IsNullOrWhiteSpace(kind) ? "resource" : kind,
                 ReadString(item, "path"),
                 providers.Count == 0 ? "-" : string.Join(", ", providers),
-                ReadBool(item, "is_conflict") ? "conflict" : "");
+                ReadBool(item, "is_conflict") ? "conflict" : "")
+            {
+                Archives = string.Join(", ", archives.Where(a => a.Length != 0).Take(8)),
+            };
         });
     }
 

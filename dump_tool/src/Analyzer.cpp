@@ -516,6 +516,69 @@ void IntegrateCrashLoggerFrameSignals(
   }
 }
 
+// The two stacks are observations of one event. A matching prefix may
+// supply a missing symbol, never a second vote or a different call order.
+void MatchCrashLoggerFrames(
+  const PreloadedCrashLoggerData& log, const std::vector<ModuleInfo>& modules,
+  const std::optional<Mo2Index>& index, Mo2FolderCache& cache, AnalysisResult& out)
+{
+  if (!log.raw_signals || !CrashLoggerLogDescribesThisCrash(out) ||
+      out.crash_logger_pairing_confidence != "high" || out.crash_logger_conflicting_reports ||
+      out.crash_logger_process_mismatch || out.crash_logger_location_mismatch ||
+      out.crash_logger_later_crash || out.crash_logger_is_thread_dump ||
+      out.is_second_fault_capture || out.second_fault_lead || out.earlier_exception.detected ||
+      !out.pid || out.pid != out.crash_logger_process_id || !out.exc_tid ||
+      out.exc_tid != out.crash_logger_exception_tid || out.exc_tid != out.stackwalk_primary_tid ||
+      !out.exc_addr || out.exc_addr != out.crash_logger_exception_address ||
+      out.stackwalk_primary_pcs.empty() || out.exc_addr != out.stackwalk_primary_pcs.front()) return;
+
+  const auto& frames = log.raw_signals->probable_frames;
+  const auto count = (std::min)({ frames.size(), out.stackwalk_primary_pcs.size(), out.stackwalk_primary_modules.size() });
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto& frame = frames[i];
+    const auto name = WideLower(out.stackwalk_primary_modules[i]);
+    if (!frame.address || name.empty() || frame.module.empty()) break;
+    if (frame.address != out.stackwalk_primary_pcs[i] || name != WideLower(Utf8ToWide(frame.module))) {
+      out.early_frame_conflict = i < 2;
+      break;
+    }
+    out.matched_frame_functions.push_back(WideLower(Utf8ToWide(frame.function)));
+  }
+  if (out.matched_frame_functions.size() < 2) {
+    out.matched_frame_functions.clear();
+    return;
+  }
+  // Only compare inventories for verified pairs. Once verified, include
+  // SKSE plugins beyond the recovered stack, too.
+  for (const auto& module : modules) {
+    const auto name = WideLower(module.filename);
+    if (!name.ends_with(L".dll") || !WideLower(module.path).ends_with(L"\\skse\\plugins\\" + name)) continue;
+    out.captured_plugin_dlls.push_back(WideToUtf8(name));
+    if (out.captured_plugin_dlls.size() > 1024) {
+      out.captured_plugin_dlls.clear();
+      break;
+    }
+  }
+  std::ranges::sort(out.captured_plugin_dlls);
+  for (std::size_t i = 0; i < out.matched_frame_functions.size(); ++i) {
+    const auto slot = minidump::FindModuleIndexForAddress(modules, frames[i].address);
+    if (!slot) continue;
+    const auto& module = modules[*slot];
+    if (module.is_systemish || module.is_game_exe || module.is_known_hook_framework ||
+        !module.time_date_stamp || module.end <= module.base) continue;
+    const auto name = WideToUtf8(WideLower(module.filename));
+    if (!name.ends_with(".dll") || name.size() > 255 ||
+        std::ranges::any_of(out.matched_module_builds, [&](const auto& old) { return old.filename == name; })) continue;
+    out.matched_module_builds.push_back({ name, module.time_date_stamp, module.end - module.base });
+  }
+  for (const auto& asset : crashlogger_core::ParseRegisterAssetsAscii(log.log_utf8)) {
+    auto& row = out.register_resources.emplace_back();
+    row.location = asset.location;
+    row.path = Utf8ToWide(asset.path);
+    if (index && !row.path.empty()) row.providers = FindMo2ProvidersForDataPath(*index, row.path, 8, &cache);
+  }
+}
+
 struct CrashLoggerFramePromotion
 {
   std::uint32_t directFaultPromotion = 0;
@@ -1260,6 +1323,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
 
   // Hang detection
   const bool hangLike = DetermineHangLike(nameHang, out);
+  PreloadedCrashLoggerData preloadedCrashLogger;
   // Crash Logger integration (best-effort)
   {
     const bool shouldSearchCrashLogger =
@@ -1268,7 +1332,6 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       ((out.exc_code != 0) || nameCrash || hangLike);
     if (shouldSearchCrashLogger) {
       RunOptionalStep(L"Crash Logger log", out, [&] {
-        PreloadedCrashLoggerData preloadedCrashLogger;
         const auto crashLoggerSoftwareStack = excCtx
           ? InspectCrashLoggerSoftwareExceptionStack(dumpBase, dumpSize, allModules, *excCtx, out)
           : CrashLoggerSoftwareExceptionStack{};
@@ -1300,7 +1363,25 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   }
   // The manifest can be the only surviving evidence of a manual capture.
   internal::DetectSlowShutdown(hangLike, out);
+  const auto traceArchives = [&] {
+    if (!mo2Index || (out.register_resources.empty() && out.resources.empty())) return;
+    RunOptionalStep(L"MO2 archive members", out, [&] {
+      std::filesystem::path gameDir;
+      for (const auto& m : allModules) {
+        if (m.is_game_exe && minidump::IsLocalFixedDrivePath(m.path)) {
+          gameDir = std::filesystem::path(m.path).parent_path();
+          break;
+        }
+      }
+      std::vector<BsaQuery> queries;
+      for (auto& row : out.register_resources) queries.push_back({row.path, row.archive_providers});
+      for (auto& row : out.resources) queries.push_back({row.path, row.archive_providers});
+      out.bsa_scan = TraceBsaProviders(*mo2Index, gameDir, queries);
+    });
+  };
+
   if (out.crash_logger_freeze_dump_exception) {
+    traceArchives();
     ResolveIncidentSecondFault(dumpPath, allModules, out);
     RunOptionalStep(L"crash history update", out, [&] {
       RemoveReclassifiedCrashHistoryEntry(ResolveCrashHistoryPath(dumpPath, outDir, opt), out);
@@ -1358,6 +1439,22 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   MatchCrashSignature(opt, allModules, sharedSigDb, out);
 
   ResolveIncidentSecondFault(dumpPath, allModules, out);
+
+  if (!hangLike && !out.is_filtered_clean_exit && !out.crash_logger_freeze_dump_fault) {
+    RunOptionalStep(L"Crash Logger frame match", out, [&] {
+      MatchCrashLoggerFrames(preloadedCrashLogger, allModules, mo2Index, sharedMo2FolderCache, out);
+      if (!out.matched_frame_functions.empty() && excCtx && excCtx->Rip == out.exc_addr &&
+          (excCtx->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER &&
+          out.exc_code == 0xC0000005u && out.exc_info.size() >= 2 && out.exc_info[0] == 0 &&
+          out.crash_logger_exception_type == L"EXCEPTION_ACCESS_VIOLATION") {
+        const auto base = crashlogger_core::NullReadBaseAscii(
+          WideToUtf8(out.crash_logger_exception_instruction), out.exc_info[1]);
+        if ((base == "rax" && !excCtx->Rax) || (base == "rcx" && !excCtx->Rcx)) out.matched_null_base = base;
+      }
+    });
+  }
+
+  traceArchives();
 
   // Exit errors belong outside the crash history and its statistics.
   const bool keepOutOfHistory = internal::KeepsOutOfCrashHistory(out);

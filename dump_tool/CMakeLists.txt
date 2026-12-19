@@ -82,6 +82,7 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/CrashLoggerParseObjects.cpp
   src/CrashLoggerParseCore.h
   src/Mo2Index.cpp
+  src/BsaIndex.cpp
   src/Mo2Index.h
   src/MinidumpUtil.cpp
   src/MinidumpUtil.h

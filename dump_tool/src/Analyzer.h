@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bucket.h"
+#include "BsaIndex.h"
 #include "CrashHistory.h"
 #include "DisplayChanges.h"
 #include "DumpIdentity.h"
@@ -599,6 +600,7 @@ struct ResourceRow
   std::wstring kind;  // e.g. "nif/hkx/tri"
   std::vector<std::wstring> providers;  // MO2 providers (mods/overwrite) best-effort
   bool is_conflict = false;  // providers.size() >= 2
+  std::vector<BsaProvider> archive_providers;
 };
 
 struct BucketCorrelation
@@ -816,6 +818,23 @@ struct AnalysisResult
     std::uint32_t relevance_score = 0;
   };
   std::vector<CrashLoggerModReference> crash_logger_object_refs;
+  // Same PID, exception thread, instruction address and walked prefix.
+  // Missing symbols retain a slot. No addresses or source paths are exported.
+  std::vector<std::wstring> matched_frame_functions;
+  std::string matched_null_base;
+  bool early_frame_conflict = false;
+  bool ambiguous_spell_argument = false;
+  std::vector<std::string> captured_plugin_dlls;
+  struct RegisterResource {
+    std::string location;
+    std::wstring path;
+    std::vector<std::wstring> providers;
+    std::vector<BsaProvider> archive_providers;
+  };
+  BsaScan bsa_scan;
+  std::vector<RegisterResource> register_resources;
+  std::vector<ModuleBuild> matched_module_builds;
+  std::vector<ModuleComparison> repeated_modules;
   // Crash Logger's own exception line: the original exception when the dump
   // holds a secondary one (for example from Crash Logger's memory probes).
   std::wstring crash_logger_exception_type;      // "EXCEPTION_BREAKPOINT"
@@ -876,6 +895,7 @@ struct AnalysisResult
   // shown window.
   bool stackwalk_reached_thread_start = false;
   std::vector<std::wstring> stackwalk_primary_modules;
+  std::vector<std::uint64_t> stackwalk_primary_pcs;
   std::uint32_t stackwalk_total_frames = 0;
   std::uint32_t stackwalk_symbolized_frames = 0;
   std::uint32_t stackwalk_source_line_frames = 0;

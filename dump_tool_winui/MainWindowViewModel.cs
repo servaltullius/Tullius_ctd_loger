@@ -449,7 +449,7 @@ internal sealed partial class MainWindowViewModel
         ResourceItems.Clear();
         foreach (var resource in summary.ResourceItems.Take(120))
         {
-            ResourceItems.Add(resource);
+            ResourceItems.Add(resource with { Providers = resource.ProviderText(IsKorean) });
         }
         if (ResourceItems.Count == 0)
         {

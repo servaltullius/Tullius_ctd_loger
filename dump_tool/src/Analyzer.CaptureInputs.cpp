@@ -1487,7 +1487,7 @@ void IntegrateCrashLoggerLog(
     out.crash_logger_unattributed_objects.push_back(std::move(ref));
   }
 
-  auto rawRefs = crashlogger_core::ParseCrashLoggerObjectRefsAscii(*logUtf8);
+  auto rawRefs = crashlogger_core::ParseCrashLoggerObjectRefsAscii(*logUtf8, &out.ambiguous_spell_argument);
   auto aggRefs = crashlogger_core::AggregateCrashLoggerObjectRefs(rawRefs);
   std::unordered_map<std::string, std::uint32_t> espCount;
   for (const auto& raw : rawRefs) {

@@ -491,7 +491,7 @@ public sealed record QuickAnswerItem(
     string ContextNote = "")
 {
     public bool IsFreezeKind => Kind is "freeze" or "loading";
-    public bool HasInputOrigin => Kind == "crash" && Case is "event_caller" or "spell_source";
+    public bool HasInputOrigin => Kind == "crash" && Case is "event_caller" or "spell_source" or "casting_spell" or "effect_mesh";
     public bool HasFreezeModuleCause =>
         IsFreezeKind && Case != "gpu_driver" && !string.IsNullOrWhiteSpace(SuspectFile);
 
@@ -501,7 +501,17 @@ public sealed record QuickAnswerItem(
         : Headline + " — " + LikelihoodText;
 }
 public sealed record EvidenceViewItem(string Confidence, string Title, string Details);
-public sealed record ResourceViewItem(string Kind, string Path, string Providers, string Conflict);
+public sealed record ResourceViewItem(string Kind, string Path, string Providers, string Conflict)
+{
+    public string Archives { get; init; } = "";
+
+    public string ProviderText(bool korean)
+    {
+        if (Archives.Length == 0) return Providers;
+        var prefix = Providers == "-" ? "" : Providers + " · ";
+        return prefix + (korean ? "분석 시점의 BSA: " : "BSA at analysis time: ") + Archives;
+    }
+}
 public sealed record RecommendationGroupItem(string Title, IReadOnlyList<string> Items);
 // Group: "immediate", "verify" or "recapture"; Kind: the leading tag's id
 // ("known_cause", "actionable_candidate", ...) or empty.

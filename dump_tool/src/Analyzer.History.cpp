@@ -184,7 +184,8 @@ std::vector<std::string> CollectHistoryCandidateKeys(const AnalysisResult& out)
   }
 
   if (!out.actionable_candidates.empty()) {
-    const auto limit = std::min<std::size_t>(out.actionable_candidates.size(), 5u);
+    const bool dataSource = out.quick_answer.case_id == "effect_mesh" || out.quick_answer.case_id == "casting_spell";
+    const auto limit = std::min<std::size_t>(out.actionable_candidates.size(), dataSource ? 1u : 5u);
     for (std::size_t i = 0; i < limit; ++i) {
       const auto& candidate = out.actionable_candidates[i];
       AppendHistoryCandidateKey(candidate.plugin_name, &seen, &keys);
@@ -299,6 +300,16 @@ void LoadCrashHistoryContext(
   }
 
   history.RemoveEntriesForDumpFile(dumpFile, dumpIdentityKey, rootId, recapture);
+  if (!out.matched_module_builds.empty() || !out.captured_plugin_dlls.empty()) {
+    CrashHistoryEntry current{};
+    current.dump_identity_key = dumpIdentityKey;
+    current.root_incident_id = rootId;
+    current.bucket_key = bucketKey;
+    current.capture_unix = out.dump_capture_unix;
+    current.matched_module_builds = out.matched_module_builds;
+    current.captured_plugin_dlls = out.captured_plugin_dlls;
+    out.repeated_modules = history.ComparePreviousModules(current);
+  }
 
   out.history_stats = history.GetModuleStats(20);
 
@@ -530,6 +541,8 @@ void AppendCrashHistoryEntry(
     entry.signature_id = out.signature_match->id;
   }
   entry.candidate_keys = CollectHistoryCandidateKeys(out);
+  entry.matched_module_builds = out.matched_module_builds;
+  entry.captured_plugin_dlls = out.captured_plugin_dlls;
   entry.capture_unix = out.dump_capture_unix;
   if (internal::CountsAsFailedLoad(out)) {
     entry.loading_save_key = out.save_load.key;
