@@ -1260,8 +1260,6 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
 
   // Hang detection
   const bool hangLike = DetermineHangLike(nameHang, out);
-  // ADR-0035: a freeze after the game's quit flag is its slow shutdown.
-  internal::DetectSlowShutdown(hangLike, out);
   // Crash Logger integration (best-effort)
   {
     const bool shouldSearchCrashLogger =
@@ -1300,6 +1298,8 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   if (!out.is_second_fault_capture) {
     RunOptionalStep(L"incident manifest", out, [&] { LoadIncidentCaptureProfile(dumpPath, outDir, out); });
   }
+  // The manifest can be the only surviving evidence of a manual capture.
+  internal::DetectSlowShutdown(hangLike, out);
   if (out.crash_logger_freeze_dump_exception) {
     ResolveIncidentSecondFault(dumpPath, allModules, out);
     RunOptionalStep(L"crash history update", out, [&] {

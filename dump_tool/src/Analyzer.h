@@ -206,14 +206,21 @@ struct ProcessExitInfo
   bool during_startup = false;
 };
 
-// ADR-0035: the blackbox recorded the game's quit flag (game_quit: Quit in a
-// menu or the console's qqq; forced_quit) before this freeze. The main loop
-// ends then, so the freeze is the game's shutdown taking long, not a freeze
-// in play: kept out of the crash history like a forced close.
+// ADR-0035: a quit flag counts as shutdown unless the stall already
+// crossed the capture threshold before the flag appeared.
 struct QuitBeforeFreezeInfo
 {
   bool detected = false;
   std::string kind;  // game_quit / forced_quit (CloseRequestKindId)
+};
+
+struct FreezeCloseContext
+{
+  std::string relation;  // quit_within_threshold / quit_time_unknown / close_after_stall / close_only
+  std::string kind;
+  bool quit_flag = false;
+  std::optional<double> seconds_after_heartbeat;
+  std::uint32_t threshold_sec = 0;
 };
 
 // ADR-0025: the save the newest load started with (SaveLoadStart), and the
@@ -367,6 +374,7 @@ struct MainThreadWaitInfo
   bool blocked_thread_wct_running = false;
   // engine_call_path only: the plugin DLLs on that thread's stack, innermost first.
   std::vector<std::wstring> blocked_path_modules;
+  std::uint64_t wait_site_rva = 0;  // return into the module that called the wait
 };
 
 // engine_spin_nan: a thread (the one the main thread waits on, or the main
@@ -525,6 +533,7 @@ struct EngineLockDeadlockInfo
     std::string evidence;
     std::optional<GameLockHolderFrame> holder_frame;
     GameFrameRef caller;  // bucket location for a heap lock
+    std::string wants;  // requested read/write access, independent of held_as
   };
   struct Bystander
   {
@@ -694,6 +703,7 @@ struct AnalysisResult
   ForcedCloseInfo forced_close;
   ProcessExitInfo process_exit;
   QuitBeforeFreezeInfo quit_before_freeze;
+  FreezeCloseContext freeze_close;
   SaveLoadInfo save_load;
 
   std::uint32_t exc_code = 0;
@@ -826,6 +836,9 @@ struct AnalysisResult
 
   // Heuristic: suspects inferred from stack/module scanning
   std::vector<SuspectItem> suspects;
+  // Raw stack addresses retained for the evidence section, outside the mod
+  // ranking, when a complete game-only walk starts with a null call.
+  std::vector<SuspectItem> null_jump_scan_context;
   bool suspects_from_stackwalk = false;
   std::optional<SignatureMatch> signature_match;
   std::unordered_map<std::uint64_t, std::string> resolved_functions;
@@ -940,6 +953,9 @@ struct AnalysisResult
   // Last SKSE UI task on the event clock (-1 = unknown). On AE this
   // can be a worker, so it need not be the last main-thread activity.
   double blackbox_last_heartbeat_ms = -1.0;
+  std::string freeze_episode_key;
+  FreezeRecurrence freeze_recurrence;
+  bool freeze_history_pending = false;
   // The initialized counter has not moved since the plugin started.
   bool blackbox_heartbeat_not_started = false;
 

@@ -240,7 +240,7 @@ When `SKYDIAG_QUALITY_CORPUS` is not set, the gate reports this step as `SKIPPED
 
 ## Accuracy Benchmark (confirmed incidents)
 
-`scripts/accuracy_benchmark.py` measures how often the report names the right cause, against Crash Logger read on its own. Each case is an incident whose cause a person confirmed; it is scored three ways:
+`scripts/accuracy_benchmark.py` measures how often the report names the right cause, against Crash Logger read on its own. The benchmark compares three views of each incident. Only independently reviewed fields contribute to accuracy.
 
 - `tullius_only`: our analyzer with `--no-crash-logger`
 - `tullius_with_crash_logger`: our analyzer with the paired Crash Logger log
@@ -268,6 +268,10 @@ python scripts/accuracy_benchmark.py score --corpus <corpus> --out-json <corpus>
 ```
 
 Set `--origin incident` for a real failure and `--origin controlled` for a deliberately triggered one. The default is `unclassified`. Old manifests without this field use the original `real:` and `crash test` note prefixes. The console and JSON `by_origin` keep these groups separate. JSON retains `overall` for compatibility. Check `matches_current_analyzer` and `analyzer_builds` before interpreting results. Build counts refer to summaries, two per stored case.
+
+Use `--unlabelled` for coverage alone. When the dump and the original log agree on the faulting DLL and offset, `--fault-site-module <file.dll>` records that observation separately from a causal label. `fault_site_lead` counts agreement, disagreement and absent leads. A different lead may correctly identify a caller. Reserve `--expect-module` for reviewed attribution.
+
+For a head-to-head comparison read `comparison.<origin>.<kind>.paired_metrics`. Every view there uses the same verified incidents. `paired_by_fault_site` and `paired_by_attribution` expose concentration on a single DLL or diagnosis. A missing log counts as unavailable in the standalone Crash Logger view. Its absence can neither award a correct abstention nor penalize a missed lead. A verified log without a usable stack can still yield an empty lead.
 
 The CLI locates the Crash Logger log independently. If it pairs a log, supply the same file or a byte-identical copy with `--crash-logger-log`. The benchmark hashes the exact bytes it parses and compares the result with `crash_logger.log_sha256`. A different directory is fine. Editing line endings changes the hash. A missing hash, a mismatch or rejected evidence stops registration before any existing case is replaced.
 

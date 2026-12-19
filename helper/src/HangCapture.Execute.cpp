@@ -71,6 +71,8 @@ HangTickResult ExecuteConfirmedHangCapture(
   request.dumpPath = dumpPath;
   request.captureModalDialogs = true;
   const auto heartbeat = proc.shm ? proc.shm->header.last_heartbeat_qpc : 0u;
+  const bool lateClose = state && state->quitRequests.CloseAfterStall(proc.shm, heartbeat, decision.thresholdSec);
+  const bool quitRequested = state && state->quitRequests.Seen() && !lateClose;
   const auto capture = CaptureFreezeDumpAndWct(cfg, proc, outBase, decision, stateFlags, request);
   const bool dumpWritten = capture.dumpWritten;
   if (capture.interruptedByCrash && !dumpWritten) {
@@ -85,7 +87,7 @@ HangTickResult ExecuteConfirmedHangCapture(
     state->hangCapturedThisEpisode = dumpWritten;
     state->hangCaptureFailedThisEpisode = !dumpWritten;
     state->captureMayBeSlowShutdownThisEpisode =
-      MayBeSlowShutdown(stateFlags, decision.isLoading, state->gameQuitRequested);
+      !lateClose && MayBeSlowShutdown(stateFlags, decision.isLoading, quitRequested);
     state->captureThresholdSecThisEpisode = decision.thresholdSec;
     state->episodeHeartbeatQpc = heartbeat;
     if (capture.modalDialogHeartbeatQpc) {
@@ -114,7 +116,7 @@ HangTickResult ExecuteConfirmedHangCapture(
   if (!dumpWritten) {
     const auto attempts = state ? state->hangDumpAttempts : 1u;
     const bool retry = state && attempts < kMaxHangDumpAttempts &&
-      !state->hangSkippedAsClosingThisEpisode && !state->gameQuitRequested &&
+      !state->hangSkippedAsClosingThisEpisode && !quitRequested &&
       RetryableHangDumpError(capture.writeError) && proc.process &&
       WaitForSingleObject(proc.process, 0) == WAIT_TIMEOUT && !CrashSignalPending(proc) &&
       heartbeat && proc.shm->header.last_heartbeat_qpc == heartbeat;
@@ -180,12 +182,11 @@ HangTickResult ExecuteConfirmedHangCapture(
     }
 
     const bool viewerNow = cfg.autoOpenViewerOnHang && !cfg.autoOpenHangAfterProcessExit;
-    const bool quitRequested = state && state->gameQuitRequested;
     if (cfg.autoOpenViewerOnHang && cfg.autoOpenHangAfterProcessExit && pendingHangViewerDumpPath) {
       *pendingHangViewerDumpPath = dumpPath;
       AppendLogLine(outBase, L"Queued hang dump for viewer auto-open on process exit.");
     }
-    if (!viewerNow && state && MayBeSlowShutdown(stateFlags, decision.isLoading, quitRequested)) {
+    if (!viewerNow && state && state->captureMayBeSlowShutdownThisEpisode) {
       // Nothing analyzes it until the hang settles (HeldHangDump).
       ReleaseHeldHangDump(cfg, outBase, L"another hang was captured", state);
       state->heldDump = HeldHangDump{ dumpPath, cfg.autoAnalyzeDump };
@@ -193,7 +194,7 @@ HangTickResult ExecuteConfirmedHangCapture(
         outBase,
         std::wstring(cfg.autoAnalyzeDump ? L"Hang dump analysis waits" : L"Hang dump held")
           + L" until the game recovers or exits: "
-          + (quitRequested ? L"the game was asked to quit before this freeze, so a freeze that lasts until a normal "
+          + (quitRequested ? L"the quit flag was already set at detection, so a freeze that lasts until a normal "
                              L"exit is a slow shutdown"
                            : L"a freeze in a menu that lasts until a normal exit is a slow shutdown")
           + (cfg.keepSlowShutdownHangDumps ? L" (kept, KeepSlowShutdownHangDumps=1)." : L", and its dump is removed."));

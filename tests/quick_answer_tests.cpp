@@ -714,6 +714,8 @@ void TestFreezeConfirmedEngineLockDeadlock()
     first.held_as = "read";
     first.evidence = "read_scope";
     first.holder_frame = holder;
+    first.wants = "write";
+    first.caller = { L"SkyrimSE.exe", 0x1820EF };
     auto& second = deadlock.cycle[1];
     second.lock_rva.reset();
     second.lock_address = 0x250000100;
@@ -742,10 +744,10 @@ void TestFreezeConfirmedEngineLockDeadlock()
               Contains(r.quick_answer.why_not_certain, L"ID 12720+0x6a"),
       "The quick answer explains the read ownership evidence");
     Require(Contains(text, en
-        ? L"thread 5096 held 0x250000100 (WriteObject+0x8) for write and waited for 0x25000002c (ReadObject+0x20); "
-          L"thread 18456 held 0x25000002c for read and waited for 0x250000100."
-        : L"스레드 5096이 0x250000100(WriteObject+0x8)을 쓰기로 쥔 채 0x25000002c(ReadObject+0x20)를 기다렸고, "
-          L"스레드 18456이 0x25000002c를 읽기로 쥔 채 0x250000100을 기다렸습니다."),
+        ? L"thread 5096 held 0x250000100 (possibly WriteObject+0x8) for write and waited for 0x25000002c (possibly ReadObject+0x20); "
+          L"thread 18456 likely held 0x25000002c for read and waited for 0x250000100."
+        : L"스레드 5096이 0x250000100(추정 위치 WriteObject+0x8)을 쓰기로 쥔 채 0x25000002c(추정 위치 ReadObject+0x20)를 기다렸고, "
+          L"스레드 18456이 0x25000002c를 읽기용으로 보유한 것으로 추정되며 0x250000100을 기다렸습니다."),
       "Each thread has its held lock and its wait, and object names appear only at first mention");
     const std::wstring bystander = en
       ? L"Thread 777 also waited for 0x250000100 but is outside the cycle, so it is not the cause."
@@ -766,6 +768,11 @@ void TestFreezeConfirmedEngineLockDeadlock()
     Require(edge["lock_address"] == "0x25000002c" && edge["held_as"] == "read" && edge["evidence"] == "read_scope" &&
               !edge.contains("lock_rva") && edge["holder_frame"]["id"] == 12720 && edge["holder_frame"]["id_offset"] == "0x6a",
       "The cycle includes the heap address and the scope proof");
+    Require(edge["wants"] == "write" && edge["owner_inferred"] == true &&
+              edge["caller"] == "SkyrimSE.exe+0x1820ef" && edge["nearby_object"]["type"] == "ReadObject" &&
+              edge["nearby_object"]["basis"] == "address_proximity" && edge["nearby_object"]["offset"] == "0x20" &&
+              edge["nearby_object"]["seen_by_waiter"] == true && edge["nearby_object"]["seen_by_owner"] == false &&
+              cycle["cycle"][1]["owner_inferred"] == false, "wait direction, object provenance and inference");
     const auto& wait = freeze.at("game_lock_waits")[0];
     Require(wait["wait_lock"]["register"] == "RDI" && wait["wait_lock"]["function"] == "LockForWrite" &&
               wait["wait_lock"]["caller"] == "SkyrimSE.exe+0x1820ef" && !wait["wait_lock"].contains("rva") &&
@@ -2821,6 +2828,54 @@ void TestFreezeAfterQuitIsASlowShutdown()
     noQuit.events = { row(3.0, K(skydiag::CloseRequestKind::kAltF4)) };
     internal::DetectSlowShutdown(/*hangLike=*/true, noQuit);
     Require(!noQuit.quit_before_freeze.detected && !internal::KeepsOutOfCrashHistory(noQuit), "no quit flag");
+
+    auto timed = freeze;
+    timed.has_blackbox = true;
+    timed.blackbox_last_heartbeat_ms = 1000.;
+    timed.wct_json_utf8 = R"({"capture":{"kind":"hang","secondsSinceHeartbeat":33,"thresholdSec":30}})";
+    for (const auto kind : { skydiag::CloseRequestKind::kAltF4, skydiag::CloseRequestKind::kGameQuit,
+                             skydiag::CloseRequestKind::kForcedQuit, skydiag::CloseRequestKind::kWindowClose }) {
+      timed.events = { row(32000., K(kind)) };
+      internal::DetectSlowShutdown(true, timed);
+      Require(timed.freeze_close.relation == "close_after_stall" && !internal::KeepsOutOfCrashHistory(timed),
+        "close after hang threshold must keep a real freeze");
+    }
+    timed.dump_path = L"SkyrimDiag_Hang_20261219_120000_000.dmp";
+    timed.has_wct = true;
+    BuildEvidenceAndSummary(timed, i18n::Language::kEnglish);
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(timed, std::filesystem::temp_directory_path(), L"stem", false);
+    Require(timed.quick_answer.kind == "freeze" && Contains(timed.quick_answer.context_note, L"before the close request") &&
+            !Contains(timed.quick_answer.headline, L"before the close request") &&
+            summary["quick_answer"]["context_note"] == WideToUtf8(timed.quick_answer.context_note) &&
+            summary["freeze_close"]["seconds_after_heartbeat"] == 31 &&
+            summary["freeze_close"]["relation"] == "close_after_stall" && !summary.contains("quit_before_freeze"),
+      "the player and technical report both keep the freeze first");
+    timed.events.push_back(row(31000., K(skydiag::CloseRequestKind::kGameQuit)));
+    internal::DetectSlowShutdown(true, timed);
+    Require(timed.quit_before_freeze.detected && timed.freeze_close.relation == "quit_within_threshold",
+      "at the threshold the earlier quit takes precedence over a later close");
+    timed.events = { row(10000., K(skydiag::CloseRequestKind::kGameQuit)) };
+    internal::DetectSlowShutdown(true, timed);
+    Require(timed.quit_before_freeze.detected && timed.freeze_close.relation == "quit_within_threshold" &&
+            timed.freeze_close.seconds_after_heartbeat == 9.0, "the quit did not necessarily precede the stall");
+    timed.events = { row(32000., K(skydiag::CloseRequestKind::kForcedQuit)) };
+    timed.wct_json_utf8 = R"({"capture":{"kind":"hang","secondsSinceHeartbeat":3,"thresholdSec":30}})";
+    internal::DetectSlowShutdown(true, timed);
+    Require(timed.quit_before_freeze.detected && timed.freeze_close.relation == "quit_time_unknown",
+      "a stale or incomplete hang decision cannot disprove a quit");
+    timed.wct_json_utf8 = R"({"capture":{"kind":"manual","secondsSinceHeartbeat":33,"thresholdSec":30}})";
+    internal::DetectSlowShutdown(true, timed);
+    Require(!timed.quit_before_freeze.detected && timed.freeze_close.relation.empty(),
+      "a manual capture does not establish a shutdown hang");
+    timed.incident_capture_kind = "manual";
+    timed.wct_json_utf8 = "invalid";
+    EventRow mark{};
+    mark.type = static_cast<std::uint16_t>(skydiag::EventType::kHangMark);
+    timed.events.push_back(mark);
+    internal::DetectSlowShutdown(true, timed);
+    BuildEvidenceAndSummary(timed, i18n::Language::kEnglish);
+    Require(timed.is_manual_capture && !timed.quit_before_freeze.detected && timed.freeze_close.relation.empty(),
+      "a manual manifest alone prevents a shutdown classification even with a hang marker");
   }
 }
 
@@ -3801,6 +3856,100 @@ void TestNullCallSuspectTakesTheCandidateGrade()
   }
 }
 
+// A real null call in the game named Engine Fixes in the quick answer and
+// Animation Queue Fix in the ranking. Neither was in the complete walk.
+void TestGameOnlyNullCallKeepsPointerScanAsContext()
+{
+  for (const auto lang : kLanguages) {
+    AnalysisResult base{};
+    base.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261214_231919_020.dmp";
+    base.exc_code = 0xC0000005u;
+    base.exc_addr = 0;
+    base.fault_instruction.verdict = "null_jump";
+    base.exc_tid = base.stackwalk_primary_tid = 42;
+    base.stackwalk_reached_thread_start = true;
+    base.stackwalk_primary_modules = { L"", L"SkyrimSE.exe", L"SkyrimSE.exe", L"KERNEL32.DLL", L"ntdll.dll" };
+    base.stackwalk_primary_frames = { L"0x0", L"SkyrimSE.exe+0x9a1b04", L"SkyrimSE.exe+0x1448ee3" };
+    for (auto file : { L"EngineFixes.dll", L"AnimationQueueFix.dll" }) {
+      SuspectItem item{};
+      item.module_filename = file;
+      item.confidence_level = i18n::ConfidenceLevel::kLow;
+      item.confidence = i18n::ConfidenceText(lang, item.confidence_level);
+      item.score = base.suspects.empty() ? 35 : 2;
+      base.suspects.push_back(item);
+    }
+    skydiag::dump_tool::SignatureMatch sig{};
+    sig.id = "ACCESS_VIOLATION_NULL";
+    sig.scope = "mechanism";
+    sig.recommendations = { L"Reinstall the top suspect" };
+    base.signature_match = sig;
+    auto result = base;
+    for (int pass = 0; pass < 2; ++pass) {
+      BuildEvidenceAndSummary(result, lang);
+      Require(result.quick_answer.suspect_file.empty() && result.suspects.empty() &&
+                result.actionable_candidates.empty(), "a null IP does not make stale addresses into suspects");
+      Require(result.quick_answer.kind == "crash" && !result.quick_answer.how_it_crashed.empty(),
+        "preserve the crash mechanism");
+      Require(std::any_of(result.evidence.begin(), result.evidence.end(), [](const auto& row) {
+        return Contains(row.details, L"EngineFixes.dll") && Contains(row.details, L"AnimationQueueFix.dll");
+      }), "the raw observations remain in evidence after a rebuild");
+      Require(std::none_of(result.recommendations.begin(), result.recommendations.end(), [](const auto& text) {
+        return Contains(text, L"Reinstall the top suspect") || Contains(text, L"AnimationQueueFix.dll");
+      }), "do not recommend reinstalling a suspect that was not established");
+    }
+    auto object = base;
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"SomeMod.esp";
+    ref.best_object_type = L"Character*";
+    ref.best_location = L"RCX";
+    ref.relevance_score = 10;
+    object.crash_logger_object_refs.push_back(ref);
+    BuildEvidenceAndSummary(object, lang);
+    Require(object.quick_answer.suspect_file.empty() && object.suspects.empty() &&
+              object.actionable_candidates.size() == 1 && object.actionable_candidates[0].plugin_name == ref.esp_name,
+      "an unrelated ESP clue must survive without promoting scan-only DLLs");
+    auto resource = base;
+    resource.suspects[1].inferred_mod_name = L"Animation Queue Fix";
+    skydiag::dump_tool::ResourceRow hit{};
+    hit.t_ms = 5000;
+    hit.kind = L"nif";
+    hit.path = L"meshes\\sample.nif";
+    hit.providers = { resource.suspects[1].inferred_mod_name };
+    resource.resources.push_back(hit);
+    BuildEvidenceAndSummary(resource, lang);
+    Require(resource.quick_answer.suspect_file.empty() && resource.suspects.empty() &&
+              resource.actionable_candidates.empty(), "a nearby resource provider is not execution evidence");
+    const auto checkKept = [&](AnalysisResult r, const char* message) {
+      BuildEvidenceAndSummary(r, lang);
+      Require(!r.suspects.empty() && r.null_jump_scan_context.empty(), message);
+    };
+    auto cut = base;
+    cut.stackwalk_reached_thread_start = false;
+    checkKept(cut, "a partial walk cannot rule out plugin frames");
+    auto other = base;
+    other.stackwalk_primary_tid++;
+    checkKept(other, "a walk from another thread is not sufficient");
+    auto hook = base;
+    hook.stackwalk_primary_modules[2].clear();
+    checkKept(hook, "another unmapped frame could be a trampoline");
+    auto plugin = base;
+    plugin.stackwalk_primary_modules[1] = L"RealCaller.dll";
+    checkKept(plugin, "a real plugin caller must stay visible");
+    auto decoded = base;
+    decoded.fault_instruction.call_site = L"EngineFixes.dll+0x123";
+    checkKept(decoded, "a decoded plugin call is independent evidence");
+    result.crash_logger_first_actionable_probable_eligible = true;
+    result.crash_logger_first_actionable_probable_module = L"AnimationQueueFix.dll";
+    result.crash_logger_first_actionable_probable_depth = 1;
+    BuildEvidenceAndSummary(result, lang);
+    Require(result.suspects.size() == 1 && result.quick_answer.suspect_file == L"AnimationQueueFix.dll",
+      "only the independently backed DLL is promoted on rebuild");
+    BuildEvidenceAndSummary(result, lang);
+    Require(result.suspects.size() == 1 && result.null_jump_scan_context.size() == 1,
+      "a second rebuild keeps both observations without duplicates");
+  }
+}
+
 // A suspect from the stack scan alone is "only seen nearby" at Low. When a
 // Crash Logger frame backs it, its candidate is Medium: the quick answer says
 // Medium and no longer calls it a weak clue seen in memory.
@@ -4209,6 +4358,7 @@ int main()
     TestCrashLoggerFreezeDumpFaultAnswer();
     TestCrashLoggerFreezeExceptionWithSecondFault();
     TestNullCallSuspectTakesTheCandidateGrade();
+    TestGameOnlyNullCallKeepsPointerScanAsContext();
     TestScanSuspectBackedByAFrameIsNoNearbyClue();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
     TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();

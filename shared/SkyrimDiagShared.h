@@ -90,6 +90,10 @@ enum StateFlags : std::uint32_t {
   kState_ListenerRejected = 1u << 4,
   kState_MenuSinkUnavailable = 1u << 5,
   kState_HelperProgressDelayed = 1u << 6,
+  // Sticky lifecycle signals. A restarted helper sees these even after
+  // the corresponding events roll out of the blackbox (v4 additive).
+  kState_SksePluginsLoaded = 1u << 7,
+  kState_PlayRequested = 1u << 8,
 };
 
 inline bool TryClaimCrashIncidentOwnership(

@@ -455,7 +455,11 @@ int main()
 
   const std::string onDataLoadedBody = ExtractFunctionBody(pluginMain, "void OnDataLoaded(");
   AssertOrdered(onDataLoadedBody, "gate.Enter()", "RegisterEventSinks(", "one registration per process");
-  AssertContains(onDataLoadedBody, "NoteUnavailable(skydiag::kState_MenuSinkUnavailable)", "menu failure in dump");
+  AssertContains(onDataLoadedBody, "SetSessionFlag(skydiag::kState_MenuSinkUnavailable)", "menu failure in dump");
+  AssertOrdered(pluginMain, "NoteCrashLoggerModuleRangesFinal();", "SetSessionFlag(skydiag::kState_SksePluginsLoaded)",
+    "Only a complete SKSE load can rule out a late-loading generator.");
+  AssertOrdered(pluginMain, "SetSessionFlag(skydiag::kState_PlayRequested)", "PushSaveLoadStartEvent(",
+    "Resume capture before loading a save.");
   AssertContains(pluginMain, "kState_MessagingMissing", "missing messaging diagnostic");
   AssertContains(pluginMain, "kState_ListenerRejected", "rejected listener diagnostic");
   AssertContains(

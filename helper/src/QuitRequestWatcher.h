@@ -23,11 +23,21 @@ public:
   bool Poll(const skydiag::SharedLayout* shm) noexcept;
 
   bool Seen() const noexcept { return seen_; }
+
+  // Last close attempt until the first actual quit, which takes precedence.
+  bool CloseAfterStall(const skydiag::SharedLayout* shm, std::uint64_t heartbeat, std::uint32_t threshold) const noexcept
+  {
+    if (!shm || heartbeat <= shm->header.start_qpc) return false;
+    const auto frequency = shm->header.qpc_freq;
+    return frequency && closeQpc_ > heartbeat && skydiag::CloseAfterHangThreshold(
+      static_cast<double>(closeQpc_ - heartbeat) / static_cast<double>(frequency), threshold);
+  }
   skydiag::CloseRequestKind Kind() const noexcept { return kind_; }
 
 private:
   BlackboxCursor cursor_{};
   bool seen_ = false;
+  std::uint64_t closeQpc_ = 0;
   skydiag::CloseRequestKind kind_ = skydiag::CloseRequestKind::kNone;
 };
 

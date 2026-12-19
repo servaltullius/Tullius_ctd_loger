@@ -183,6 +183,30 @@ bool KoreanNumericHasBatchim(wchar_t last)
   return std::wstring_view(L"013678").find(last) != std::wstring_view::npos;
 }
 
+NearbyLockObject FindNearbyLockObject(
+  const EngineLockDeadlockInfo::Link& link, const std::vector<FreezeThreadObjects>& threads)
+{
+  NearbyLockObject result{};
+  if (link.lock_rva || !link.lock_address || !link.tid || !link.owner_tid) return result;
+  for (const auto& thread : threads) {
+    if (thread.tid != link.tid && thread.tid != link.owner_tid) continue;
+    for (const auto& object : thread.objects) {
+      if (!object.address || object.type_name.empty() || object.address > link.lock_address) continue;
+      const auto offset = link.lock_address - object.address;
+      if (offset > 0x100 || (!result.type.empty() && offset > result.offset)) continue;
+      if (result.type.empty() || offset < result.offset) {
+        result = { object.type_name, offset };
+      } else if (result.type != object.type_name) {
+        result.ambiguous = true;
+      }
+      result.seen_by_waiter |= thread.tid == link.tid;
+      result.seen_by_owner |= thread.tid == link.owner_tid;
+    }
+  }
+  if (result.ambiguous) result.type.clear();
+  return result;
+}
+
 std::wstring DescribeConfirmedEngineLockCycle(
   const EngineLockDeadlockInfo& deadlock, bool en, const std::vector<FreezeThreadObjects>& objects)
 {
@@ -191,17 +215,13 @@ std::wstring DescribeConfirmedEngineLockCycle(
     auto name = GameLockAddressText(deadlock.module, address, rva);
     const bool hasBatchim = KoreanNumericHasBatchim(name.back());
     if (!rva && named.insert(address).second) {
-      const DumpObject* nearest = nullptr;
-      for (const auto& thread : objects) {
-        for (const auto& object : thread.objects) {
-          if (!object.type_name.empty() && object.address <= address && address - object.address <= 0x100 &&
-              (!nearest || object.address > nearest->address)) {
-            nearest = &object;
-          }
+      for (const auto& link : deadlock.cycle) {
+        if (link.lock_address != address) continue;
+        const auto object = FindNearbyLockObject(link, objects);
+        if (!object.type.empty()) {
+          name += (en ? L" (possibly " : L"(추정 위치 ") + object.type + L"+" + LockHex(object.offset) + L")";
         }
-      }
-      if (nearest) {
-        name += (en ? L" (" : L"(") + nearest->type_name + L"+" + LockHex(address - nearest->address) + L")";
+        break;
       }
     }
     if (!en) {
@@ -219,12 +239,14 @@ std::wstring DescribeConfirmedEngineLockCycle(
     const auto waitedLock = nameLock(wait.lock_address, wait.lock_rva);
     const auto tid = std::to_wstring(wait.tid);
     const bool read = held.held_as == "read";
+    const bool inferred = held.evidence == "read_scope";
     if (en) {
-      text += (i == 0 ? L"thread " : L"; thread ") + tid + L" held " + heldLock +
+      text += (i == 0 ? L"thread " : L"; thread ") + tid +
+        (inferred ? L" likely held " : L" held ") + heldLock +
         (read ? L" for read" : L" for write") + L" and waited for " + waitedLock;
     } else {
       text += (i == 0 ? L"스레드 " : L", 스레드 ") + tid + (KoreanNumericHasBatchim(tid.back()) ? L"이 " : L"가 ") +
-        heldLock + (read ? L" 읽기로 쥔 채 " : L" 쓰기로 쥔 채 ") + waitedLock +
+        heldLock + (inferred ? L" 읽기용으로 보유한 것으로 추정되며 " : read ? L" 읽기로 쥔 채 " : L" 쓰기로 쥔 채 ") + waitedLock +
         (i + 1 == deadlock.cycle.size() ? L" 기다렸습니다" : L" 기다렸고");
     }
     std::erase(otherParticipants, wait.tid);
@@ -679,7 +701,8 @@ std::vector<EngineLockDeadlockInfo::Link> FindConfirmedCycleFrom(
     const auto& wait = waits[frame.vertex];
     const auto& edge = *frame.link;
     cycle.push_back({ wait.tid, edge.rva, edge.kind, edge.owner_tid, edge.address,
-      edge.kind == "rw_read" ? "read" : "write", edge.evidence, edge.holder_frame, wait.wait_lock.caller });
+      edge.kind == "rw_read" ? "read" : "write", edge.evidence, edge.holder_frame, wait.wait_lock.caller,
+      wait.wait_lock.function == "LockForRead" ? "read" : wait.wait_lock.function == "LockForWrite" ? "write" : "" });
   }
   return cycle;
 }

@@ -241,6 +241,8 @@ CrashHistoryLoad CrashHistory::Load(const std::filesystem::path& path)
       row.timestamp_utc = JsonValueOr(e, "timestamp_utc", std::string{});
       row.dump_file = JsonValueOr(e, "dump_file", std::string{});
       row.dump_identity_key = JsonValueOr(e, "dump_identity_key", std::string{});
+      row.freeze_group_key = JsonValueOr(e, "freeze_group_key", std::string{});
+      row.freeze_episode_key = JsonValueOr(e, "freeze_episode_key", std::string{});
       row.root_incident_id = JsonValueOr(e, "root_incident_id", std::string{});
       row.is_recapture = !row.root_incident_id.empty() && JsonValueOr(e, "is_recapture", false);
       if (const auto keys = e.find("related_dump_keys"); keys != e.end() && keys->is_array()) {
@@ -305,6 +307,8 @@ bool CrashHistory::SaveToFile(const std::filesystem::path& path) const
         { "all_suspects", e.all_suspects },
         { "candidate_keys", e.candidate_keys },
       };
+      if (!e.freeze_group_key.empty()) row["freeze_group_key"] = e.freeze_group_key;
+      if (!e.freeze_episode_key.empty()) row["freeze_episode_key"] = e.freeze_episode_key;
       if (!e.root_incident_id.empty()) {
         row["root_incident_id"] = e.root_incident_id;
         row["is_recapture"] = e.is_recapture;
@@ -465,6 +469,74 @@ std::vector<ModuleStats> CrashHistory::GetModuleStats(std::size_t lastN) const
     }
     return a.module_name < b.module_name;
   });
+  return result;
+}
+
+FreezeRecurrence CrashHistory::GetFreezeRecurrence(const CrashHistoryEntry& current) const
+{
+  FreezeRecurrence result{};
+  if (current.freeze_group_key.empty() || current.capture_unix == 0 || current.dump_identity_key.empty()) {
+    return result;
+  }
+  result.key = current.freeze_group_key;
+  result.occurrences = 1;
+  result.capture_unix = current.capture_unix;
+  result.first_capture_unix = current.capture_unix;
+  // A capture can have both a helper incident and a heartbeat. Group by
+  // either, even when an intervening copy has lost its incident manifest.
+  std::vector<const CrashHistoryEntry*> rows{ &current };
+  std::uint64_t fingerprint = 0;
+  for (const auto& row : m_entries) {
+    if (row.freeze_group_key != result.key || row.dump_identity_key.empty() || row.is_recapture) continue;
+    if (IncludesDump(row, current.dump_identity_key)) {
+      // Upsert retained the verified binding when a copy lost its manifest.
+      if (current.root_incident_id.empty() && !row.root_incident_id.empty()) rows[0] = &row;
+      continue;
+    }
+    if (!row.capture_unix || row.capture_unix >= current.capture_unix) continue;
+    rows.push_back(&row);
+    // WinUI checks the same inputs before reusing a report. Neither a new
+    // capture in the future nor a different wait site can affect this count.
+    fingerprint += skydiag::hash::Fnv1a64(row.dump_identity_key + '\x1f' + row.root_incident_id +
+      '\x1f' + row.freeze_episode_key + '\x1f' + std::to_string(row.capture_unix));
+  }
+  char hex[17]{};
+  std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(fingerprint));
+  result.history_fingerprint = hex;
+  std::vector<std::size_t> parent(rows.size());
+  std::unordered_map<std::string, std::size_t> seen;
+  const auto root = [&](std::size_t i) {
+    while (parent[i] != i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    parent[i] = i;
+    const auto join = [&](std::string_view prefix, const std::string& key) {
+      if (key.empty()) return;
+      const auto [it, inserted] = seen.emplace(std::string(prefix) + key, i);
+      if (!inserted) parent[root(i)] = root(it->second);
+    };
+    join("incident:", rows[i]->root_incident_id);
+    join("heartbeat:", rows[i]->freeze_episode_key);
+  }
+  std::unordered_map<std::size_t, std::uint64_t> episodes;
+  for (std::size_t i = 1; i < rows.size(); ++i) {
+    if (root(i) == root(0)) {
+      result.first_capture_unix = (std::min)(result.first_capture_unix, rows[i]->capture_unix);
+      continue;
+    }
+    auto& earliest = episodes[root(i)];
+    const auto t = rows[i]->capture_unix;
+    if (!earliest || t < earliest) earliest = t;
+  }
+  result.occurrences += episodes.size();
+  for (const auto& episode : episodes) {
+    result.first_capture_unix = (std::min)(result.first_capture_unix, episode.second);
+    result.previous_capture_unix = (std::max)(result.previous_capture_unix, episode.second);
+  }
   return result;
 }
 

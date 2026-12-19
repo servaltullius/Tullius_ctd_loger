@@ -129,9 +129,39 @@ QuitBeforeFreezeInfo DetectQuitRequest(const std::vector<EventRow>& events)
 void DetectSlowShutdown(bool hangLike, AnalysisResult& out)
 {
   out.quit_before_freeze = {};
-  if (hangLike && out.exc_code == 0u && !out.is_filtered_clean_exit) {
-    out.quit_before_freeze = DetectQuitRequest(out.events);
+  out.freeze_close = {};
+  if (!hangLike || out.exc_code || out.is_filtered_clean_exit || out.incident_capture_kind == "manual") return;
+
+  const EventRow* firstQuit = nullptr;
+  const EventRow* latestClose = nullptr;
+  for (const auto& event : out.events) {
+    if (event.type != static_cast<std::uint16_t>(skydiag::EventType::kCloseRequest) ||
+        !skydiag::IsCloseRequestKind(event.a)) continue;
+    if (!latestClose || event.t_ms > latestClose->t_ms) latestClose = &event;
+    if (skydiag::IsQuitFlagCloseRequestEvent(event.a, event.d) &&
+        (!firstQuit || event.t_ms < firstQuit->t_ms)) firstQuit = &event;
   }
+  if (!latestClose) return;
+  const auto wct = TryParseWctFreezeSummary(out.wct_json_utf8);
+  if (wct && wct->capture_kind == "manual") return;
+  // Once the game has quit, later close messages are part of that shutdown.
+  const auto& request = firstQuit ? *firstQuit : *latestClose;
+  auto& context = out.freeze_close;
+  context.quit_flag = firstQuit != nullptr;
+  context.kind = skydiag::CloseRequestKindId(static_cast<skydiag::CloseRequestKind>(request.a));
+  context.relation = firstQuit ? "quit_time_unknown" : "close_only";
+  if (out.has_blackbox && !out.blackbox_heartbeat_not_started && out.blackbox_last_heartbeat_ms >= 0 &&
+      wct && wct->capture_kind == "hang" && wct->heartbeat_age_known && wct->thresholdSec &&
+      wct->secondsSinceHeartbeat >= wct->thresholdSec && request.t_ms > 0) {
+    context.threshold_sec = wct->thresholdSec;
+    context.seconds_after_heartbeat = (request.t_ms - out.blackbox_last_heartbeat_ms) / 1000.0;
+    if (skydiag::CloseAfterHangThreshold(*context.seconds_after_heartbeat, context.threshold_sec)) {
+      context.relation = "close_after_stall";
+      return;
+    }
+    if (firstQuit) context.relation = "quit_within_threshold";
+  }
+  out.quit_before_freeze = DetectQuitRequest(out.events);
 }
 
 bool KeepsOutOfCrashHistory(const AnalysisResult& out)

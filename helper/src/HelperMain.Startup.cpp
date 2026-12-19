@@ -439,7 +439,7 @@ void UnregisterManualCaptureHotkeyIfEnabled(const HelperConfig& cfg)
   ManualCaptureKeys().Stop();
 }
 
-bool DetectGrassCacheMode(
+bool WaitForGrassCacheExit(
   const HelperConfig& cfg,
   const AttachedProcess& proc,
   const std::filesystem::path& outBase)
@@ -454,35 +454,102 @@ bool DetectGrassCacheMode(
     return false;
   }
 
+  return WaitForGrassCacheExitInDirectory(proc, outBase, gameExeDir);
+}
+
+namespace {
+
+// The managed SE generator may not appear in Toolhelp's native DLL list.
+// GrassCacheHelperNG.dll only reads caches and is not a generator.
+bool HasGrassGenerator(const std::vector<std::wstring>& names, const std::filesystem::path& gameExeDir)
+{
+  for (const auto& name : names) {
+    if (_wcsicmp(name.c_str(), L"NGIO-NG.dll") == 0 || _wcsicmp(name.c_str(), L"GrassControl.dll") == 0 ||
+        _wcsicmp(name.c_str(), L"NGIO.dll") == 0) {
+      return true;
+    }
+  }
+  std::error_code ec;
+  return std::filesystem::is_regular_file(gameExeDir / L"Data/NetScriptFramework/Plugins/GrassControl.dll", ec);
+}
+
+}  // namespace
+
+bool WaitForGrassCacheExitInDirectory(
+  const AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& gameExeDir)
+{
   const auto marker = gameExeDir / L"PrecacheGrass.txt";
   std::error_code ec;
-  if (!std::filesystem::exists(marker, ec)) {
+  if (!std::filesystem::is_regular_file(marker, ec)) {
     return false;
   }
 
-  AppendLogLine(outBase, L"Grass cache mode detected (PrecacheGrass.txt found in " + gameExeDir.wstring() + L").");
-  std::wcout << L"[SkyrimDiagHelper] Grass cache mode detected; crash/hang handling suppressed.\n";
-  return true;
-}
-
-void RunGrassCacheLoop(const AttachedProcess& proc, const std::filesystem::path& outBase)
-{
+  // SKSE can load NGIO after SkyrimDiag. A snapshot taken on attach cannot
+  // establish its absence. Never infer gameplay merely from the file being
+  // removed: NGIO removes it before it terminates the generation process.
+  AppendLogLine(outBase, L"PrecacheGrass.txt found. Waiting for SKSE plugin load or a play request.");
+  bool generatorFound = false;
+  ULONGLONG nextSnapshot = 0;
+  const auto& header = proc.shm->header;
   for (;;) {
+    const auto flags = header.state_flags;
+    if ((flags & skydiag::kState_PlayRequested) != 0u) {
+      AppendLogLine(outBase, L"Grass cache check: save load or new game requested. Resuming capture.");
+      return false;
+    }
+    // Older v4 plugins clear the initial loading bit on DataLoaded. If
+    // listener registration failed, the separate SKSE UI task queue still
+    // ticks after plugin initialization. Also check a pending startup fault
+    // immediately, before the crashing game can exit without a dump.
+    const bool messagingUnavailable =
+      (flags & (skydiag::kState_MessagingMissing | skydiag::kState_ListenerRejected)) != 0u;
+    const bool canCheck = (flags & (skydiag::kState_SksePluginsLoaded | skydiag::kState_Frozen)) != 0u ||
+                          (flags & skydiag::kState_Loading) == 0u ||
+                          (messagingUnavailable && header.last_heartbeat_qpc > header.start_qpc);
+    if (!generatorFound && canCheck && GetTickCount64() >= nextSnapshot) {
+      const auto modules = CollectProcessModulesSnapshotBestEffort(proc.pid);
+      if (modules.filenames.empty()) {
+        if (nextSnapshot == 0) {
+          AppendLogLine(outBase, L"Grass cache check: module list unavailable. Retrying until play or exit.");
+        }
+        nextSnapshot = GetTickCount64() + 1000;
+      } else {
+        if (!HasGrassGenerator(modules.filenames, gameExeDir)) {
+          AppendLogLine(outBase, L"Ignoring PrecacheGrass.txt: no grass generator loaded. Capture enabled.");
+          return false;
+        }
+        generatorFound = true;
+        AppendLogLine(outBase, L"Grass generator and PrecacheGrass.txt found. Suppressing capture until play or exit.");
+      }
+    }
+
     skydiag::progress::Publish(skydiag::progress::Stage::GrassCache);
-    const DWORD w = WaitForSingleObject(proc.process, 1000);
+    const DWORD w = WaitForSingleObject(proc.process, 100);
     if (w == WAIT_OBJECT_0) {
+      // An early crash can be published and exit during the same wait.
+      // The process is gone, so Toolhelp can no longer rule out a stale
+      // marker. Let the normal exit drain inspect the pending incident.
+      const auto finalFlags = header.state_flags;
+      const bool pendingStartupCrash = !generatorFound && (finalFlags & skydiag::kState_Frozen) != 0u &&
+        (finalFlags & skydiag::kState_SksePluginsLoaded) == 0u && !HasGrassGenerator({}, gameExeDir);
+      if (pendingStartupCrash || (finalFlags & skydiag::kState_PlayRequested) != 0u) {
+        AppendLogLine(outBase, L"Grass cache check: process exited with pending diagnostics. Checking exit evidence.");
+        return false;
+      }
       DWORD exitCode = STILL_ACTIVE;
       GetExitCodeProcess(proc.process, &exitCode);
       AppendLogLine(
         outBase,
         L"Grass cache mode: target process exited (exit_code=" + std::to_wstring(exitCode) + L").");
       std::wcout << L"[SkyrimDiagHelper] Grass cache mode: target exited (exit_code=" << exitCode << L").\n";
-      return;
+      return true;
     }
     if (w == WAIT_FAILED) {
       const DWORD le = GetLastError();
       AppendLogLine(outBase, L"Grass cache mode: process wait failed (err=" + std::to_wstring(le) + L").");
-      return;
+      return true;
     }
   }
 }

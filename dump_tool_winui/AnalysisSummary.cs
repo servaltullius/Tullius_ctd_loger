@@ -89,6 +89,11 @@ internal sealed partial class AnalysisSummary
     public required IReadOnlyList<ActionableCandidateItem> ActionableCandidates { get; init; }
     public required TriageReview Triage { get; set; }
     public int HistoryCorrelationCount { get; init; }
+    public bool RepeatedWaitOnly { get; init; }
+    internal string FreezeGroupKey { get; init; } = string.Empty;
+    internal ulong FreezeCaptureUnix { get; init; }
+    internal bool FreezeHistoryPending { get; init; }
+    internal string FreezeHistoryFingerprint { get; init; } = string.Empty;
     public bool HasRecaptureEvaluation { get; init; }
     public bool RecaptureTriggered { get; init; }
     public string RecaptureStatus { get; init; } = string.Empty;
@@ -156,8 +161,8 @@ internal sealed partial class AnalysisSummary
         // Older summaries can have both process IDs without the mismatch flag.
         // Retain the exclusion itself, but don't offer this log, its frames or
         // its references as part of the selected incident.
-        var dumpPid = ReadProcessId(root, "pid");
-        var logPid = ReadProcessId(crashLogger, "process_id");
+        var dumpPid = ReadUInt64(root, "pid");
+        var logPid = ReadUInt64(crashLogger, "process_id");
         var crashLoggerProcessMismatch = ReadBool(pairingNode, "process_mismatch") ||
             (dumpPid != 0 && logPid != 0 && dumpPid != logPid);
         var crashLoggerEvidenceExcluded = crashLoggerProcessMismatch ||
@@ -210,6 +215,13 @@ internal sealed partial class AnalysisSummary
         var isHangLike = ReadBool(analysis, "is_hang_like");
         var isSlowShutdown = ReadBool(analysis, "is_slow_shutdown");
         var hasFreezeQuickAnswer = quickAnswer?.IsFreezeKind == true;
+        // New analyses count episodes at a specific wait site. Fall back to
+        // the legacy bucket only for reports without the recurrence field.
+        JsonElement recurrence = default;
+        var correlationCount = hasFreezeQuickAnswer && freezeAnalysis.ValueKind == JsonValueKind.Object &&
+                               freezeAnalysis.TryGetProperty("recurrence", out recurrence)
+            ? ReadInt32(recurrence, "occurrences")
+            : root.TryGetProperty("history_correlation", out var history) ? ReadInt32(history, "count") : 0;
         var cleanExit = ReadBool(analysis, "is_filtered_clean_exit") && ReadBool(cleanExitEvidence, "validated");
         var processExit = ReadBool(analysis, "is_process_exit_crash");
         var hasRows = root.TryGetProperty("candidate_rows", out var rows);
@@ -298,10 +310,12 @@ internal sealed partial class AnalysisSummary
             CrashLoggerFrameSignalStrength = ReadInt32(crashLoggerNode, "frame_signal_strength"),
             ResourceItems = resourceItems,
             Triage = ParseTriage(triageElement),
-            HistoryCorrelationCount = root.TryGetProperty("history_correlation", out var histCorr)
-                && histCorr.ValueKind == JsonValueKind.Object
-                && histCorr.TryGetProperty("count", out var countNode)
-                && countNode.TryGetInt32(out var hcCount) ? hcCount : 0,
+            HistoryCorrelationCount = correlationCount,
+            RepeatedWaitOnly = ReadString(recurrence, "match") == "wait_site",
+            FreezeHistoryPending = ReadBool(freezeAnalysis, "history_pending"),
+            FreezeGroupKey = ReadString(recurrence, "key"),
+            FreezeCaptureUnix = ReadUInt64(recurrence, "capture_unix"),
+            FreezeHistoryFingerprint = ReadString(recurrence, "history_fingerprint"),
             TroubleshootingTitle = tsElement.ValueKind != JsonValueKind.Undefined
                 ? ReadString(tsElement, "title") : string.Empty,
             TroubleshootingSteps = tsElement.ValueKind != JsonValueKind.Undefined
@@ -431,7 +445,7 @@ internal sealed partial class AnalysisSummary
                (child.ValueKind == JsonValueKind.Number && child.TryGetInt32(out var n) && n != 0);
     }
 
-    private static ulong ReadProcessId(JsonElement node, string name) =>
+    private static ulong ReadUInt64(JsonElement node, string name) =>
         node.ValueKind == JsonValueKind.Object && node.TryGetProperty(name, out var child) &&
         child.ValueKind == JsonValueKind.Number && child.TryGetUInt64(out var id) ? id : 0;
 
@@ -473,7 +487,8 @@ public sealed record QuickAnswerItem(
     string Action,
     string WhyNotCertain,
     // What the faulting instruction did (ADR-0019); empty when not decoded.
-    string HowItCrashed)
+    string HowItCrashed,
+    string ContextNote = "")
 {
     public bool IsFreezeKind => Kind is "freeze" or "loading";
     public bool HasFreezeModuleCause =>

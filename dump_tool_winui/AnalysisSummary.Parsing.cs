@@ -77,7 +77,8 @@ internal sealed partial class AnalysisSummary
                 ReadString(quickAnswerElement, "headline"),
                 ReadString(quickAnswerElement, "action"),
                 ReadString(quickAnswerElement, "why_not_certain"),
-                ReadString(quickAnswerElement, "how_it_crashed"))
+                ReadString(quickAnswerElement, "how_it_crashed"),
+                ReadString(quickAnswerElement, "context_note"))
             : null;
     }
 }

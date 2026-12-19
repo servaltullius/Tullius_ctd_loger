@@ -17,7 +17,6 @@
 #include "CrashCapture.h"
 #include "HangCapture.h"
 #include "PendingCrashAnalysis.h"
-#include "QuitRequestWatcher.h"
 #include "SaveLoadRecord.h"
 
 namespace skydiag::helper::internal {
@@ -83,8 +82,6 @@ struct HelperLoopState
   // save loads (loaded_saves.json).
   SaveLoadWatcher saveLoads{};
   BlackboxCursor skippedCrashLoggerExceptions{};
-  // ADR-0035: the game's quit flag, as the plugin recorded it.
-  QuitRequestWatcher quitRequests{};
 };
 
 struct CrashArtifactRemovalResult
@@ -105,11 +102,10 @@ CrashArtifactRemovalResult RemoveCrashArtifactsForDump(
   bool preserveDumpFile = false);
 void InitializeLoopState(const AttachedProcess& proc, const std::filesystem::path& outBase, HelperLoopState* state);
 // ADR-0035: polls the blackbox for the game's quit flag; the first time it is
-// found, marks the session's hang state (gameQuitRequested) and logs it.
+// found, records its time in the session's hang state and logs it.
 void NoteGameQuitRequest(
   const AttachedProcess& proc,
   const std::filesystem::path& outBase,
-  QuitRequestWatcher* watcher,
   HangCaptureState* hang);
 // The marker files RearmFrozenCrashFromEarlierHelper leaves in the output
 // folder: <prefix><pid>_<game creation time>_<crash_seq>.marker.
@@ -252,10 +248,15 @@ void ShutdownLoopState(
   const AttachedProcess& proc,
   const std::filesystem::path& outBase,
   HelperLoopState* state);
-bool DetectGrassCacheMode(
+// True only when the process ended (or its handle failed) while suppressed.
+// False enters the ordinary capture loop, including after a stale marker.
+bool WaitForGrassCacheExit(
   const HelperConfig& cfg,
   const AttachedProcess& proc,
   const std::filesystem::path& outBase);
-void RunGrassCacheLoop(const AttachedProcess& proc, const std::filesystem::path& outBase);
+bool WaitForGrassCacheExitInDirectory(
+  const AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& gameExeDir);
 
 }  // namespace skydiag::helper::internal

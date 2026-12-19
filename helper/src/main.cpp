@@ -168,14 +168,8 @@ static int RunHelper(int argc, wchar_t** argv)
     }
   }
 
-  const bool grassCacheMode = skydiag::helper::internal::DetectGrassCacheMode(cfg, proc, outBase);
-
-  if (grassCacheMode) {
-    ApplyRetentionFromConfig(cfg, outBase);
-    skydiag::helper::internal::RunGrassCacheLoop(proc, outBase);
-  } else {
-    ApplyRetentionFromConfig(cfg, outBase);
-
+  ApplyRetentionFromConfig(cfg, outBase);
+  if (!skydiag::helper::internal::WaitForGrassCacheExit(cfg, proc, outBase)) {
     skydiag::helper::LoadStats loadStats;
     std::uint32_t adaptiveLoadingThresholdSec = cfg.hangThresholdLoadingSec;
     const auto loadStatsPath = outBase / L"SkyrimDiag_LoadStats.json";

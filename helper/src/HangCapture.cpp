@@ -155,7 +155,9 @@ HangTickResult HandleHangTick(
   }
 
   if (state->hangCaptureFailedThisEpisode) {
-    if (state->gameQuitRequested || !proc.process || WaitForSingleObject(proc.process, 0) != WAIT_TIMEOUT ||
+    const bool quitting = state->quitRequests.Seen() && !state->quitRequests.CloseAfterStall(
+      proc.shm, state->episodeHeartbeatQpc, state->captureThresholdSecThisEpisode);
+    if (quitting || !proc.process || WaitForSingleObject(proc.process, 0) != WAIT_TIMEOUT ||
         CrashSignalPending(proc)) {
       state->nextHangRetryTick64 = 0;
     }

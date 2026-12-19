@@ -32,6 +32,8 @@ struct QuickAnswer
   // ADR-0019: what the faulting instruction did, in everyday words; empty
   // when it was not decoded. It says how the game crashed, never who did it.
   std::wstring how_it_crashed;
+  // Context about the incident, separate from the suspect and its likelihood.
+  std::wstring context_note;
 };
 
 // The headline with its likelihood: "... — 가능성 중간" / "... — possible".
@@ -43,7 +45,7 @@ inline std::wstring QuickAnswerHeadlineLine(const QuickAnswer& answer)
   return answer.headline + L" — " + answer.likelihood_text;
 }
 
-// The report's first block: a title and up to four indented lines.
+// The report's first block: a title, the lead and any supporting lines.
 inline std::vector<std::wstring> QuickAnswerReportLines(const QuickAnswer& answer, bool en)
 {
   std::vector<std::wstring> lines;
@@ -52,6 +54,9 @@ inline std::vector<std::wstring> QuickAnswerReportLines(const QuickAnswer& answe
   }
   lines.emplace_back(en ? L"Quick answer" : L"빠른 답");
   lines.push_back(L"  " + QuickAnswerHeadlineLine(answer));
+  if (!answer.context_note.empty()) {
+    lines.push_back(L"  " + answer.context_note);
+  }
   if (!answer.action.empty()) {
     lines.push_back((en ? L"  What to try: " : L"  해볼 일: ") + answer.action);
   }

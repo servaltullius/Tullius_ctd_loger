@@ -214,11 +214,27 @@ void TestHangRetryAndInterruption()
   AssertContains(log, "attempt=1, win32_error=", "The failure identifies the error and attempt");
   AssertContains(log, "wct_", "The first captured wait summary survives the failed dump");
 
-  auto stopped = failed;
-  stopped.gameQuitRequested = true;
+  auto withQuit = [&](std::uint64_t delaySec) {
+    auto state = failed;
+    auto signal = MakeSharedLayout();
+    auto& event = signal->events[0];
+    event.type = static_cast<std::uint16_t>(skydiag::EventType::kCloseRequest);
+    event.payload.a = static_cast<std::uint64_t>(skydiag::CloseRequestKind::kGameQuit);
+    event.payload.d = static_cast<std::uint64_t>(skydiag::CloseRequestSource::kQuitFlag);
+    event.qpc = state.episodeHeartbeatQpc + delaySec * shared->header.qpc_freq;
+    event.seq = 0;
+    signal->header.write_index = 1;
+    Require(state.quitRequests.Poll(signal.get()), "Latch the first quit while a retry is pending");
+    return state;
+  };
+  auto stopped = withQuit(decision.thresholdSec);
   stopped.nextHangRetryTick64 = 1u;
   tick(stopped);
-  Require(!stopped.nextHangRetryTick64 && stopped.hangDumpAttempts == 1u, "No retry after a quit request");
+  Require(!stopped.nextHangRetryTick64 && stopped.hangDumpAttempts == 1u, "No retry for a quit at the threshold");
+  auto late = withQuit(decision.thresholdSec + 1u);
+  attempt(late);
+  Require(late.nextHangRetryTick64 && late.hangDumpAttempts == 2u && !late.captureMayBeSlowShutdownThisEpisode,
+    "A late quit does not cancel the remaining attempt after another failed write");
   stopped = failed;
   stopped.nextHangRetryTick64 = 1u;
   SetEvent(proc.crashEvent);
@@ -237,11 +253,13 @@ void TestHangRetryAndInterruption()
   tick(exhausted);
   Require(exhausted.hangDumpAttempts == kMaxHangDumpAttempts && !exhausted.hangCapturedThisEpisode,
     "Restoring the path after exhaustion cannot restart an unlimited loop");
+  failed = withQuit(decision.thresholdSec + 1u);
   failed.nextHangRetryTick64 = 1u;
   tick(failed);
   tick(failed);
-  Require(failed.hangDumpAttempts == 2u && failed.hangCapturedThisEpisode && !failed.hangCaptureFailedThisEpisode,
-    "A successful retry ends this episode");
+  Require(failed.hangDumpAttempts == 2u && failed.hangCapturedThisEpisode && !failed.hangCaptureFailedThisEpisode &&
+          failed.heldDump.dumpPath.empty() && !failed.captureMayBeSlowShutdownThisEpisode,
+    "A successful retry after a late quit ends this episode without treating it as shutdown");
   ShutdownRetentionWorker();
   FindSingleFileByPrefix(dir, L"SkyrimDiag_Hang_", L".dmp");
   FindSingleFileByPrefix(dir, L"SkyrimDiag_Incident_Hang_", L".json");

@@ -3,6 +3,7 @@
 // Private header shared by EvidenceBuilder translation units.
 // Not part of the public API; only used inside dump_tool.
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,6 +17,20 @@
 #include "TextFormat.h"
 
 namespace skydiag::dump_tool::internal {
+
+// ADR-0034: a candidate whose only execution clue is the raw stack scan (the
+// stack walk named no suspect), with at most history or resource ownership
+// next to it, was only seen near the crash in memory.
+inline bool CandidateFromStackScanOnly(const AnalysisResult& r, const ActionableCandidate& candidate)
+{
+  if (r.suspects_from_stackwalk || !CandidateHasFamily(candidate, "actionable_stack")) {
+    return false;
+  }
+  return std::all_of(candidate.supporting_families.begin(), candidate.supporting_families.end(),
+    [](const std::string& family) {
+      return family == "actionable_stack" || family == "history_repeat" || family == "resource_provider";
+    });
+}
 
 using WctInfo = WctFreezeSummary;
 

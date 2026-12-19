@@ -154,6 +154,10 @@ internal sealed partial class MainWindowViewModel
         }
 
         lines.Add(quickAnswer.HeadlineLine);
+        if (!string.IsNullOrWhiteSpace(quickAnswer.ContextNote))
+        {
+            lines.Add(quickAnswer.ContextNote);
+        }
         foreach (var line in new[]
                  {
                      QuickAnswerActionLine(quickAnswer),

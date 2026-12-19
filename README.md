@@ -102,17 +102,22 @@ Capture and the text report work under Wine/Proton; the WinUI viewer does not ([
 
 If another fatal exception reaches the plugin's top-level filter while the helper is checking the first one, the helper may record a **second fault**. This works with or without Crash Logger. With the default settings, the helper can interrupt the recovery check to write the original dump first. If the game is still running and there is time, the helper can also save `SkyrimDiag_SecondFault_*.dmp`. Choose **Open second-fault dump** in the viewer when available. If the helper could not capture the second dump, check the `reason` field in `SkyrimDiag_SecondFault_*.json`.
 
+**Grass cache generation (v0.2.84).** With `SuppressDuringGrassCaching=1` (default) and a `PrecacheGrass.txt` file beside SkyrimSE.exe, the helper waits for SKSE to finish loading plugins. A leftover file alone no longer disables capture when no generator is found. With NGIO present, starting a save load or a new game resumes capture. Deleting the file alone does not end suppression because the generator can remove it just before exiting. Keep the plugin and helper together. The older v0.2.83 suppresses the whole session if that file is present. Move it aside after generation finishes, never while you still need to resume generation.
+
+**Open Shaders.** Versions 2.24.0 through 2.26.0 disable themselves if SkyrimDiag.dll is present. [Open Shaders 2.27.0](https://github.com/alandtse/open-shaders/releases/tag/v2.27.0) allows a readable SkyrimDiag.dll file version of 0.2.83.0 or newer.
+
 Hang detection thresholds are configurable in `SkyrimDiagHelper.ini`:
 - `HangThresholdInGameSec` / `HangThresholdLoadingSec`
 - `HangThresholdInMenuSec` (default 30): with a menu open, including while quitting from a menu
 - `EnableAdaptiveLoadingThreshold=1` (recommended — auto-learns loading times)
 
-Quitting can take longer than the menu threshold on a large load order. The helper does not treat that as a freeze:
-- When the game is already in its exit (one thread left), no freeze dump is taken. The helper log says `Hang detected while the game is closing`.
-- A freeze captured in a menu waits to be analyzed until the game recovers or exits. If it is still frozen when the game exits normally (exit code 0), it was a slow quit: its dump and files are removed before analysis, so it takes no dump slot and no crash history entry. `KeepSlowShutdownHangDumps=1` keeps and analyzes it. Freezes during play are analyzed at once and always kept.
-- A capture with a dialog window of the game on screen (a plugin's error message) is never taken for a slow quit, whatever the exit code.
-- A quit that starts outside a menu (Alt+F4 during play) and stalls is captured as a freeze during play. When the helper then sees the game in its exit (one thread left), the normal exit opens no freeze viewer; the dump stays.
-- When the viewer opens at the freeze itself (`AutoOpenViewerOnHang=1` with `AutoOpenHangAfterProcessExit=0`), analysis starts immediately and the dump stays even after a slow quit.
+### Repeated freezes and shutdowns
+
+- The quick answer shows how often the same freeze pattern has appeared in this output folder, including the current episode. Matching wait sites may have different causes. The count uses earlier captures in the last 100 history entries analyzed with this feature. If you analyze an older dump later, reopen the newer report to refresh its count. Reopening a dump, copying it, or taking multiple dumps at the same stopped heartbeat does not add another occurrence.
+- For an engine deadlock, follow the waiters and owners in the report. Read ownership can be inferred from a function holding a read lock. A nearby object is a clue from one or both threads. Its address alone cannot establish which object contains the lock or which mod caused the freeze.
+- A large load order can take longer than the menu threshold to quit. The helper skips capture when the game is down to its last thread. A menu freeze normally waits for recovery or exit before analysis. When the game is still stalled at a normal exit, the helper removes a likely shutdown dump unless `KeepSlowShutdownHangDumps=1`.
+- A visible game dialog or a close request **after the freeze threshold** protects that dump. An earlier game quit flag still takes precedence over later close attempts. A window close or Alt+F4 alone cannot establish that the game was already quitting.
+- During play, a freeze is normally analyzed immediately and its dump stays. Opening the viewer at capture time (`AutoOpenViewerOnHang=1` and `AutoOpenHangAfterProcessExit=0`) also keeps the dump.
 
 ## Checking saved results
 

@@ -1383,6 +1383,13 @@ if(WIN32)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-fakes/crashlogger"
   )
 
+  add_executable(skydiag_grass_cache_runtime_tests grass_cache_runtime_tests.cpp)
+  target_link_libraries(skydiag_grass_cache_runtime_tests PRIVATE skydiag_helper_runtime_test_support)
+  add_dependencies(skydiag_grass_cache_runtime_tests skydiag_fake_crashlogger)
+  add_test(NAME skydiag_grass_cache_runtime_tests
+    COMMAND skydiag_grass_cache_runtime_tests "$<TARGET_FILE:skydiag_fake_crashlogger>")
+  set_tests_properties(skydiag_grass_cache_runtime_tests PROPERTIES TIMEOUT 30)
+
   # Also runs copies of itself that end on an unhandled exception, attached to
   # through the helper's ProcessAttach as the helper would.
   add_executable(skydiag_plugin_crash_handler_runtime_tests

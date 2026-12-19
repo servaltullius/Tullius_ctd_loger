@@ -407,6 +407,7 @@ enum class BeforeExit
   // A load flag appears while the heartbeat stays stopped, and a hang tick
   // runs: under the 600 s loading threshold the stall is no hang any more.
   kLoadFlagThenHangTick,
+  kCloseAfterStall,
   kCrashLoggerSoftwareExceptionSkipped,
 };
 
@@ -439,7 +440,7 @@ HeldHangExit CaptureHangThenExit(
   auto proc = MakeAttachedProcessForChild(child, shared.get());
   HelperLoopState loop{};
   InitializeLoopState(proc, outBase, &loop);
-  NoteGameQuitRequest(proc, outBase, &loop.quitRequests, &loop.hangState);
+  NoteGameQuitRequest(proc, outBase, &loop.hangState);
   HangDecision decision{};
   decision.isHang = true;
   decision.isLoading = (stateFlags & skydiag::kState_Loading) != 0u;
@@ -449,7 +450,17 @@ HeldHangExit CaptureHangThenExit(
     cfg, proc, outBase, decision, stateFlags, &loop.pendingHangViewerDumpPath, &loop.hangState);
   Require(CountFilesWithExt(outBase, L".dmp") == 1u, "the hang dump is written");
   const bool heldAtCapture = !loop.hangState.heldDump.dumpPath.empty();
-  if (beforeExit == BeforeExit::kHeartbeatReturns) {
+  if (beforeExit == BeforeExit::kCloseAfterStall) {
+    shared->header.start_qpc = shared->header.last_heartbeat_qpc - shared->header.qpc_freq;
+    const std::uint32_t i = shared->header.write_index;
+    auto& e = shared->events[i % skydiag::kEventCapacity];
+    e.type = static_cast<std::uint16_t>(skydiag::EventType::kCloseRequest);
+    e.qpc = shared->header.last_heartbeat_qpc + 31u * shared->header.qpc_freq;
+    e.payload.a = static_cast<std::uint64_t>(skydiag::CloseRequestKind::kAltF4);
+    e.payload.d = static_cast<std::uint64_t>(skydiag::CloseRequestSource::kKeys);
+    e.seq = i * 2u;
+    shared->header.write_index = i + 1u;
+  } else if (beforeExit == BeforeExit::kHeartbeatReturns) {
     shared->header.last_heartbeat_qpc = QpcNow();
   } else if (beforeExit == BeforeExit::kHangTick) {
     auto oneThread = LaunchSuspendedChildProcess();
@@ -711,9 +722,18 @@ void TestHangAfterAQuitIsASlowShutdownWhateverTheFlags()
     skydiag::CloseRequestKind::kGameQuit);
   AssertContains(r.log, "The game was asked to quit (quit from the game's menu)", "the quit is logged when read");
   Require(r.heldAtCapture, "held although the load flag was set");
-  AssertContains(r.log, "the game was asked to quit before this freeze", "the hold line says why");
+  AssertContains(r.log, "the quit flag was already set at detection", "the hold line says why");
   Require(r.slowShutdownAtExit && r.dumps == 0u && r.jsonFiles == 0u, "a slow shutdown, removed with its files");
   Require(r.heldCleared && r.viewerCleared, "nothing is left to analyze or open");
+
+  const auto late = CaptureHangThenExit(MakeHangTestConfig(), 0u, L"skydiag_after_stall",
+    skydiag::kState_InMenu, BeforeExit::kCloseAfterStall);
+  Require(late.heldAtCapture && !late.slowShutdownAtExit && late.dumps == 1u,
+    "a menu freeze followed by Alt+F4 survives a normal exit");
+  const auto earlierQuit = CaptureHangThenExit(MakeHangTestConfig(), 0u, L"skydiag_before_stall",
+    skydiag::kState_InMenu, BeforeExit::kCloseAfterStall, skydiag::CloseRequestKind::kGameQuit);
+  Require(earlierQuit.slowShutdownAtExit && earlierQuit.dumps == 0u,
+    "Alt+F4 during an existing shutdown does not resurrect its dump");
 
   // forced_quit is the quit flag too (Alt+F4 that the game read itself),
   // during play.
@@ -1691,7 +1711,7 @@ void TestRunHelperLoop_AFreezeAfterAQuitIsASlowShutdown()
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
   AssertContains(log, "The game was asked to quit (quit from the game's menu)", "the loop read the quit");
   AssertContains(log, "Hang dump written", "the freeze was captured");
-  AssertContains(log, "the game was asked to quit before this freeze", "and held for the quit");
+  AssertContains(log, "the quit flag was already set at detection", "and held for the quit");
   AssertContains(log, "Removed the hang dump of a slow shutdown", "the normal exit removed it");
   Require(CountFilesWithExt(outBase, L".dmp") == 0u, "no hang dump is left");
   TerminateChildProcess(&child);

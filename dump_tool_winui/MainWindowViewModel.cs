@@ -78,15 +78,18 @@ internal sealed partial class MainWindowViewModel
         } answer
             ? Path.GetFileName(answer.SuspectFile.Replace('\\', '/'))
             : string.Empty;
-    public string QuickAnswerContextNote =>
-        QuickAnswerModFile.Length > 0 &&
-        CurrentSummary?.QuickAnswer is { } answer &&
-        !string.IsNullOrWhiteSpace(answer.Headline) &&
-        (answer.Case == "modal_dialog" ||
-         answer.Headline.Contains("separate dump", StringComparison.OrdinalIgnoreCase) ||
-         answer.Headline.Contains("보조 덤프입니다", StringComparison.Ordinal))
-            ? answer.Headline
-            : string.Empty;
+    public string QuickAnswerContextNote
+    {
+        get
+        {
+            if (CurrentSummary?.QuickAnswer is not { } answer) return string.Empty;
+            var includeHeadline = QuickAnswerModFile.Length > 0 &&
+                (answer.Case == "modal_dialog" ||
+                 answer.Headline.Contains("separate dump", StringComparison.OrdinalIgnoreCase) ||
+                 answer.Headline.Contains("보조 덤프입니다", StringComparison.Ordinal));
+            return includeHeadline ? (answer.Headline + " " + answer.ContextNote).Trim() : answer.ContextNote;
+        }
+    }
     public (int Filled, string Text) QuickAnswerConfidence => CurrentSummary?.QuickAnswer?.Likelihood switch
     {
         "high" => (3, T("High confidence", "확신도 높음")),
@@ -211,7 +214,9 @@ internal sealed partial class MainWindowViewModel
 
         ShowCorrelationBadge = summary.HistoryCorrelationCount > 1;
         CorrelationBadgeText = ShowCorrelationBadge
-            ? string.Format(T("Same pattern repeated {0} times", "동일 패턴 {0}회 반복 발생"),
+            ? string.Format(summary.RepeatedWaitOnly
+                ? T("Same wait {0} times. Causes may differ.", "같은 대기 {0}회. 원인은 다를 수 있습니다.")
+                : T("Same pattern repeated {0} times", "동일 패턴 {0}회 반복 발생"),
                 summary.HistoryCorrelationCount)
             : string.Empty;
 
