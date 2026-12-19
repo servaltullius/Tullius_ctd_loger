@@ -15,6 +15,9 @@
 #include "CleanExitEvidence.h"
 #include "DumpIdentity.h"
 #include "AnalyzerInternals.h"
+#include "AnalyzerInternalsStackwalkPriv.h"
+#include "ScriptEvidence.h"
+#include "RecordedCrashLogger.h"
 #include "MinidumpUtil.h"
 #include "GpuDriverLog.h"
 #include "JsonValue.h"
@@ -548,6 +551,17 @@ void MatchCrashLoggerFrames(
     out.matched_frame_functions.clear();
     return;
   }
+  for (const auto& asset : crashlogger_core::ParseRegisterAssetsAscii(log.log_utf8)) {
+    auto& row = out.register_resources.emplace_back();
+    row.location = asset.location;
+    row.path = Utf8ToWide(asset.path);
+    if (index && !row.path.empty()) row.providers = FindMo2ProvidersForDataPath(*index, row.path, 8, &cache);
+  }
+}
+
+void CollectMatchedBuilds(const std::vector<ModuleInfo>& modules, AnalysisResult& out)
+{
+  if (out.matched_frame_functions.empty()) return;
   // Only compare inventories for verified pairs. Once verified, include
   // SKSE plugins beyond the recovered stack, too.
   for (const auto& module : modules) {
@@ -561,7 +575,7 @@ void MatchCrashLoggerFrames(
   }
   std::ranges::sort(out.captured_plugin_dlls);
   for (std::size_t i = 0; i < out.matched_frame_functions.size(); ++i) {
-    const auto slot = minidump::FindModuleIndexForAddress(modules, frames[i].address);
+    const auto slot = minidump::FindModuleIndexForAddress(modules, out.stackwalk_primary_pcs[i]);
     if (!slot) continue;
     const auto& module = modules[*slot];
     if (module.is_systemish || module.is_game_exe || module.is_known_hook_framework ||
@@ -570,12 +584,6 @@ void MatchCrashLoggerFrames(
     if (!name.ends_with(".dll") || name.size() > 255 ||
         std::ranges::any_of(out.matched_module_builds, [&](const auto& old) { return old.filename == name; })) continue;
     out.matched_module_builds.push_back({ name, module.time_date_stamp, module.end - module.base });
-  }
-  for (const auto& asset : crashlogger_core::ParseRegisterAssetsAscii(log.log_utf8)) {
-    auto& row = out.register_resources.emplace_back();
-    row.location = asset.location;
-    row.path = Utf8ToWide(asset.path);
-    if (index && !row.path.empty()) row.providers = FindMo2ProvidersForDataPath(*index, row.path, 8, &cache);
   }
 }
 
@@ -1363,8 +1371,9 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   }
   // The manifest can be the only surviving evidence of a manual capture.
   internal::DetectSlowShutdown(hangLike, out);
-  const auto traceArchives = [&] {
-    if (!mo2Index || (out.register_resources.empty() && out.resources.empty())) return;
+  const auto traceArchives = [&](std::string_view stack = {}) {
+    if (!mo2Index || (out.register_resources.empty() && out.resources.empty() &&
+                      out.recent_scripts.empty() && stack.empty())) return;
     RunOptionalStep(L"MO2 archive members", out, [&] {
       std::filesystem::path gameDir;
       for (const auto& m : allModules) {
@@ -1376,7 +1385,8 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
       std::vector<BsaQuery> queries;
       for (auto& row : out.register_resources) queries.push_back({row.path, row.archive_providers});
       for (auto& row : out.resources) queries.push_back({row.path, row.archive_providers});
-      out.bsa_scan = TraceBsaProviders(*mo2Index, gameDir, queries);
+      for (auto& row : out.recent_scripts) queries.push_back({row.path, row.archive_providers});
+      TraceScriptEvidence(*mo2Index, gameDir, queries, stack, out);
     });
   };
 
@@ -1443,7 +1453,20 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   if (!hangLike && !out.is_filtered_clean_exit && !out.crash_logger_freeze_dump_fault) {
     RunOptionalStep(L"Crash Logger frame match", out, [&] {
       MatchCrashLoggerFrames(preloadedCrashLogger, allModules, mo2Index, sharedMo2FolderCache, out);
-      if (!out.matched_frame_functions.empty() && excCtx && excCtx->Rip == out.exc_addr &&
+      if (RestoreCrashLoggerEvidence(out)) {
+        if (mo2Index) {
+          for (auto& row : out.register_resources) {
+            row.providers = FindMo2ProvidersForDataPath(*mo2Index, row.path, 8, &sharedMo2FolderCache);
+          }
+        }
+        if (!excCtx || excCtx->Rip != out.exc_addr || (excCtx->ContextFlags & CONTEXT_INTEGER) != CONTEXT_INTEGER ||
+            out.exc_code != 0xc0000005u || out.exc_info.size() < 2 || out.exc_info[0] != 0 ||
+            (out.matched_null_base == "rax" && excCtx->Rax) || (out.matched_null_base == "rcx" && excCtx->Rcx)) {
+          out.matched_null_base.clear();
+        }
+      }
+      CollectMatchedBuilds(allModules, out);
+      if (!out.crash_logger_recorded && !out.matched_frame_functions.empty() && excCtx && excCtx->Rip == out.exc_addr &&
           (excCtx->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER &&
           out.exc_code == 0xC0000005u && out.exc_info.size() >= 2 && out.exc_info[0] == 0 &&
           out.crash_logger_exception_type == L"EXCEPTION_ACCESS_VIOLATION") {
@@ -1454,7 +1477,16 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     });
   }
 
-  traceArchives();
+  std::string scriptStack;
+  if (!hangLike && !out.is_filtered_clean_exit && !out.crash_logger_freeze_dump_fault &&
+      excCtx && excCtx->Rip == out.exc_addr && excCtx->Rsp >= 4096 && sharedDumpMemory &&
+      IsGameExeModule(out.fault_module_filename) && IsScriptOverwrite(out)) {
+    std::size_t read = 0;
+    scriptStack.resize(4096);
+    if (!sharedDumpMemory->ReadDump(excCtx->Rsp - scriptStack.size(), scriptStack.data(), scriptStack.size(), read) ||
+        read != scriptStack.size()) scriptStack.clear();
+  }
+  traceArchives(scriptStack);
 
   // Exit errors belong outside the crash history and its statistics.
   const bool keepOutOfHistory = internal::KeepsOutOfCrashHistory(out);

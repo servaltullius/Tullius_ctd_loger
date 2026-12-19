@@ -1450,8 +1450,11 @@ bool CaptureStableSharedSnapshot(
   out->storage.reset();
   out->byteSize = 0;
   constexpr std::size_t kSnapshotAlignment = alignof(skydiag::SharedLayout);
+  const auto* extended = reinterpret_cast<const skydiag::ExtendedLayout*>(shm);
+  const bool scripts = shmBytes >= sizeof(*extended) && extended->scripts.magic == skydiag::kScriptTraceMagic;
+  const auto size = scripts ? sizeof(*extended) : sizeof(skydiag::SharedLayout);
   auto* rawStorage = static_cast<std::byte*>(::operator new(
-    sizeof(skydiag::SharedLayout),
+    size,
     std::align_val_t{kSnapshotAlignment},
     std::nothrow));
   if (!rawStorage) {
@@ -1460,7 +1463,7 @@ bool CaptureStableSharedSnapshot(
   out->storage = StableSharedSnapshot::Storage(
     rawStorage,
     StableSharedSnapshot::AlignedByteDeleter{kSnapshotAlignment});
-  out->byteSize = sizeof(skydiag::SharedLayout);
+  out->byteSize = size;
 
   for (int attempt = 0; attempt < kStableSnapshotAttempts; ++attempt) {
     const std::uint32_t before = ReadCrashSequence(&shm->header);
@@ -1471,7 +1474,7 @@ bool CaptureStableSharedSnapshot(
 
     auto* const snapshot =
       std::launder(reinterpret_cast<skydiag::SharedLayout*>(out->storage.get()));
-    std::memset(snapshot, 0, sizeof(*snapshot));
+    std::memset(snapshot, 0, size);
     std::memcpy(&snapshot->header, &shm->header, sizeof(snapshot->header));
 
     for (std::size_t i = 0; i < skydiag::kEventCapacity; ++i) {
@@ -1487,6 +1490,14 @@ bool CaptureStableSharedSnapshot(
       (void)CopyStableSeqlockEntry(
         &shm->resources.entries[i],
         &snapshot->resources.entries[i]);
+    }
+    if (scripts) {
+      auto& dest = reinterpret_cast<skydiag::ExtendedLayout*>(snapshot)->scripts;
+      dest.magic = skydiag::kScriptTraceMagic;
+      dest.write_index = extended->scripts.write_index;
+      for (std::size_t i = 0; i < skydiag::kScriptCapacity; ++i) {
+        (void)CopyStableSeqlockEntry(&extended->scripts.entries[i], &dest.entries[i]);
+      }
     }
 
     MemoryBarrier();

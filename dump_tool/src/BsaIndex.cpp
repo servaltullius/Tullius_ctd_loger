@@ -60,7 +60,7 @@ std::uint32_t U32(const char* p)
 }
 
 bool IndexArchive(const fs::path& file, const std::wstring& mod, const Folders& folders,
-                  std::uint64_t& budget, BsaScan& scan)
+                  std::uint64_t& budget, BsaScan& scan, ScriptVisitor* scripts)
 {
   std::error_code ec;
   const auto size = fs::file_size(file, ec);
@@ -89,8 +89,10 @@ bool IndexArchive(const fs::path& file, const std::wstring& mod, const Folders& 
   if (!input.read(data.data(), static_cast<std::streamsize>(bytes))) return false;
 
   // Folder blocks and the final NUL-separated filename table are parallel.
-  // Stored folder offsets include the filename table length. Never extract
-  // payloads, including when names are embedded or compression is toggled.
+  // Stored folder offsets include the filename table length. Validate the
+  // complete index before handing any member to the optional visitor.
+  struct Member { std::wstring leaf; std::uint32_t offset, size; bool compressed; };
+  std::vector<Member> members;
   std::uint64_t pos = dirs * stride;
   auto namePos = names;
   std::uint64_t remaining = files;
@@ -106,11 +108,28 @@ bool IndexArchive(const fs::path& file, const std::wstring& mod, const Folders& 
     if (!length || pos + length + 16ull * count > names || data[pos + length - 1] != '\0') return false;
     const std::string_view dir(data.data() + pos, length - 1);
     if (dir.find('\0') != std::string_view::npos) return false;
-    const auto folder = folders.find(Normalize(Utf8OrAnsiToWide(dir)));
+    const auto normalized = Normalize(Utf8OrAnsiToWide(dir));
+    const auto folder = folders.find(normalized);
     pos += length;
     for (std::uint32_t j = 0; j < count; ++j, pos += 16) {
       const auto end = data.find('\0', namePos);
       if (end == std::string::npos || end == namePos) return false;
+      if (scripts && normalized == L"scripts" && end - namePos <= 255) {
+        auto leaf = Utf8OrAnsiToWide(std::string_view(data.data() + namePos, end - namePos));
+        if (skydiag::WideLower(leaf).ends_with(L".pex")) {
+          const auto offset = U32(data.data() + pos + 12);
+          const auto raw = U32(data.data() + pos + 8);
+          const auto lengthBytes = raw & 0x3fffffffu;
+          const bool compressed = ((flags & 4u) != 0) != ((raw & 0x40000000u) != 0);
+          if (offset < start + bytes || std::uint64_t{offset} + lengthBytes > size) return false;
+          if (members.size() >= 100000) {
+            scan.limited = true;
+            return false;
+          }
+          // v104 uses zlib. Leave the winning name occupied if unsupported.
+          members.push_back({std::move(leaf), offset, compressed && version != 105 ? 0u : lengthBytes, compressed});
+        }
+      }
       if (folder != folders.end() && end - namePos <= 1024) {
         const std::string_view leaf(data.data() + namePos, end - namePos);
         const auto entry = folder->second.find(skydiag::WideLower(Utf8OrAnsiToWide(leaf)));
@@ -125,6 +144,13 @@ bool IndexArchive(const fs::path& file, const std::wstring& mod, const Folders& 
     }
   }
   if (remaining || pos != names || namePos != bytes) return false;
+  if (scripts && !members.empty()) {
+    const BsaProvider owner{CleanMo2ModFolderName(mod), file.filename().wstring(), mod};
+    for (auto& member : members) {
+      scripts->Member(input, owner, std::move(member.leaf), member.offset, member.size, (flags & 256u) != 0,
+                      member.compressed);
+    }
+  }
   for (const auto* hit : hits) {
     for (auto* result : *hit) {
       if (result->size() < kMaxProviders) result->push_back({CleanMo2ModFolderName(mod), file.filename().wstring(), mod});
@@ -213,11 +239,12 @@ LoadOrder ActiveArchives(const fs::path& profile, const fs::path& game)
 
 }  // namespace
 
-BsaScan TraceBsaProviders(const Mo2Index& index, const fs::path& gameDir, const std::vector<BsaQuery>& queries)
+BsaScan TraceBsaProviders(const Mo2Index& index, const fs::path& gameDir, const std::vector<BsaQuery>& queries,
+                          ScriptVisitor* scripts)
 {
   BsaScan scan;
   const auto folders = GroupQueries(queries);
-  if (folders.empty()) return scan;
+  if (folders.empty() && !scripts) return scan;
   std::error_code ec;
   if (index.profileDir.empty() || IsLink(index.profileDir.parent_path()) || IsLink(index.profileDir) ||
       (!index.modsDir.empty() && IsLink(index.modsDir)) || !fs::is_directory(index.profileDir, ec) ||
@@ -228,7 +255,7 @@ BsaScan TraceBsaProviders(const Mo2Index& index, const fs::path& gameDir, const 
   const auto game = gameDir.empty() || IsLink(gameDir) ? fs::path{} : gameDir;
   if (game.empty() && !gameDir.empty()) scan.incomplete_folders = true;
   auto pending = ActiveArchives(index.profileDir, game);
-  if (pending.empty()) {
+  if (pending.empty() && !scripts) {
     scan.incomplete_folders = true;
     return scan;
   }
@@ -251,6 +278,8 @@ BsaScan TraceBsaProviders(const Mo2Index& index, const fs::path& gameDir, const 
       pending.clear();
       return;
     }
+    if (scripts) scripts->Loose(dir, provider);
+    if (pending.empty()) return;
     std::error_code error;
     for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
       if (++entries > 500000 || archives.size() + scan.skipped >= 8192) {
@@ -288,20 +317,20 @@ BsaScan TraceBsaProviders(const Mo2Index& index, const fs::path& gameDir, const 
       pending.clear();
       break;
     }
-    if (pending.empty()) {
+    if (pending.empty() && !scripts) {
       if (scan.incomplete_folders) break;
       if (IsLink(index.modDirs[i]) || !fs::is_directory(index.modDirs[i], ec)) scan.incomplete_folders = true;
       continue;
     }
     visit(index.modDirs[i], index.modNames[i]);
   }
-  if (!pending.empty() && !game.empty()) visit(game / L"Data", L"Data");
+  if ((!pending.empty() || scripts) && !game.empty()) visit(game / L"Data", L"Data");
   // A mod's directory priority chooses the physical BSA. Distinct archives
   // are presented by the current plugin order, later plugins first.
   std::sort(archives.begin(), archives.end(), [](const auto& a, const auto& b) { return a.order > b.order; });
   std::uint64_t budget = kTotalBudget;
   for (const auto& archive : archives) {
-    if (IndexArchive(archive.file, archive.provider, folders, budget, scan)) ++scan.indexed;
+    if (IndexArchive(archive.file, archive.provider, folders, budget, scan, scripts)) ++scan.indexed;
     else ++scan.skipped;
   }
   return scan;

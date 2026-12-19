@@ -316,6 +316,29 @@ void TestIniFolderWithTrailingSeparatorIsSearchedOnce()
   Require(!metadata.ambiguous && metadata.nearby_competitor_count == 0u, "and does not make the pairing ambiguous");
 }
 
+void TestCopiedReportNeedsFullEquality()
+{
+  TempDirectory temp("log-copies");
+  const auto dumps = temp.path() / L"Dumps";
+  const auto logs = temp.path() / L"Logs";
+  std::filesystem::create_directories(dumps);
+  std::filesystem::create_directories(logs);
+  const auto dump = WriteFile(dumps, L"Tullius_crash_20970720_120000.dmp", "dump");
+  const auto game = WriteGameWithCrashLoggerIni(temp.path(), "Crashlog Directory = " + Utf8(logs));
+  const auto leaf = L"crash-2097-07-20-12-00-00.log";
+  auto body = std::string(kCrashLogText) + std::string(300000, 'x');
+  const auto local = WriteFile(dumps, leaf, body);
+  WriteFile(logs, leaf, body);
+  CrashLoggerPairingMetadata first{};
+  Require(SearchWithGameRoot(dump, game, &first) == local && !first.ambiguous &&
+          first.eligible_candidate_count == 1 && first.candidates.size() == 2, "inventory retains both copies");
+  body.back() = 'y';
+  WriteFile(logs, leaf, body);
+  CrashLoggerPairingMetadata second{};
+  Require(SearchWithGameRoot(dump, game, &second) == local && second.ambiguous,
+          "an equal prefix is not an equal report");
+}
+
 // Review M23: Crash Logger keeps a '#' inside the value as part of the
 // folder name; the analyzer must look in the same folder.
 void TestIniFolderNameWithHashIsKept()
@@ -753,6 +776,7 @@ int main()
     TestNearbyCompetingLogMarksPairingAmbiguous();
     TestRuntimeLogHotkeyLineCannotBeatRealCrashLog();
     TestIniFolderWithTrailingSeparatorIsSearchedOnce();
+    TestCopiedReportNeedsFullEquality();
     TestIniFolderNameWithHashIsKept();
     TestDumpFoldersOffALocalFixedDiskAreNotSearched();
     TestAutomaticFreezeDumpCorroboratesWithoutPairing();

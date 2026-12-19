@@ -322,6 +322,10 @@ internal sealed partial class MainWindowViewModel
             return T("Crash Logger frame + history", "Crash Logger 프레임 + 반복 이력");
         }
 
+        if (HasFamily(candidate, "script_string_table"))
+        {
+            return DescribeFamily("script_string_table");
+        }
         if (HasFamily(candidate, "crash_logger_frame") && HasFamily(candidate, "resource_provider"))
         {
             return T("Crash Logger frame + resource", "Crash Logger 프레임 + 인접 리소스");
@@ -630,6 +634,7 @@ internal sealed partial class MainWindowViewModel
 
     private string DescribeFamily(string familyId) => familyId switch
     {
+        "script_string_table" => T("Script string table match", "스크립트 문자열 테이블 일치"),
         "main_thread_waiter" => T("Main-thread wait on the call stack", "콜스택에서 확인한 메인 스레드 대기"),
         "crash_logger_frame" => T("Crash Logger frame", "Crash Logger 프레임"),
         "crash_logger_object_ref" => T("CrashLogger object ref", "CrashLogger 오브젝트 참조"),

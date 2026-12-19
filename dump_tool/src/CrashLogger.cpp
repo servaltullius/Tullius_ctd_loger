@@ -807,6 +807,24 @@ std::optional<std::filesystem::path> TryFindCrashLoggerLogForDump(
   } else if (rejected) {
     std::erase_if(candidates, [](const PairCandidate& c) { return c.excluded; });
   }
+  // A copied report beside the dump and its original in Documents are
+  // separate cache inputs but describe one event. Compare the full bytes
+  // actually selected. Unreadable, truncated or differently named logs
+  // retain their vote against an unambiguous pairing.
+  if (pairingMetadata && pairingMetadata->selected_bytes && candidates.size() > 1) {
+    const auto winner = candidates.front();
+    const auto& selected = *pairingMetadata->selected_bytes;
+    std::uint64_t copyBudget = kMaxReadWholeFileBytes;
+    std::erase_if(candidates, [&](const PairCandidate& candidate) {
+      if (candidate.stablePath == winner.stablePath || candidate.diff != winner.diff ||
+          !winner.nameTime || candidate.nameTime != winner.nameTime ||
+          WideLower(candidate.path.filename().wstring()) != WideLower(winner.path.filename().wstring()) ||
+          selected.empty() || selected.size() > copyBudget) return false;
+      copyBudget -= selected.size();
+      auto other = ReadWholeFileUtf8(candidate.path, nullptr, selected.size());
+      return other && *other == selected;
+    });
+  }
   const auto& best = candidates.front();
   if (pairingMetadata) {
     pairingMetadata->time_delta_ms = best.diff / 10'000ull;

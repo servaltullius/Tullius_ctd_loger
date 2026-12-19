@@ -537,7 +537,8 @@ bool WriteDumpWithStreams(
   // ---- build user streams ----
   std::vector<std::uint8_t> blackboxBytes;
   if (shmSnapshot) {
-    const std::size_t want = sizeof(skydiag::SharedLayout);
+    const std::size_t want = shmSnapshotBytes >= sizeof(skydiag::ExtendedLayout)
+      ? sizeof(skydiag::ExtendedLayout) : sizeof(skydiag::SharedLayout);
     const std::size_t got = (shmSnapshotBytes > 0) ? std::min<std::size_t>(want, shmSnapshotBytes) : want;
     blackboxBytes.resize(got);
     std::memcpy(blackboxBytes.data(), shmSnapshot, got);

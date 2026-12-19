@@ -676,6 +676,18 @@ struct GpuDriverLog
   std::vector<GpuDriverEventRow> events;  // oldest first
 };
 
+struct ScriptEvidence
+{
+  std::wstring file;
+  BsaProvider provider;
+  std::size_t examined = 0;
+  std::size_t skipped = 0;
+  std::size_t identifiers = 0;
+  bool exact = false;
+  bool ambiguous = false;
+  bool limited = false;
+};
+
 struct AnalysisResult
 {
   i18n::Language language = i18n::DefaultLanguage();
@@ -737,6 +749,8 @@ struct AnalysisResult
   // Optional: Crash Logger SSE/AE integration (best-effort)
   bool use_crash_logger = true;
   bool crash_logger_searched = false;
+  bool crash_logger_recorded = false;
+  std::string recorded_log_sha256;
   bool crash_logger_conflicting_reports = false;
   bool crash_logger_report_isolated = false;
   std::string crash_logger_log_sha256;
@@ -832,6 +846,7 @@ struct AnalysisResult
     std::vector<BsaProvider> archive_providers;
   };
   BsaScan bsa_scan;
+  ScriptEvidence script_evidence;
   std::vector<RegisterResource> register_resources;
   std::vector<ModuleBuild> matched_module_builds;
   std::vector<ModuleComparison> repeated_modules;
@@ -981,6 +996,7 @@ struct AnalysisResult
 
   // Optional: recent resource loads (best-effort; nif/hkx/tri)
   std::vector<ResourceRow> resources;
+  std::vector<ResourceRow> recent_scripts;
   // Where the MO2 providers in `resources` come from: "crash_time" (profile
   // and mod list captured while the game ran), "analysis_time" (read from disk
   // at analysis, may not match the crash), or empty (no MO2 index).

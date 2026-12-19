@@ -431,9 +431,8 @@ QuickAnswer SecondFaultAnswer(const AnalysisResult& r, bool en)
   return answer;
 }
 
-// ADR-0034: with no mod named, a crash mechanism that has its own headline
-// (the Papyrus script loader) says what the game was doing and what to check
-// in place of "share this report". It names no mod and sets no likelihood.
+// ADR-0034: a mechanism alone names no mod. A separate, independently
+// checked string table can now identify a script worth inspecting.
 void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answer)
 {
   if (!answer.suspect_mod.empty() || !r.signature_match.has_value()) {
@@ -444,6 +443,31 @@ void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answ
     return;
   }
   answer.case_id = "known_mechanism";
+  const auto& script = r.script_evidence;
+  if (sig.id == "PAPYRUS_SCRIPT_LOAD" && !script.file.empty() && r.actionable_candidates.empty()) {
+    answer.case_id = "script_source";
+    const auto level = script.exact ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    answer.likelihood = LikelihoodId(level);
+    answer.likelihood_text = LikelihoodText(level, en);
+    answer.suspect_file = script.file;
+    answer.suspect_mod = script.provider.mod.empty() ? script.file : script.provider.mod;
+    auto source = script.file;
+    if (!script.provider.mod.empty()) source += L" (" + script.provider.mod + L")";
+    if (!script.provider.archive.empty()) source += L" · " + script.provider.archive;
+    answer.headline = KindPhrase(answer.kind, en) + L" " + sig.headline +
+      (en ? L" Script to check: " : L" 우선 확인할 스크립트는 ") + source + (en ? L"." : L"입니다.");
+    answer.context_note = script.exact
+      ? (en ? L"The string length, bytes at offset 4096 and other fragments match the dump."
+            : L"문자열 길이와 4096바이트 지점의 내용, 추가 조각이 덤프와 일치합니다.")
+      : (en ? L"Several nearby identifier fragments point to this file. The long string itself did not match."
+            : L"주변 식별자 조각이 이 파일과 일치합니다. 긴 문자열 자체는 일치하지 않았습니다.");
+    answer.why_not_certain = en
+      ? L"Only the files readable now were compared. They may have changed, and old stack data can remain."
+      : L"지금 읽을 수 있는 파일만 비교했습니다. 파일이 바뀌었거나 이전 작업의 흔적이 스택에 남았을 수 있습니다.";
+    answer.action = en ? L"Check the version of " + script.file + L" used at the crash and any overrides for unusually long strings."
+                       : L"문제 당시의 " + script.file + L" 버전과 덮어쓰기 순서를 확인하고 지나치게 긴 문자열이 있는지 살펴보세요.";
+    return;
+  }
   answer.headline = KindPhrase(answer.kind, en) + L" " + sig.headline + L" " + SuspectPhrase(Lead{}, en);
   answer.action = FirstSentenceWithoutTag(sig.recommendations.front());
   answer.why_not_certain = sig.why_not_certain;
