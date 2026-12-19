@@ -621,9 +621,10 @@ void TestFreezeEpisodes()
   Require(add('1', 21, "now").freeze_recurrence.occurrences == 2, "copied dump with a new timestamp");
   Require(add('2', 22, "unknown", 0).freeze_recurrence.key.empty(), "weak waits have no group");
   const auto file = dir / "crash_history.json";
-  fs::permissions(file, fs::perms::owner_write, fs::perm_options::remove);
+  const auto originalPermissions = fs::status(file).permissions();
+  fs::permissions(file, fs::perms::owner_read, fs::perm_options::replace);
   const auto blocked = add('a', 100, "later");
-  fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
+  fs::permissions(file, originalPermissions, fs::perm_options::replace);
   const auto pending = BuildSummaryJson(blocked, dir, L"stem", false).at("freeze_analysis");
   Require(pending.at("history_pending") == true && pending.at("recurrence").is_null(),
           "no saved fingerprint when history could not be written");
