@@ -570,17 +570,21 @@ void AppendCrashHistoryEntry(
       return;
   }
 
-  if (entry.freeze_group_key.empty()) {
-    history.AddEntry(std::move(entry));
-  } else {
-    // Fingerprint the rows that survive the history size cap and copy merge.
-    history.AddEntry(entry);
-  }
-  if (!history.SaveToFile(historyPath)) {
+  const auto save = [&]() {
+    if (history.SaveToFile(historyPath)) return true;
     out.diagnostics.push_back(L"[History] failed to save crash_history.json");
+    return false;
+  };
+  if (!out.freeze_history_pending) {
+    history.AddEntry(std::move(entry));
+    save();
     return;
   }
-  if (out.freeze_history_pending) {
+
+  // Keep this entry for the count. Only fingerprint rows that survived the
+  // size cap and copy merge and were successfully committed to the history.
+  history.AddEntry(entry);
+  if (save()) {
     RecordFreezeRecurrence(history, entry, out);
     out.freeze_history_pending = false;
   }
