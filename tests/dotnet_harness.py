@@ -80,6 +80,10 @@ class Harness:
         if self._failure is not None:
             raise self._failure
         outputs = build_root(REPO_ROOT) / self._project.parent.relative_to(REPO_ROOT)
+        # MSBuild excludes the entire artifacts tree from default source globs.
+        # Standalone checkouts (including CI) already build in the project;
+        # passing its own folder here would exclude Program.cs.
+        artifacts = [] if outputs == self._project.parent else ["--artifacts-path", dotnet_path(outputs)]
         obj = outputs / "obj"
         obj.mkdir(parents=True, exist_ok=True)
         temp = Path(tempfile.mkdtemp(prefix="harness_temp_", dir=obj))
@@ -90,8 +94,7 @@ class Harness:
                     DOTNET,
                     "build",
                     dotnet_path(self._project),
-                    "--artifacts-path",
-                    dotnet_path(outputs),
+                    *artifacts,
                     "--framework",
                     self._framework,
                     # Named, not derived: a `Platform` variable (set by the
