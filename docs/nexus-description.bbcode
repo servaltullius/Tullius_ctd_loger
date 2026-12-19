@@ -11,13 +11,14 @@ Tullius records crashes, freezes and infinite loading screens in Skyrim SE/AE. O
 [list]
 [*][b]Windows 10 build 19041 or later[/b] with [url=https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist]Visual C++ x64[/url]. The ZIP includes the viewer runtimes.
 [*][b]Skyrim SE/AE[/b] 1.5.97, 1.6.x or 1.7.104. VR is unsupported. Install [url=https://skse.silverlock.org/]SKSE64[/url] and [url=https://www.nexusmods.com/skyrimspecialedition/mods/32444]Address Library[/url] for your game version. For 1.7.104, use SKSE 2.3.1 and Address Library v13 All in One.
-[*][b]Optional[/b] [url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]Crash Logger SSE AE VR[/url] adds a second view of the crash. Update 1.29.0 to 1.29.1 or later. If you use Open Shaders 2.24–2.26, update to [url=https://github.com/alandtse/open-shaders/releases/tag/v2.27.0]2.27.0[/url] or later.
+[*][b]Optional[/b] [url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]Crash Logger SSE AE VR[/url] adds a second view of the crash. Update 1.29.0 to 1.29.1 or later.
+[*][b]Open Shaders[/b] 2.24.0–2.26.0 disables itself when SkyrimDiag.dll is present. Update to [url=https://github.com/alandtse/open-shaders/releases/tag/v2.27.0]2.27.0[/url] or later.
 [/list]
 
 [size=4][b]From installation to your first report[/b][/size]
 [list=1]
 [*][b]Install the whole ZIP[/b] in MO2 or Vortex. Disable the old copy so the plugin, Helper and viewer all come from the same release. Back up any dumps you want to keep before updating. Launch Skyrim through SKSE.
-[*][b]Let the Helper capture the problem.[/b] It starts with the game. A freeze report normally opens after Skyrim exits. For a manual snapshot, use the shortcut above and open the dump yourself. Avoid Ctrl+Shift+F12, which can trigger Crash Logger’s thread dump.
+[*][b]Let the Helper capture the problem.[/b] By default, the viewer opens if Skyrim exits soon after a crash. After a freeze, it waits until the game exits. For a manual snapshot, use the shortcut above and open the dump yourself. Avoid Ctrl+Shift+F12, which can trigger Crash Logger’s thread dump.
 [*][b]Start with Analysis results.[/b] Read the confidence and suggested check before changing your load order. A DLL can be where the game crashed even if another mod caused the problem.
 [/list]
 [b]Finding a report in MO2[/b]
@@ -29,7 +30,7 @@ Open the file ending in [b]_SkyrimDiagReport.txt[/b] or open the mod in Explorer
 
 [size=4][b]What changed in 0.2.84[/b][/size]
 [list]
-[*][b]“This wait pattern has appeared 2 times.”[/b] The report checks the last 100 history entries in this output folder. Copies and verified recaptures count once. If you analyze an older dump later, reopen the newer one to refresh its count. Repetition alone never raises confidence.
+[*][b]“This wait pattern has appeared 2 times.”[/b] Only dumps analyzed with this feature count, within the last 100 entries in this folder. Copies and verified recaptures count once. If you analyze an older dump later, reopen the newer one to refresh its count. Repetition alone never raises confidence.
 [*][b]Why did it stop?[/b] When engine locks form a cycle, the report shows who is waiting and who holds each lock. It flags inferred owners.
 [*][b]Closed the game after a freeze?[/b] A freeze that passed the threshold before you quit keeps its dump. The report distinguishes a slow exit and checks that a Crash Logger log belongs to this incident.
 [*][b]After grass caching[/b] monitoring resumes even if PrecacheGrass.txt remains. With NGIO active, load a save or start a new game.
@@ -37,9 +38,9 @@ Open the file ending in [b]_SkyrimDiagReport.txt[/b] or open the mod in Explorer
 [i]Tested with two controlled freezes and recovery in the main menu on one MO2 setup running Skyrim 1.6.1170.[/i]
 
 [size=4][b]If something is missing[/b][/size]
-[b]No report[/b] Check SkyrimDiagHelper.log and SkyrimDiag_Preflight.json in the output folder. Under Wine or Proton, read the text report instead of opening the Windows viewer.
+[b]No report[/b] Check SkyrimDiagHelper.log and SkyrimDiag_Preflight.json in the output folder. [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.84/README.md#mod-organizer-2-nothing-appears-after-a-crash]MO2 troubleshooting[/url]. Under Wine or Proton, read the text report instead of opening the Windows viewer.
 [b]No viewer[/b] Check that MO2 supplies the entire SkyrimDiagWinUI folder from one release. The viewer follows your Windows display language.
-[b]Disk space[/b] The default 5 GB limit removes older dumps first. Protected recent files can push the total above that limit.
+[b]Disk space[/b] The defaults keep up to 20 crash dumps, 20 freezes and 20 manual snapshots. Older files can be removed before you reach 5 GB. Recent files may be protected above that total.
 
 [b]Asking for help[/b] Choose [b]Copy detailed diagnostics[/b] in Analysis results. Review the text before sharing. Reports stay on your PC. Raw dumps and logs may contain personal paths, usernames and save names.
 
@@ -50,13 +51,14 @@ Open the file ending in [b]_SkyrimDiagReport.txt[/b] or open the mod in Explorer
 [list]
 [*][b]Windows 10 빌드 19041 이상[/b]과 [url=https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist]Visual C++ x64 재배포 패키지[/url]가 필요합니다. 뷰어 실행에 필요한 런타임은 ZIP에 들어 있습니다.
 [*][b]Skyrim SE/AE[/b] 1.5.97, 1.6.x, 1.7.104를 지원합니다. VR은 지원하지 않습니다. 게임 버전에 맞는 [url=https://skse.silverlock.org/]SKSE64[/url]와 [url=https://www.nexusmods.com/skyrimspecialedition/mods/32444]Address Library[/url]를 설치하세요. 1.7.104는 SKSE 2.3.1과 Address Library v13 All in One을 사용하세요.
-[*][b]함께 쓰는 모드[/b] [url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]Crash Logger[/url]가 있으면 같은 사고의 로그를 함께 분석합니다. 1.29.0을 쓰고 있다면 1.29.1 이상으로 올리세요. Open Shaders 2.24~2.26 사용자는 [url=https://github.com/alandtse/open-shaders/releases/tag/v2.27.0]2.27.0[/url] 이상으로 업데이트하세요.
+[*][b]선택 사항[/b] [url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]Crash Logger[/url]가 있으면 같은 사고의 로그를 함께 분석합니다. 1.29.0을 쓰고 있다면 1.29.1 이상으로 올리세요.
+[*][b]Open Shaders[/b] 2.24.0~2.26.0은 SkyrimDiag.dll이 있으면 스스로 꺼집니다. [url=https://github.com/alandtse/open-shaders/releases/tag/v2.27.0]2.27.0[/url] 이상으로 업데이트하세요.
 [/list]
 
 [size=4][b]설치부터 첫 보고서까지[/b][/size]
 [list=1]
 [*][b]ZIP 전체를 설치하세요.[/b] MO2나 Vortex에서 이전 버전을 끄고 플러그인, Helper, 뷰어를 한꺼번에 교체합니다. 보관할 덤프는 먼저 백업하세요. SKSE로 게임을 실행하세요.
-[*][b]자동 기록을 기다리세요.[/b] Helper는 게임과 함께 실행됩니다. 기본 설정에서 프리징 보고서는 게임 종료 후 열립니다. 직접 기록하려면 게임이 멈췄을 때 [b]Ctrl+Shift+Backspace[/b]를 누르고 나중에 덤프를 열어 보세요. Ctrl+Shift+F12는 Crash Logger의 스레드 덤프를 실행할 수 있어 피하세요.
+[*][b]자동 기록을 기다리세요.[/b] 기본 설정에서 크래시 직후 게임이 종료되면 뷰어가 자동으로 열립니다. 프리징이 발생하면 게임이 종료될 때까지 기다립니다. 직접 기록하려면 게임이 멈췄을 때 [b]Ctrl+Shift+Backspace[/b]를 누르고 나중에 덤프를 열어 보세요. Ctrl+Shift+F12는 Crash Logger의 스레드 덤프를 실행할 수 있어 피하세요.
 [*][b]분석 결과를 먼저 읽어 보세요.[/b] 모드를 끄기 전에 의심 등급과 권장 조치를 확인하세요. 다른 모드가 일으킨 문제가 보고서에 나온 DLL에서 드러날 수도 있습니다.
 [/list]
 [b]MO2에서 보고서 찾기[/b]
@@ -68,7 +70,7 @@ SkyrimDiagHelper.ini의 OutputDir을 바꾸지 않았다면 [b]Overwrite[/b] 아
 
 [size=4][b]0.2.84에서 달라진 점[/b][/size]
 [list]
-[*][b]“같은 대기 양상이 이번까지 2회 보였습니다.”[/b] 같은 폴더의 최근 이력 100건에서 비슷한 멈춤을 셉니다. 복사본이나 같은 사고로 확인된 재수집 덤프는 한 번만 셉니다. 오래된 덤프를 나중에 분석했다면 더 최근 덤프를 다시 열어 보세요. 횟수만으로 의심 등급을 올리지 않습니다.
+[*][b]“같은 대기 양상이 이번까지 2회 보였습니다.”[/b] 같은 폴더의 최근 이력 100건 중 이 기능이 있는 버전으로 분석한 기록만 셉니다. 복사본이나 같은 사고로 확인된 재수집 덤프는 한 번만 셉니다. 오래된 덤프를 나중에 분석했다면 더 최근 덤프를 다시 열어 보세요. 횟수만으로 의심 등급을 올리지 않습니다.
 [*][b]서로 기다리다 멈췄을 때[/b] 각 스레드가 기다리는 엔진 잠금과 그 잠금을 가진 스레드를 보여 줍니다. 보유자를 추정한 경우에는 따로 표시합니다.
 [*][b]멈춘 뒤 게임을 닫았을 때[/b] 종료 요청 전에 이미 프리징 기준 시간을 넘겼다면 덤프를 보존합니다. 느린 종료와 구분하고 Crash Logger 로그가 같은 사고의 기록인지 확인합니다.
 [*][b]풀 캐시를 만든 뒤[/b] PrecacheGrass.txt가 남아 있어도 감시를 재개합니다. NGIO가 켜져 있으면 세이브를 불러오거나 새 게임을 시작하세요.
@@ -76,9 +78,9 @@ SkyrimDiagHelper.ini의 OutputDir을 바꾸지 않았다면 [b]Overwrite[/b] 아
 [i]Skyrim 1.6.1170의 MO2 한 환경에서 메인 메뉴가 두 차례 멈추고 중간에 정상으로 돌아오는 상황을 재현했습니다.[/i]
 
 [size=4][b]보고서가 안 보인다면[/b][/size]
-[b]파일이 없을 때[/b] 출력 폴더의 SkyrimDiagHelper.log와 SkyrimDiag_Preflight.json을 확인하세요. Wine이나 Proton에서는 텍스트 보고서를 이용하세요.
+[b]파일이 없을 때[/b] 출력 폴더의 SkyrimDiagHelper.log와 SkyrimDiag_Preflight.json을 확인하세요. [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.84/docs/README_KO.md#mo2에서-ctd-후-덤프리포트가-안-생기거나-뷰어가-안-뜸]MO2 문제 해결 방법[/url]도 참고하세요. Wine이나 Proton에서는 텍스트 보고서를 이용하세요.
 [b]뷰어가 열리지 않을 때[/b] MO2에서 SkyrimDiagWinUI 폴더 전체가 같은 버전인지 확인하세요. 뷰어 언어는 Windows 표시 언어를 따릅니다.
-[b]디스크 사용량[/b] 기본 설정은 덤프 합계가 5GB를 넘으면 오래된 것부터 정리합니다. 최근 기록을 보호하기 위해 5GB를 넘길 수도 있습니다.
+[b]디스크 사용량[/b] 기본 보관 한도는 크래시·프리징·수동 덤프 각각 20개입니다. 총 5GB에 이르기 전에도 오래된 파일이 정리됩니다. 최근 기록을 보호할 때는 합계가 5GB를 넘을 수 있습니다.
 
 [b]도움을 요청할 때[/b] 분석 결과에서 [b]질문용 상세 진단 데이터 복사[/b]를 누르세요. 보고서는 내 PC에 저장됩니다. 원본 덤프와 로그에는 경로, 사용자 이름, 세이브 이름이 남을 수 있으니 공유할 내용을 먼저 확인하세요.
 
