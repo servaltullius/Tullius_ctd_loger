@@ -398,6 +398,17 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
         ctx.papyrusCall->arguments + L".";
     }
     call.details += en ? L" The dump does not hold the argument values." : L" 인자 값은 덤프에 없습니다.";
+    if (const auto& callers = r.script_callers; !callers.mods.empty()) {
+      std::vector<std::wstring> rows;
+      for (const auto& mod : callers.mods) {
+        rows.push_back(mod.name + L" (" + JoinList(mod.scripts, 3, L", ") + L")");
+      }
+      call.details += (en ? L" Mods with scripts that call " : L" 이 함수를 호출하는 스크립트가 있는 모드(") + callers.function +
+        (en ? L", as installed at analysis time: " : L", 분석 시점에 설치된 파일 기준): ") + JoinList(rows, 8, L"; ") + L".";
+      if (callers.skipped || callers.limited || r.bsa_scan.skipped || r.bsa_scan.incomplete_folders) {
+        call.details += en ? L" Some files could not be checked." : L" 일부 파일은 확인하지 못했습니다.";
+      }
+    }
     r.evidence.push_back(std::move(call));
   }
 

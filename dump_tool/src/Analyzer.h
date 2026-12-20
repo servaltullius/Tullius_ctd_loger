@@ -73,7 +73,9 @@ struct DumpObject
   std::uint32_t form_id = 0;
   std::uint8_t form_type = 0;
   std::vector<std::wstring> source_files;  // plugin files, in load order
-  std::wstring name;  // TESFullName; a reference takes its base object's
+  // TESFullName; a reference takes its base object's. "DynamicArmor.ResetVariant"
+  // for a Papyrus native function (shared/SkyrimDiagNativeFunction.h).
+  std::wstring name;
   // For a reference: the base object it places (an NPC for a Character).
   bool has_base_object = false;
   std::wstring base_type_name;  // "TESNPC"
@@ -676,16 +678,34 @@ struct GpuDriverLog
   std::vector<GpuDriverEventRow> events;  // oldest first
 };
 
-struct ScriptEvidence
+// One pass over the scripts that win in the captured profile.
+struct ScriptScan
+{
+  std::size_t examined = 0;
+  std::size_t skipped = 0;
+  bool limited = false;
+};
+
+struct ScriptEvidence : ScriptScan
 {
   std::wstring file;
   BsaProvider provider;
-  std::size_t examined = 0;
-  std::size_t skipped = 0;
   std::size_t identifiers = 0;
   bool exact = false;
   bool ambiguous = false;
-  bool limited = false;
+};
+
+// Installed scripts, outside the faulting DLL's own mod, with code that calls
+// the native function. Any of them may have made the call.
+struct ScriptCallers : ScriptScan
+{
+  struct Mod
+  {
+    std::wstring name;
+    std::vector<std::wstring> scripts;
+  };
+  std::wstring function;
+  std::vector<Mod> mods;  // highest MO2 priority first
 };
 
 struct AnalysisResult
@@ -847,6 +867,7 @@ struct AnalysisResult
   };
   BsaScan bsa_scan;
   ScriptEvidence script_evidence;
+  ScriptCallers script_callers;
   std::vector<RegisterResource> register_resources;
   std::vector<ModuleBuild> matched_module_builds;
   std::vector<ModuleComparison> repeated_modules;

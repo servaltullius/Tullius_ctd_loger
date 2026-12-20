@@ -247,6 +247,113 @@ void TestRecordedEvidence()
   assert(!ec);
 }
 
+// Which installed scripts call a native function? A call instruction names the
+// function and the script that declares it.
+void TestScriptCallers()
+{
+  using namespace skydiag::dump_tool;
+  const auto root = MakeTempDir(L"pex_callers");
+  Mo2Index index;
+  index.profileDir = root;
+  index.modlistPath = root / "modlist.txt";
+  assert(WriteTextUtf8(index.modlistPath, "+Example", nullptr));
+  enum class Code { kNone, kStatic, kMember };
+  // A call uses strings[1] as the declaring script and strings[2] as the function.
+  const auto script = [&](const std::wstring& mod, const std::wstring& leaf, const std::vector<std::string>& strings, Code code) {
+    const auto dir = root / L"mods" / mod;
+    if (std::ranges::find(index.modNames, mod) == index.modNames.end()) {
+      index.modNames.push_back(mod);
+      index.modDirs.push_back(dir);
+    }
+    std::filesystem::create_directories(dir / L"scripts");
+    std::string data("\xfa\x57\xc0\xde", 4);
+    data.resize(22, '\0');
+    data.push_back('\0');
+    data.push_back(static_cast<char>(strings.size()));
+    for (const auto& s : strings) {
+      data.push_back(static_cast<char>(s.size() >> 8));
+      data.push_back(static_cast<char>(s.size()));
+      data += s;
+    }
+    if (code == Code::kStatic) data.append("\x19\x01\x00\x01\x01\x00\x02", 7);
+    if (code == Code::kMember) data.append("\x17\x01\x00\x02\x01\x00\x00", 7);
+    std::ofstream stream(dir / L"scripts" / leaf, std::ios::binary);
+    stream.write(data.data(), static_cast<std::streamsize>(data.size()));
+    assert(stream);
+  };
+  script(L"Patch", L"HT_Player.pex", { "HT_Player", "DYNAMICARMOR", "resetvariant" }, Code::kStatic);
+  script(L"Helmet Toggle", L"HT_Player.pex", { "HT_Player", "DynamicArmor", "ResetVariant" }, Code::kStatic);  // hidden by Patch
+  script(L"Helmet Toggle", L"HT_Follower.pex", { "HT_Follower", "DynamicArmor", "ResetVariant" }, Code::kStatic);
+  script(L"Unrelated", L"Other.pex", { "Other", "OtherArmor", "ResetVariant" }, Code::kStatic);
+  script(L"Unrelated", L"Uses.pex", { "Uses", "DynamicArmor", "ResetVariantOverride" }, Code::kStatic);
+  script(L"Unrelated", L"Text.pex", { "Text", "DynamicArmor", "ResetVariant" }, Code::kNone);
+  script(L"Unrelated", L"Member.pex", { "Member", "DynamicArmor", "Attach" }, Code::kMember);
+  script(L"Unrelated", L"NoType.pex", { "NoType", "Shield", "Attach" }, Code::kMember);
+  script(L"Armor Variants", L"DynamicArmor.pex", { "DynamicArmor", "ResetVariant" }, Code::kNone);
+  script(L"Armor Variants", L"Menu.pex", { "Menu", "DynamicArmor", "ResetVariant" }, Code::kStatic);
+  script(L"Data", L"Game.pex", { "Game", "DynamicArmor", "ResetVariant" }, Code::kStatic);
+
+  AnalysisResult r{};
+  r.exc_code = 0xC0000005u;
+  r.fault_module_filename = L"Armor.dll";
+  r.fault_module_path = L"C:\\MO2\\mods\\Armor Variants\\SKSE\\Plugins\\Armor.dll";
+  r.fault_instruction.verdict = "null_pointer";
+  r.fault_instruction.address_matches = true;
+  r.fault_instruction.base_register = "rdx";
+  r.stackwalk_primary_modules = { L"Armor.dll", L"Armor.dll", L"Armor.dll", L"SkyrimSE.exe" };
+  r.stackwalk_primary_frames = {
+    L"Armor.dll!Variant::Matches+0xf", L"Armor.dll!Manager::ResetVariant+0x1eb",
+    L"Armor.dll!RE::BSScript::NativeFunction<0,void __cdecl(RE::StaticFunctionTag *,RE::TESObjectARMO *),void,"
+    L"RE::StaticFunctionTag *,RE::TESObjectARMO *>::MarshallAndDispatch+0xac",
+    L"SkyrimSE.exe+0x143de05 (BSScript::NF_util::NativeFunctionBase::Call+0x205, ID 104651)"
+  };
+  const auto run = [&] {
+    r.script_callers = {};
+    TraceScriptEvidence(index, {}, {}, {}, r);
+    return r.script_callers;
+  };
+  const auto expected = [](const ScriptCallers& found) {
+    return found.function == L"ResetVariant" && found.mods.size() == 2 && found.mods[0].name == L"Patch" &&
+           found.mods[0].scripts == std::vector<std::wstring>{ L"HT_Player.pex" } && found.mods[1].name == L"Helmet Toggle" &&
+           found.mods[1].scripts == std::vector<std::wstring>{ L"HT_Follower.pex" };
+  };
+  // Only symbols name the function: the DLL's own mod tells who declares it.
+  auto found = run();
+  assert(expected(found) && found.examined == 10 && !found.limited && !found.skipped);
+  // plugins.txt is missing here, so scripts in BSAs could not be searched.
+  assert(r.bsa_scan.incomplete_folders);
+  // Windows ignores case in folder names. The dump and MO2 can differ.
+  r.fault_module_path = L"C:\\MO2\\mods\\ARMOR VARIANTS\\SKSE\\Plugins\\Armor.dll";
+  assert(expected(run()));
+  // No mod folder to learn that from, and no registered name: no guess.
+  const auto path = std::exchange(r.fault_module_path, L"C:\\Game\\Data\\SKSE\\Plugins\\Armor.dll");
+  assert(run().mods.empty());
+
+  // The registered name needs neither symbols nor the DLL's folder.
+  for (std::size_t i = 0; i < 3; ++i) r.stackwalk_primary_frames[i] = L"Armor.dll+0x10";
+  auto& object = r.dump_objects.emplace_back();
+  object.type_name = L"?$NativeFunction@$$A6AXPEAUStaticFunctionTag@RE@@PEAVTESObjectARMO@2@@ZX@RE";
+  object.module = L"Armor.dll";
+  object.name = L"DynamicArmor.ResetVariant";
+  found = run();
+  assert(found.mods.size() == 3 && found.mods[2].name == L"Armor Variants");  // its menu calls the function too
+  r.fault_module_path = path;
+  assert(expected(run()));
+
+  // A call on an object does not name the declaring script. The caller must
+  // mention it elsewhere.
+  object.type_name = L"?$NativeFunction@$$A6AXPEAVTESObjectARMO@RE@@PEAVActor@2@@ZX@RE";
+  object.name = L"DynamicArmor.Attach";
+  found = run();
+  assert(found.mods.size() == 1 && found.mods[0].scripts == std::vector<std::wstring>{ L"Member.pex" });
+
+  // Another crash does not read any script.
+  r.fault_instruction.verdict = "bad_pointer";
+  found = run();
+  assert(found.function.empty() && !found.examined);
+  std::filesystem::remove_all(root);
+}
+
 void TestScriptMatching()
 {
   using namespace skydiag::dump_tool;
@@ -989,6 +1096,7 @@ void TestLongPathHelpers()
 int main()
 {
   TestRecordedEvidence();
+  TestScriptCallers();
   TestScriptMatching();
   TestAtomicWriterSurvivesLegacyStaleTempCollision();
   TestDumpIdentityHashAndStorageKey();

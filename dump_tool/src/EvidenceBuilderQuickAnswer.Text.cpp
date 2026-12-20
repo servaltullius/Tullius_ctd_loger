@@ -754,16 +754,53 @@ void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool 
 
 std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCall& call, bool en)
 {
-  const auto scope = call.function.rfind(L"::");
-  const auto name = scope == std::wstring::npos ? call.function : call.function.substr(scope + 2);
+  auto name = PapyrusFunctionName(call);
+  if (!call.name.empty()) {
+    name = call.script + L"." + name;
+  } else if (!name.empty()) {
+    name.insert(0, en ? L"call path: " : L"호출 경로: ");
+  }
+  if (!name.empty()) {
+    name = L"(" + name + L")";
+  }
   return en
-    ? L"A Papyrus script called a function in " + r.fault_module_filename +
-      (name.empty() ? L"" : L" (call path: " + name + L")") +
+    ? L"A Papyrus script called a function in " + r.fault_module_filename + (name.empty() ? L"" : L" " + name) +
       L", and the crash occurred inside it while using an empty value. The script may have passed None."
-    : L"Papyrus 스크립트가 " + r.fault_module_filename + L"의 함수를 호출했고" +
-      (name.empty() ? L"" : L"(호출 경로: " + name + L")") + L", 그 안에서 빈 값을 사용하다가 오류가 났습니다. "
-      L"스크립트가 빈 값(None)을 넘겼을 수 있습니다.";
+    : L"Papyrus 스크립트가 " + r.fault_module_filename + L"의 함수를 호출했고" + name +
+      L", 그 안에서 빈 값을 사용하다가 오류가 났습니다. 스크립트가 빈 값(None)을 넘겼을 수 있습니다.";
 }
+
+namespace {
+
+// What to try for a crash inside a script call: the mods found to use the
+// function, or the kind of mod to look for when the search named none.
+std::wstring PapyrusCallAction(const AnalysisResult& r, const std::wstring& suspect, bool en)
+{
+  const auto& mods = r.script_callers.mods;
+  std::wstring text;
+  if (mods.empty()) {
+    text = en
+      ? L"Also check mods whose scripts use " + suspect + L", starting with those you recently added or updated."
+      : suspect + L"의 기능을 스크립트에서 쓰는 다른 모드도 확인하세요. 최근에 추가하거나 업데이트한 모드부터 보면 됩니다.";
+  } else if (mods.size() > 3) {
+    const auto count = std::to_wstring(mods.size());
+    text = en
+      ? L"The scripts of " + count + L" installed mods call this function. Check those you recently added or updated first."
+      : L"이 함수를 호출하는 스크립트가 들어 있는 모드가 " + count + L"개 있습니다. 최근에 추가하거나 업데이트한 모드부터 확인하세요.";
+  } else {
+    std::vector<std::wstring> names;
+    for (const auto& mod : mods) names.push_back(mod.name);
+    const auto list = JoinList(names, names.size(), L", ");
+    text = en
+      ? L"Check " + list + L" first. " + (mods.size() == 1 ? L"Its" : L"Their") + L" scripts call this function."
+      : L"이 함수를 호출하는 스크립트가 들어 있는 " + list + L"부터 확인하세요.";
+  }
+  return text + (en
+    ? L" If it came with a modlist, avoid disabling it blindly and share this report when asking for help."
+    : L" 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.");
+}
+
+}  // namespace
 
 QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
@@ -968,15 +1005,16 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
       if (SameFile(crash.suspect_file, r.fault_module_filename) &&
           (r.actionable_candidates.empty() || r.actionable_candidates.front().status_id != "conflicting")) {
         crash.case_id = "papyrus_call";
-        crash.action = en
-          ? L"Also check mods whose scripts use " + crash.suspect_mod + L", starting with those you recently added or "
-            L"updated. If it came with a modlist, avoid disabling it blindly and share this report when asking for help."
-          : crash.suspect_mod + L"의 기능을 스크립트에서 쓰는 다른 모드도 확인하세요. 최근에 추가하거나 업데이트한 "
-            L"모드부터 보면 됩니다. 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.";
+        crash.action = PapyrusCallAction(r, crash.suspect_mod, en);
         if (!crash.why_not_certain.empty()) {
           crash.why_not_certain = en
-            ? L"This mod may also have failed to find a value it needed. The dump does not hold the name of the script."
-            : L"이 모드가 필요한 값을 찾지 못했을 수도 있습니다. 호출한 스크립트의 이름은 덤프에 남지 않습니다.";
+            ? crash.suspect_mod + L" may also have failed to find a value it needed. The dump does not hold the name of the script."
+            : crash.suspect_mod + L" 쪽에서 필요한 값을 찾지 못했을 수도 있습니다. 호출한 스크립트의 이름은 덤프에 남지 않습니다.";
+          if (!r.script_callers.mods.empty()) {
+            crash.why_not_certain += en
+              ? L" The scripts that call the function were found among the installed files, so another one may have made this call."
+              : L" 이 함수를 호출하는 스크립트는 설치된 파일에서 찾은 것이라, 이번에 호출한 것은 다른 스크립트일 수 있습니다.";
+          }
         }
       }
     }
