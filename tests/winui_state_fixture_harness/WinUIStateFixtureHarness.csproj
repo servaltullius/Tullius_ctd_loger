@@ -27,6 +27,7 @@
     <Compile Include="..\..\dump_tool_winui\MainWindowViewModel.ShareText.cs" Link="MainWindowViewModel.ShareText.cs" />
     <Compile Include="..\..\dump_tool_winui\SummaryTriageStore.cs" Link="SummaryTriageStore.cs" />
     <Compile Include="..\..\dump_tool_winui\IniTextDecoder.cs" Link="IniTextDecoder.cs" />
+    <Compile Include="..\..\dump_tool_winui\HeadlessBootstrapLog.cs" Link="HeadlessBootstrapLog.cs" />
     <Compile Include="..\..\dump_tool_winui\SaveLoadHistoryFingerprint.cs" Link="SaveLoadHistoryFingerprint.cs" />
   </ItemGroup>
 </Project>
