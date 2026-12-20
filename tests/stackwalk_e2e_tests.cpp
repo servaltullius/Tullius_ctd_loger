@@ -206,6 +206,27 @@ std::size_t FindFrame(const std::vector<std::wstring>& frames, const wchar_t* na
   return frames.size();
 }
 
+// This executable, as a dump's module list would describe it.
+skydiag::dump_tool::minidump::ModuleInfo OwnModule()
+{
+  const HMODULE self = GetModuleHandleW(nullptr);
+  MODULEINFO info{};
+  Require(GetModuleInformation(GetCurrentProcess(), self, &info, sizeof(info)) != 0, "GetModuleInformation failed");
+  wchar_t path[MAX_PATH]{};
+  Require(GetModuleFileNameW(self, path, MAX_PATH) != 0, "GetModuleFileNameW failed");
+  const auto* view = reinterpret_cast<const std::uint8_t*>(self);
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(view);
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(view + dos->e_lfanew);
+
+  skydiag::dump_tool::minidump::ModuleInfo module{};
+  module.base = reinterpret_cast<std::uint64_t>(info.lpBaseOfDll);
+  module.end = module.base + info.SizeOfImage;
+  module.time_date_stamp = nt->FileHeader.TimeDateStamp;
+  module.path = path;
+  module.filename = std::filesystem::path(path).filename().wstring();
+  return module;
+}
+
 // A dump of a thread parked three calls deep must unwind through every caller
 // rather than stopping at the wait syscall or guessing stack slots.
 void TestFormalStackwalkUnwindsRealCallerChain()
@@ -405,20 +426,7 @@ void TestLocalImageRejectsNonCodeReturnAddresses()
 {
   static const char kReadOnlyData[] = "skydiag stackwalk rdata probe";
 
-  const HMODULE self = GetModuleHandleW(nullptr);
-  MODULEINFO info{};
-  Require(GetModuleInformation(GetCurrentProcess(), self, &info, sizeof(info)) != 0, "GetModuleInformation failed");
-  wchar_t path[MAX_PATH]{};
-  Require(GetModuleFileNameW(self, path, MAX_PATH) != 0, "GetModuleFileNameW failed");
-  const auto* view = reinterpret_cast<const std::uint8_t*>(self);
-  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(view);
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(view + dos->e_lfanew);
-
-  std::vector<skydiag::dump_tool::minidump::ModuleInfo> modules(1);
-  modules[0].base = reinterpret_cast<std::uint64_t>(info.lpBaseOfDll);
-  modules[0].end = modules[0].base + info.SizeOfImage;
-  modules[0].time_date_stamp = nt->FileHeader.TimeDateStamp;
-  modules[0].path = path;
+  const std::vector<skydiag::dump_tool::minidump::ModuleInfo> modules{ OwnModule() };
 
   const skydiag::dump_tool::internal::stackwalk_internal::LocalImageMemory images(modules);
   Require(
@@ -438,19 +446,7 @@ void TestLocalImageRejectsNonCodeReturnAddresses()
 // memory (the game's code is encrypted in its local file).
 void TestPartialDumpReadIsCompletedFromTheLocalImage()
 {
-  const HMODULE self = GetModuleHandleW(nullptr);
-  MODULEINFO info{};
-  Require(GetModuleInformation(GetCurrentProcess(), self, &info, sizeof(info)) != 0, "GetModuleInformation failed");
-  wchar_t path[MAX_PATH]{};
-  Require(GetModuleFileNameW(self, path, MAX_PATH) != 0, "GetModuleFileNameW failed");
-  const auto* view = reinterpret_cast<const std::uint8_t*>(self);
-  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(view);
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(view + dos->e_lfanew);
-  std::vector<skydiag::dump_tool::minidump::ModuleInfo> modules(1);
-  modules[0].base = reinterpret_cast<std::uint64_t>(info.lpBaseOfDll);
-  modules[0].end = modules[0].base + info.SizeOfImage;
-  modules[0].time_date_stamp = nt->FileHeader.TimeDateStamp;
-  modules[0].path = path;
+  const std::vector<skydiag::dump_tool::minidump::ModuleInfo> modules{ OwnModule() };
 
   namespace sw = skydiag::dump_tool::internal::stackwalk_internal;
   const sw::LocalImageMemory images(modules);
@@ -475,6 +471,46 @@ void TestPartialDumpReadIsCompletedFromTheLocalImage()
 
   got = 0;
   Require(mem.ReadDump(code, out, sizeof(out), got) && got == sizeof(dumpBytes), "ReadDump reads the dump alone");
+}
+
+// A module of the dump can have the base address of a DLL loaded in the
+// analyzer itself: Windows picks new addresses at every boot. Its functions
+// must still be named from its own file, wherever it was loaded.
+void TestModuleNamesDoNotComeFromTheAnalyzersOwnDlls()
+{
+  namespace dt = skydiag::dump_tool;
+  const auto own = OwnModule();
+  const auto rva = reinterpret_cast<std::uint64_t>(&DeepFrameB) - own.base;
+  const auto nameWhenLoadedAt = [&](std::uint64_t base) {
+    std::vector<dt::minidump::ModuleInfo> modules{ own };
+    modules[0].base = base;
+    modules[0].end = base + (own.end - own.base);
+    const dt::internal::stackwalk_internal::SymSession session(modules, false);
+    alignas(SYMBOL_INFOW) unsigned char buffer[sizeof(SYMBOL_INFOW) + MAX_SYM_NAME * sizeof(wchar_t)]{};
+    auto* symbol = reinterpret_cast<SYMBOL_INFOW*>(buffer);
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFOW);
+    symbol->MaxNameLen = MAX_SYM_NAME;
+    return SymFromAddrW(session.process, base + rva, nullptr, symbol) ? std::wstring(symbol->Name) : std::wstring{};
+  };
+
+  constexpr std::uint64_t kUnusedAddress = 0x100000000000ull;
+  const auto expected = nameWhenLoadedAt(kUnusedAddress);
+  Require(expected.find(L"DeepFrameB") != std::wstring::npos, "the function has its name at an unused address");
+
+  HMODULE loaded[512]{};
+  DWORD bytes = 0;
+  Require(EnumProcessModules(GetCurrentProcess(), loaded, sizeof(loaded), &bytes) != 0, "EnumProcessModules failed");
+  const std::size_t count = std::min<std::size_t>(bytes / sizeof(HMODULE), std::size(loaded));
+  Require(count > 1, "the process has other DLLs loaded");
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto name = nameWhenLoadedAt(reinterpret_cast<std::uint64_t>(loaded[i]));
+    if (name != expected) {
+      wchar_t dll[MAX_PATH]{};
+      GetModuleFileNameW(loaded[i], dll, MAX_PATH);
+      std::fprintf(stderr, "at the base of %ls: %ls, expected %ls\n", dll, name.c_str(), expected.c_str());
+    }
+    Require(name == expected, "a DLL of the analyzer must not name the dump's module");
+  }
 }
 
 // FindFunctionStart names a frame only by the exact start of its function.
@@ -847,6 +883,7 @@ int main()
     TestFindFunctionStartFollowsChainedEntries();
     TestLocalImageRejectsNonCodeReturnAddresses();
     TestPartialDumpReadIsCompletedFromTheLocalImage();
+    TestModuleNamesDoNotComeFromTheAnalyzersOwnDlls();
     TestFormalStackwalkUnwindsRealCallerChain();
     TestThreadDumpPairingNamesNoSuspects();
     return 0;
