@@ -1,4 +1,5 @@
 #include "AnalyzerInternals.h"
+#include "PapyrusCall.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -108,24 +109,24 @@ std::wstring FormatSymbolizedFrame(
   return frame;
 }
 
+// pcs.size() when no frame is a plugin's.
+std::size_t FirstPluginFrame(const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs)
+{
+  for (std::size_t i = 0; i < pcs.size(); i++) {
+    const auto mi = FindModuleIndexForAddress(modules, pcs[i]);
+    if (mi && !modules[*mi].is_systemish && !modules[*mi].is_game_exe) {
+      return i;
+    }
+  }
+  return pcs.size();
+}
+
 std::pair<std::size_t, std::size_t> SelectCallstackFrameRange(
   const std::vector<ModuleInfo>& modules,
   const std::vector<std::uint64_t>& pcs,
   std::size_t maxFrames)
 {
-  std::size_t firstNonSystem = pcs.size();
-  for (std::size_t i = 0; i < pcs.size(); i++) {
-    const auto mi = FindModuleIndexForAddress(modules, pcs[i]);
-    if (!mi) {
-      continue;
-    }
-    const auto& m = modules[*mi];
-    if (!m.is_systemish && !m.is_game_exe) {
-      firstNonSystem = i;
-      break;
-    }
-  }
-
+  const std::size_t firstNonSystem = FirstPluginFrame(modules, pcs);
   const std::size_t start = (firstNonSystem != pcs.size() && firstNonSystem > 2) ? (firstNonSystem - 2) : 0;
   return { start, std::min<std::size_t>(pcs.size(), start + maxFrames) };
 }
@@ -205,23 +206,45 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
 
 std::vector<CrashBucketFrame> BuildCanonicalCallstackFrames(
   const std::vector<ModuleInfo>& modules,
-  const std::vector<std::uint64_t>& pcs,
-  std::size_t maxFrames)
+  std::vector<std::uint64_t> pcs,
+  std::size_t maxFrames,
+  const std::vector<std::wstring>& frameLabels)
 {
   std::vector<CrashBucketFrame> out;
   if (pcs.empty() || maxFrames == 0) {
     return out;
   }
-
-  const auto [start, end] = SelectCallstackFrameRange(modules, pcs, maxFrames);
-  out.reserve(end - start);
-  for (std::size_t i = start; i < end; i++) {
-    const auto moduleIndex = FindModuleIndexForAddress(modules, pcs[i]);
-    if (!moduleIndex) {
-      continue;
+  // How the script engine came to call a native function differs between
+  // captures of one crash and does not name the script, so the key ends there.
+  bool scriptCall = false;
+  for (std::size_t i = 0; i < pcs.size() && i < frameLabels.size(); ++i) {
+    if (frameLabels[i].starts_with(internal::kPapyrusNativeCallLabel)) {
+      pcs.resize(i + 1);
+      scriptCall = true;
+      break;
     }
-    const auto& module = modules[*moduleIndex];
-    out.push_back({ module.filename, pcs[i] - module.base });
+  }
+
+  const auto add = [&](std::size_t i) {
+    if (const auto moduleIndex = FindModuleIndexForAddress(modules, pcs[i])) {
+      const auto& module = modules[*moduleIndex];
+      out.push_back({ module.filename, pcs[i] - module.base });
+    }
+  };
+  constexpr std::size_t kBucketFrames = 6;
+  const auto [start, end] = SelectCallstackFrameRange(modules, pcs, maxFrames);
+  std::size_t next = start;
+  for (; next < end && out.size() < kBucketFrames; next++) {
+    add(next);
+  }
+  // Many functions of the game share its deep code. With no plugin frame to
+  // tell such crashes apart, add the function the script called: the last
+  // frames are that function, the method that unpacks its arguments, and the
+  // engine's call.
+  if (scriptCall && FirstPluginFrame(modules, pcs) == pcs.size()) {
+    for (std::size_t i = std::max(next, pcs.size() - std::min<std::size_t>(pcs.size(), 3u)); i < pcs.size(); i++) {
+      add(i);
+    }
   }
   return out;
 }
