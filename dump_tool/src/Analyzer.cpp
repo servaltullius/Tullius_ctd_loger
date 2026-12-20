@@ -16,6 +16,7 @@
 #include "DumpIdentity.h"
 #include "AnalyzerInternals.h"
 #include "AnalyzerInternalsStackwalkPriv.h"
+#include "PapyrusCall.h"
 #include "ScriptEvidence.h"
 #include "RecordedCrashLogger.h"
 #include "MinidumpUtil.h"
@@ -1373,7 +1374,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
   internal::DetectSlowShutdown(hangLike, out);
   const auto traceArchives = [&](std::string_view stack = {}) {
     if (!mo2Index || (out.register_resources.empty() && out.resources.empty() &&
-                      out.recent_scripts.empty() && stack.empty())) return;
+                      out.recent_scripts.empty() && stack.empty() && !internal::FindPapyrusNativeCall(out))) return;
     RunOptionalStep(L"MO2 archive members", out, [&] {
       std::filesystem::path gameDir;
       for (const auto& m : allModules) {

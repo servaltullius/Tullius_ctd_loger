@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "SkyrimDiagExtraData.h"
+#include "SkyrimDiagNativeFunction.h"
 #include "SkyrimDiagPackage.h"
 #include "SkyrimDiagRtti.h"
 
@@ -328,6 +329,41 @@ std::uint64_t PutClass(FakeMemory& m, std::uint32_t block, const std::vector<std
   return kModule + vtable;
 }
 
+// shared/SkyrimDiagNativeFunction.h: the names scripts call a function by.
+void TestNativeFunctionNames()
+{
+  namespace nf = skydiag::native_function;
+  auto m = MakeCharacter();
+  constexpr std::uint64_t kFunction = 0x2A000010000ull;
+  constexpr std::uint64_t kName = 0x2A000011000ull;
+  constexpr std::uint64_t kScript = 0x2A000012000ull;
+  const auto text = [](FakeMemory& memory, std::uint64_t address, std::string_view value) {
+    for (std::size_t i = 0; i <= value.size(); ++i) {
+      memory.PutValue<char>(address + i, i < value.size() ? value[i] : 0);
+    }
+  };
+  m.PutValue(kFunction, PutClass(m, 0x10000, { ".?AV?$NativeFunction@$$A6AXPEAUStaticFunctionTag@RE@@@ZX@RE@@", ".?AVIFunction@@" }));
+  m.PutValue(kFunction + 0x10, kName);
+  m.PutValue(kFunction + 0x18, kScript);
+  text(m, kName, "ResetVariant");
+  text(m, kScript, "DynamicArmor");
+  const auto object = ReadObject(m, kFunction);
+  assert(object && nf::IsNativeFunction(*object) && !nf::IsNativeFunction(*ReadObject(m, kObject)));
+  const auto names = nf::ReadNames(m, kFunction);
+  assert(names && names->function == "ResetVariant" && names->script == "DynamicArmor");
+
+  // One name alone, or text that is no identifier, is not believed.
+  auto partial = m;
+  partial.Erase(kScript, 1);
+  assert(!nf::ReadNames(partial, kFunction));
+  auto other = m;
+  text(other, kName, "Reset Variant");
+  assert(!nf::ReadNames(other, kFunction));
+  other = m;
+  other.PutValue<std::uint64_t>(kFunction + 0x10, 0);
+  assert(!nf::ReadNames(other, kFunction));
+}
+
 // shared/SkyrimDiagPackage.h: a package the game made at run time, its
 // custom data, the package it was made from and its data entries.
 void TestPackageLinks()
@@ -488,6 +524,7 @@ int main()
   TestNonFormClass();
   TestNames();
   TestUndecorate();
+  TestNativeFunctionNames();
   TestPackageLinks();
   TestLeveledOriginal();
   TestReadCStringRespectsMaxBytes();

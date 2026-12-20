@@ -255,9 +255,9 @@ BsaScan TraceBsaProviders(const Mo2Index& index, const fs::path& gameDir, const 
   const auto game = gameDir.empty() || IsLink(gameDir) ? fs::path{} : gameDir;
   if (game.empty() && !gameDir.empty()) scan.incomplete_folders = true;
   auto pending = ActiveArchives(index.profileDir, game);
-  if (pending.empty() && !scripts) {
+  if (pending.empty()) {
     scan.incomplete_folders = true;
-    return scan;
+    if (!scripts) return scan;
   }
 
   struct Archive {

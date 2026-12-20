@@ -13,6 +13,7 @@
 #include "CrashLoggerParseCore.h"
 #include "SkyrimDiagExtraData.h"
 #include "SkyrimDiagFormMap.h"
+#include "SkyrimDiagNativeFunction.h"
 #include "SkyrimDiagPackage.h"
 #include "SkyrimDiagRtti.h"
 #include "Utf.h"
@@ -208,6 +209,11 @@ DumpObject MakeDumpObject(
   }
   if (skydiag::package::IsPackage(info)) {
     ReadPackageInto(read, info.complete_object, object);
+  }
+  if (skydiag::native_function::IsNativeFunction(info)) {
+    if (const auto names = skydiag::native_function::ReadNames(read, info.complete_object)) {
+      object.name = Utf8ToWide(names->script + "." + names->function);
+    }
   }
   return object;
 }
