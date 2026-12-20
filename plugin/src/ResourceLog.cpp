@@ -108,6 +108,29 @@ void NoteResourceOpen(std::string_view pathUtf8) noexcept
     return;
   }
 
+  // Record successful loose script opens independently. Script bursts
+  // during startup must never displace or throttle meshes and animations.
+  if (ToLowerAscii(pathUtf8.back()) == 'x' && ToLowerAscii(pathUtf8[pathUtf8.size() - 2]) == 'e') {
+    auto& scripts = reinterpret_cast<skydiag::ExtendedLayout*>(shm)->scripts;
+    if (scripts.magic != skydiag::kScriptTraceMagic || normLen >= sizeof(norm) - 1) return;
+    auto* cursor = reinterpret_cast<volatile LONG*>(&scripts.write_index);
+    const auto idx = static_cast<std::uint32_t>(InterlockedIncrement(cursor)) - 1u;
+    auto& entry = scripts.entries[idx % skydiag::kScriptCapacity];
+    auto* seq = reinterpret_cast<volatile LONG*>(&entry.seq);
+    const auto prior = entry.seq;
+    const auto committed = idx * 2u;
+    const auto pending = committed | 1u;
+    if ((prior & 1u) || static_cast<std::uint32_t>(scripts.write_index - idx) > skydiag::kScriptCapacity ||
+        InterlockedCompareExchange(seq, static_cast<LONG>(pending), static_cast<LONG>(prior)) !=
+          static_cast<LONG>(prior)) return;
+    entry.tid = GetCurrentThreadId();
+    entry.qpc = QpcNow();
+    entry.path_hash = h;
+    std::memcpy(entry.path_utf8, norm, sizeof(norm));
+    InterlockedExchange(seq, static_cast<LONG>(committed));
+    return;
+  }
+
   // Dedup adjacent duplicates (best-effort) before the throttle: a file the
   // game reopens in a loop is never recorded twice anyway, and counting it
   // raised the sampling divisor until new files right before a crash were

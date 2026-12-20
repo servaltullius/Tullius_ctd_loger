@@ -9,6 +9,9 @@
   <ItemGroup>
     <Compile Include="..\..\dump_tool_winui\AnalysisSummary.cs" Link="AnalysisSummary.cs" />
     <Compile Include="..\..\dump_tool_winui\AnalysisSummary.Parsing.cs" Link="AnalysisSummary.Parsing.cs" />
+    <Compile Include="..\..\dump_tool_winui\AnalysisSummary.CandidateRows.cs" Link="AnalysisSummary.CandidateRows.cs" />
+    <Compile Include="..\..\dump_tool_winui\AnalysisFiles.cs" Link="AnalysisFiles.cs" />
+    <Compile Include="..\..\dump_tool_winui\AnalysisInputs.cs" Link="AnalysisInputs.cs" />
     <Compile Include="..\..\dump_tool_winui\ViewerJson.cs" Link="ViewerJson.cs" />
     <Compile Include="..\..\dump_tool_winui\DumpIdentityContract.cs" Link="DumpIdentityContract.cs" />
     <Compile Include="..\..\dump_tool_winui\AtomicFile.cs" Link="AtomicFile.cs" />

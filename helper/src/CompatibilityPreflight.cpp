@@ -611,10 +611,10 @@ void WritePreflightJson(
   };
 
   const auto preflightPath = outBase / L"SkyrimDiag_Preflight.json";
-  WriteTextFileUtf8(preflightPath, DumpJsonForFile(out));
+  const bool written = WriteTextFileUtf8(preflightPath, DumpJsonForFile(out));
   AppendLogLine(
     outBase,
-    L"Compatibility preflight written: " + preflightPath.wstring() +
+    (written ? L"Compatibility preflight written: " : L"Compatibility preflight write failed: ") + preflightPath.wstring() +
       L" (warn=" + std::to_wstring(warnCount) + L", error=" + std::to_wstring(errorCount) + L")");
 }
 

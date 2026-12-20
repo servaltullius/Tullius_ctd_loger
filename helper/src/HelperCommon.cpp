@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cctype>
 #include <ctime>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
@@ -105,6 +106,72 @@ std::wstring Timestamp(const SYSTEMTIME& st)
     st.wSecond,
     st.wMilliseconds);
   return buf;
+}
+
+std::wstring AvailableCaptureTimestamp(
+  const std::filesystem::path& dir, std::wstring_view prefix, const std::wstring& proposed, std::wstring_view variant)
+{
+  const auto occupied = [&](const std::wstring& ts) {
+    const std::wstring stem = std::wstring(prefix) + ts + std::wstring(variant);
+    for (const auto suffix : {L".dmp", L".dmp.partial", L"_HelperLog.txt", L"_SkyrimDiagSummary.json",
+                              L"_SkyrimDiagReport.txt", L"_SkyrimDiagBlackbox.jsonl", L"_SkyrimDiagWct.json",
+                              L"_GpuDriverEvents.json", L"_PluginScan.json", L".etl"}) {
+      if (IsRegularFileForIo(dir / (stem + suffix))) {
+        return true;
+      }
+    }
+    if (!variant.empty()) {
+      return IsRegularFileForIo(dir / (L"SkyrimDiag_Incident_CrashRecapture_" + ts + L".json"));
+    }
+    if (prefix == L"SkyrimDiag_Crash_" &&
+        (IsRegularFileForIo(dir / (L"SkyrimDiag_Released_" + ts + L".dmp")) ||
+         IsRegularFileForIo(dir / (L"SkyrimDiag_Released_" + ts + L".dmp.partial")) ||
+         IsRegularFileForIo(dir / (L"SkyrimDiag_Incident_CrashRecapture_" + ts + L".json")) ||
+         IsRegularFileForIo(dir / (stem + L"_Richer.dmp")) || IsRegularFileForIo(dir / (stem + L"_Full.dmp")))) {
+      return true;
+    }
+    if ((prefix == L"SkyrimDiag_Hang_" && IsRegularFileForIo(dir / (L"SkyrimDiag_WCT_" + ts + L".json"))) ||
+        (prefix == L"SkyrimDiag_Manual_" && IsRegularFileForIo(dir / (L"SkyrimDiag_WCT_Manual_" + ts + L".json")))) {
+      return true;
+    }
+    // A dump may have been moved while its capture record was retained.
+    // Do not attach a new session to those artifacts or overwrite the record.
+    constexpr std::wstring_view root = L"SkyrimDiag_";
+    if (prefix.starts_with(root)) {
+      const auto kind = std::wstring(prefix.substr(root.size()));
+      if (IsRegularFileForIo(dir / (L"SkyrimDiag_Incident_" + kind + ts + L".json"))) return true;
+    }
+    return false;
+  };
+  if (!occupied(proposed)) {
+    return proposed;
+  }
+
+  // Preserve the existing timestamp grammar (including across midnight).
+  SYSTEMTIME time{};
+  FILETIME fileTime{};
+  if (swscanf_s(proposed.c_str(), L"%4hu%2hu%2hu_%2hu%2hu%2hu_%3hu",
+                &time.wYear, &time.wMonth, &time.wDay, &time.wHour, &time.wMinute, &time.wSecond,
+                &time.wMilliseconds) < 6 || !SystemTimeToFileTime(&time, &fileTime)) {
+    return Timestamp();
+  }
+  ULARGE_INTEGER ticks{};
+  ticks.HighPart = fileTime.dwHighDateTime;
+  ticks.LowPart = fileTime.dwLowDateTime;
+  for (int i = 0; i < 128; ++i) {
+    ticks.QuadPart += 10'000;
+    fileTime = {ticks.LowPart, ticks.HighPart};
+    if (!FileTimeToSystemTime(&fileTime, &time)) {
+      break;
+    }
+    const auto next = Timestamp(time);
+    if (!occupied(next)) {
+      return next;
+    }
+  }
+  // An exceptionally busy folder is still protected by CREATE_NEW and the
+  // final non-replacing move.
+  return Timestamp();
 }
 
 bool PrepareWritableOutputDir(const std::filesystem::path& dir, std::wstring* err)

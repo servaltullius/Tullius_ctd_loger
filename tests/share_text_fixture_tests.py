@@ -500,6 +500,24 @@ def _run_harness_on_modified(base_name: str, modify, mode: str) -> str:
         return _run_harness_on(path, mode)
 
 
+def test_recapture_display_requires_a_confirmed_output() -> None:
+    def render(mode="recapture", **fields):
+        def apply(summary):
+            summary["incident"] = {"recapture_evaluation": fields}
+        return _run_harness_on_modified("frame_first_summary.json", apply, mode)
+
+    assert render(status="skipped", status_reason="disabled") == ""
+    assert "not confirmed" in render(triggered=True, target_profile="crash_richer")
+    assert "not confirmed" in render(status="written", written=True, dump=r"C:\private\bad.dmp")
+    assert "자동 재수집을 지원하지" in render("recapture-ko", status="skipped",
+                                          status_reason="freeze_recapture_unsupported")
+    failure = render("recapture-ko", status="failed", status_reason="dump_write_failed", win32_error=112,
+                     dump="misleading.dmp", triggered=True)
+    assert "실패" in failure and "Win32 112" in failure and "misleading" not in failure, failure
+    success = render(status="written", written=True, dump="Crash_Richer.dmp")
+    assert "saved" in success and "Crash_Richer.dmp" in success, success
+
+
 def test_ambiguous_crash_logger_log_names_no_mod() -> None:
     # A log that may be another crash's names no culprit (the analyzer's
     # FirstCulpritObjectRef); its refs were still shown as "Referenced mod".
@@ -577,6 +595,238 @@ def test_ambiguous_crash_logger_is_marked_in_detailed_diagnostics() -> None:
     actual = _run_harness(fixture, "detailed-diagnostics-ko")
     assert "## Crash Logger 참조(다른 크래시의 로그일 수 있음)" in actual.splitlines(), actual
     assert "ExampleRef.esp" in actual and "ExampleFrame.dll" in actual, actual
+
+
+def test_other_process_log_is_excluded_from_candidates_and_sharing() -> None:
+    def mismatch(summary: dict) -> None:
+        summary["crash_logger"].update(log_path="crash-other.log", process_id=786)
+        summary["pid"] = 785
+        summary["crash_logger"]["pairing"]["process_mismatch"] = True
+        summary["suspects"] = [{"module_filename": "FromDump.dll", "confidence": "Low"}]
+
+    fixture = "ambiguous_crash_logger_summary.json"
+    for mode in ("suspect-list", "plain-leads", "community", "clipboard", "mod-name",
+                 "classification", "groups", "log-path", "detailed-diagnostics", "detailed-diagnostics-ko"):
+        text = _run_harness_on_modified(fixture, mismatch, mode)
+        assert "ExampleRef.esp" not in text and "ExampleFrame.dll" not in text, (mode, text)
+        if mode in ("suspect-list", "plain-leads", "community", "clipboard"):
+            assert "FromDump.dll" in text, (mode, text)
+        if mode == "log-path":
+            assert text == "", text
+        if mode.startswith("detailed-diagnostics"):
+            assert ("PID 불일치" if mode.endswith("-ko") else "PID mismatch") in text, text
+
+    # The viewer can be handed an old report alongside an updated summary.
+    for mode in ("legacy-report", "legacy-report-ko"):
+        text = _run_harness_on_modified(fixture, mismatch, mode)
+        assert "ExampleRef.esp" not in text and "ExampleFrame.dll" not in text, text
+        assert "FromDump.dll" in text, text
+        assert ("PID 불일치" if mode.endswith("-ko") else "PID mismatch") in text, text
+        assert "Old report" in _run_harness(fixture, mode)
+
+    # The explicit exclusion takes precedence even when 'ambiguous' is missing.
+    def mismatch_only(summary: dict) -> None:
+        summary["crash_logger"]["pairing"] = {"process_mismatch": True}
+
+    assert _run_harness_on_modified(fixture, mismatch_only, "plain-leads") == ""
+    assert "ExampleFrame.dll" not in _run_harness_on_modified(fixture, mismatch_only, "community")
+
+
+def test_ambiguous_crash_logger_plain_leads_keep_the_warning() -> None:
+    for mode, warning in (("plain-leads", "log may be another crash's"),
+                          ("plain-leads-ko", "다른 크래시의 로그일 수 있어")):
+        text = _run_harness("ambiguous_crash_logger_summary.json", mode)
+        assert "ExampleRef.esp" in text and warning in text.split("] ")[-1], text
+        paired = _run_harness("paired_crash_logger_summary.json", mode)
+        assert "ExampleRef.esp" in paired and warning not in paired, paired
+
+
+def test_conflicting_reports_exclude_log_evidence_without_claiming_a_pid_mismatch() -> None:
+    for flag in ("conflicting_reports", "evidence_excluded"):
+        def excluded(summary: dict) -> None:
+            summary["crash_logger"]["pairing"] = {flag: True}
+            summary["crash_logger"]["log_path"] = "crash-conflict.txt"
+            summary["suspects"] = [{"module_filename": "FromDump.dll", "confidence": "Low"}]
+            summary["candidate_rows"] = [{"kind": "object_ref", "index": 0}, {"kind": "suspect", "index": 0}]
+
+        fixture = "paired_crash_logger_summary.json"
+        assert _run_harness_on_modified(fixture, excluded, "log-path") == ""
+        assert json.loads(_run_harness_on_modified(fixture, excluded, "candidate-rows")) == [
+            {"kind": "suspect", "index": 0}]
+        for mode in ("plain-leads", "community", "clipboard", "legacy-report", "legacy-report-ko"):
+            text = _run_harness_on_modified(fixture, excluded, mode)
+            assert "FromDump.dll" in text and "ExampleRef.esp" not in text and "ExampleFrame.dll" not in text, text
+            assert "PID" not in text and "Old report" not in text, text
+            if mode.startswith("legacy-report"):
+                assert ("분석에서 제외" if mode.endswith("-ko") else "evidence excluded") in text, text
+
+
+def test_location_and_uncertain_references_never_name_the_primary_mod() -> None:
+    fixture = "paired_crash_logger_summary.json"
+
+    def locations(summary: dict) -> None:
+        refs = [{"esp_name": f"Place{i}.esp", "best_object_type": kind}
+                for i, kind in enumerate(("TESObjectCELL*", "TESWorldSpace", " BGSLocation *", "TESRegion**"))]
+        summary["crash_logger"] = {"object_refs": refs}
+        summary["candidate_rows"] = [{"kind": "object_ref", "index": i} for i in range(len(refs))]
+
+    def paired(summary: dict) -> None:
+        locations(summary)
+        summary["crash_logger"]["object_refs"].append({"esp_name": "NPC.esp", "best_object_type": "TESNPC*"})
+        summary["candidate_rows"].append({"kind": "object_ref", "index": 4})
+
+    def uncertain(summary: dict) -> None:
+        paired(summary)
+        summary["crash_logger"]["pairing"] = {"ambiguous": True}
+
+    for mode in ("mod-name", "classification", "community"):
+        for modify in (locations, uncertain):
+            text = _run_harness_on_modified(fixture, modify, mode)
+            assert ".esp" not in text, (mode, text)
+        text = _run_harness_on_modified(fixture, paired, mode)
+        assert "NPC.esp" in text and "Place" not in text, (mode, text)
+    warning = _run_harness_on_modified(fixture, uncertain, "clipboard")
+    assert "CrashLogger referenced mods (log may be another crash's): NPC.esp" in warning, warning
+    assert "Inferred mod:" not in warning and "Referenced mod:" not in warning, warning
+
+
+def test_candidate_rows_select_and_order_the_viewer_and_share_text() -> None:
+    def reordered(summary: dict) -> None:
+        summary["actionable_candidates"] = [
+            {"status_id": "related", "module_filename": name, "confidence": "Medium"}
+            for name in ("Omitted.dll", "Later.dll", "First.dll")
+        ]
+        summary["suspects"] = [{"module_filename": "RawOnly.dll"}]
+        summary["candidate_rows"] = [{"kind": "actionable", "index": i} for i in (2, 1)]
+
+    fixture = "paired_crash_logger_summary.json"
+    for mode in ("plain-leads", "suspect-list", "community", "clipboard", "groups", "mod-name"):
+        text = _run_harness_on_modified(fixture, reordered, mode)
+        assert "First.dll" in text, (mode, text)
+        assert all(s not in text for s in ("Omitted.dll", "RawOnly.dll", "ExampleFrame.dll", "ExampleRef.esp")), (mode, text)
+        if mode in ("plain-leads", "suspect-list"):
+            assert text.index("First.dll") < text.index("Later.dll"), text
+    raw = _run_harness_on_modified(fixture, reordered, "detailed-diagnostics")
+    assert "Omitted.dll" in raw and "RawOnly.dll" in raw, raw
+
+    def no_candidates(summary: dict) -> None:
+        reordered(summary)
+        summary["candidate_rows"] = []
+
+    for mode in ("plain-leads", "suspect-list", "community", "clipboard", "classification"):
+        text = _run_harness_on_modified(fixture, no_candidates, mode)
+        assert ".dll" not in text and ".esp" not in text, (mode, text)
+
+
+def test_candidate_rows_preserve_source_indices_and_reject_invalid_rows() -> None:
+    fixture = "freeze_scan_esp_reference_summary.json"
+
+    def named(summary: dict) -> None:
+        summary["quick_answer"].update(case="lock_owner", suspect_file="Owner.dll", likelihood="medium")
+        summary["suspects"] = [None, {"module_filename": "Bystander.dll"}, {"module_filename": "OWNER.dll"}]
+        summary["crash_logger"]["object_refs"] = [
+            {"esp_name": "Location.esp", "best_object_type": " BGSLocation * "},
+            {"esp_name": "Region.esp", "best_object_type": "tesREGION**"},
+            {"esp_name": " "},
+            {"esp_name": "Data.esp", "best_object_type": "BGSLocationRefType*"},
+        ]
+
+    rows = [{"kind": "freeze_module", "index": 2}, {"kind": "object_ref", "index": 3},
+            {"kind": "suspect", "index": 1}]
+    assert json.loads(_run_harness_on_modified(fixture, named, "candidate-rows")) == rows
+
+    def selected(summary: dict) -> None:
+        named(summary)
+        summary["candidate_rows"] = [
+            False, None, {}, {"kind": "unknown", "index": 1}, {"kind": "suspect", "index": False},
+            {"kind": "suspect", "index": "1"}, {"kind": "suspect", "index": -1},
+            {"kind": "suspect", "index": 0}, {"kind": "freeze_module", "index": 1},
+            {"kind": "object_ref", "index": 0}, {"kind": "object_ref", "index": 2},
+            {"kind": "object_ref", "index": 4}, *rows[:2], {"kind": "stack_context", "index": 1},
+        ]
+
+    assert json.loads(_run_harness_on_modified(fixture, selected, "candidate-rows")) == [
+        *rows[:2], {"kind": "stack_context", "index": 1}]
+    text = _run_harness_on_modified(fixture, selected, "suspect-list")
+    assert text.splitlines() == ["Medium: OWNER.dll", "ESP ref (low): Data.esp", "Not a candidate: Bystander.dll"], text
+    assert "Bystander.dll" not in _run_harness_on_modified(fixture, selected, "plain-leads")
+
+    def mismatched_log(summary: dict) -> None:
+        selected(summary)
+        summary["pid"] = 1234
+        summary["crash_logger"]["process_id"] = 4321
+
+    assert json.loads(_run_harness_on_modified(fixture, mismatched_log, "candidate-rows")) == [
+        rows[0], {"kind": "stack_context", "index": 1}]
+
+
+def test_malformed_array_entries_do_not_shift_candidate_indices() -> None:
+    fixture = "ambiguous_crash_logger_summary.json"
+    actions = [{"kind": "actionable", "index": i} for i in range(4, 9)]
+
+    def with_gaps(summary: dict) -> None:
+        gaps = [None, 42, "invalid", {}]
+        summary["actionable_candidates"] = [*gaps, *(
+            {"display_name": f"Mod{i}.dll", "confidence": "Medium"} for i in range(4, 10)
+        )]
+        summary["crash_logger"]["object_refs"] = [*gaps, {"esp_name": "Ref.esp"}]
+        summary["suspects"] = [*gaps, {"module_filename": "Stack.dll", "confidence": "Low"}]
+
+    assert json.loads(_run_harness_on_modified(fixture, with_gaps, "candidate-rows")) == actions
+
+    def selected(summary: dict) -> None:
+        with_gaps(summary)
+        summary["candidate_rows"] = [
+            {"kind": "object_ref", "index": 0}, {"kind": "suspect", "index": 1},
+            {"kind": "actionable", "index": 2}, {"kind": "actionable", "index": 3},
+            {"kind": "object_ref", "index": 4}, {"kind": "suspect", "index": 4}, actions[2],
+        ]
+
+    assert json.loads(_run_harness_on_modified(fixture, selected, "candidate-rows")) == [
+        {"kind": "object_ref", "index": 4}, {"kind": "suspect", "index": 4}, actions[2]]
+    display = _run_harness_on_modified(fixture, selected, "suspect-list")
+    assert [line.split(": ")[-1] for line in display.splitlines()] == ["Ref.esp", "Stack.dll", "Mod6.dll"], display
+
+
+def test_selected_candidates_keep_matching_object_and_module_details() -> None:
+    def selected(summary: dict) -> None:
+        summary["candidate_rows"] = [
+            {"kind": "actionable", "index": i} for i in range(len(summary["actionable_candidates"]))]
+
+    for fixture in ("conflicting_summary.json", "frame_first_summary.json", "recommendation_classes_summary.json"):
+        expected = _run_harness(fixture, "clipboard")
+        actual = _run_harness_on_modified(fixture, selected, "clipboard")
+        assert actual == expected, (fixture, actual)
+
+
+def test_first_selected_candidate_takes_priority_over_later_evidence_types() -> None:
+    fixture = "paired_crash_logger_summary.json"
+
+    def mixed(summary: dict) -> None:
+        summary["actionable_candidates"] = [{"display_name": "Later.dll", "confidence": "High"}]
+        summary["suspects"] = [{"module_filename": "Context.dll"},
+                               {"module_filename": "Selected.dll", "confidence": "Medium"}]
+        summary["candidate_rows"] = [
+            {"kind": "stack_context", "index": 0}, {"kind": "suspect", "index": 1},
+            {"kind": "object_ref", "index": 0}, {"kind": "actionable", "index": 0},
+        ]
+
+    for mode in ("community", "clipboard", "classification", "mod-name", "plain-leads"):
+        text = _run_harness_on_modified(fixture, mixed, mode)
+        assert "Selected.dll" in text and "Context.dll" not in text, (mode, text)
+        for later in ("ExampleRef.esp", "Later.dll"):
+            assert later not in text or text.index("Selected.dll") < text.index(later), (mode, text)
+    assert _run_harness_on_modified(fixture, mixed, "confidence") == "Medium"
+
+    def action_first(summary: dict) -> None:
+        mixed(summary)
+        summary["candidate_rows"].reverse()
+
+    for mode in ("community", "clipboard", "classification", "mod-name", "plain-leads"):
+        text = _run_harness_on_modified(fixture, action_first, mode)
+        assert "Later.dll" in text and "Context.dll" not in text, (mode, text)
+        for later in ("ExampleRef.esp", "Selected.dll"):
+            assert later not in text or text.index("Later.dll") < text.index(later), (mode, text)
 
 
 def test_ctd_named_freeze_stays_a_ctd() -> None:
@@ -873,11 +1123,21 @@ if __name__ == "__main__":
     test_troubleshooting_steps_fit_the_viewer_plain_checks()
     test_forced_close_is_not_shared_as_a_ctd()
     test_slow_shutdown_is_not_shared_as_a_freeze()
+    test_recapture_display_requires_a_confirmed_output()
     test_ambiguous_crash_logger_log_names_no_mod()
     test_crash_logger_pairing_share_fixtures()
     test_crash_logger_pairing_primary_card()
     test_ambiguous_crash_logger_is_not_cited_for_an_independent_candidate()
     test_ambiguous_crash_logger_is_marked_in_detailed_diagnostics()
+    test_other_process_log_is_excluded_from_candidates_and_sharing()
+    test_ambiguous_crash_logger_plain_leads_keep_the_warning()
+    test_conflicting_reports_exclude_log_evidence_without_claiming_a_pid_mismatch()
+    test_location_and_uncertain_references_never_name_the_primary_mod()
+    test_candidate_rows_select_and_order_the_viewer_and_share_text()
+    test_candidate_rows_preserve_source_indices_and_reject_invalid_rows()
+    test_malformed_array_entries_do_not_shift_candidate_indices()
+    test_selected_candidates_keep_matching_object_and_module_details()
+    test_first_selected_candidate_takes_priority_over_later_evidence_types()
     test_ctd_named_freeze_stays_a_ctd()
     test_community_incident_type_follows_quick_answer()
     test_freeze_named_module_controls_confidence_and_shared_dll()

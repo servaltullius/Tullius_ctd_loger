@@ -75,6 +75,13 @@ constexpr bool IsQuitFlagCloseRequestEvent(std::uint64_t payloadA, std::uint64_t
           payloadD == static_cast<std::uint64_t>(CloseRequestSource::kQuitFlag));
 }
 
+// A close observed after an already reportable stall cannot explain its onset.
+// At the boundary there is no ordering evidence. Missing clocks fail closed.
+constexpr bool CloseAfterHangThreshold(double secondsAfterHeartbeat, std::uint32_t thresholdSec) noexcept
+{
+  return thresholdSec != 0 && secondsAfterHeartbeat > static_cast<double>(thresholdSec);
+}
+
 // Summary JSON / report / helper log id.
 constexpr const char* CloseRequestKindId(CloseRequestKind kind) noexcept
 {

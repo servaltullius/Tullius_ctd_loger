@@ -795,10 +795,10 @@ std::jthread* g_hotkeys = nullptr;
 
 // ---- unattended runs (CrashTester.ini next to the DLL) ----
 // [CrashTester]
-// AutoScenario=1..16 (1: freeze twice, then F1 on the nearest NPC; 2: F2;
+// AutoScenario=1..17 (1: freeze twice, then F1 on the nearest NPC; 2: F2;
 //                     3: F3; 4: F6; 5: F7; 6: F8; 7: F9; 8: F10; 9: F11;
 //                     10: F5; 11: Insert; 12: Delete; 13: End; 14: Home;
-//                     15: PageUp; 16: PageDown).
+//                     15: PageUp; 16: PageDown; 17: freeze the main menu twice without loading a save).
 //                     0 or missing: hotkeys only.
 // SaveName=<save file name without .ess>, loaded from the main menu
 // StartDelaySec=20   seconds after the save has loaded
@@ -982,6 +982,36 @@ void RunAutoScenario()
   }
 }
 
+// Scenario 17 exercises recovery and repeat grouping without loading a save.
+// Queue the same call site twice, only on the main menu. A delayed or lost
+// callback never causes a second task to pile up behind it.
+void RunMainMenuFreezes()
+{
+  Sleep(static_cast<DWORD>(std::clamp(g_auto.startDelaySec, 5, 120)) * 1000u);
+  for (int round = 1; round <= 2; ++round) {
+    auto* tasks = SKSE::GetTaskInterface();
+    if (!tasks) return;
+    auto done = std::make_shared<std::atomic_int>(0);
+    tasks->AddUITask([round, done] {
+      auto* ui = RE::UI::GetSingleton();
+      if (!ui || !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)) {
+        spdlog::warn("CrashTester: skipping menu freeze outside the ready main menu");
+        done->store(-1);
+        return;
+      }
+      spdlog::warn("CrashTester: main menu freeze {} of 2 starts (20 s)", round);
+      spdlog::default_logger()->flush();
+      Sleep(20000);
+      spdlog::warn("CrashTester: main menu freeze {} of 2 released", round);
+      spdlog::default_logger()->flush();
+      done->store(1);
+    });
+    for (int i = 0; i < 120 && !done->load(); ++i) Sleep(500);
+    if (done->load() != 1 || round == 2) return;
+    Sleep(20000);
+  }
+}
+
 class MainMenuWatcher final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 {
 public:
@@ -989,6 +1019,10 @@ public:
     const RE::MenuOpenCloseEvent* event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
   {
     if (event && event->opening && event->menuName == RE::MainMenu::MENU_NAME && !loadRequested_.exchange(true)) {
+      if (g_auto.scenario == 17) {
+        std::thread(RunMainMenuFreezes).detach();
+        return RE::BSEventNotifyControl::kContinue;
+      }
       std::thread([] {
         Sleep(3000);
         spdlog::warn("CrashTester: loading save {}", g_auto.saveName);
@@ -1022,11 +1056,12 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
   if (!message || g_auto.scenario <= 0) {
     return;
   }
-  if (message->type == SKSE::MessagingInterface::kDataLoaded && !g_auto.saveName.empty()) {
+  if (message->type == SKSE::MessagingInterface::kDataLoaded && (g_auto.scenario == 17 || !g_auto.saveName.empty())) {
     if (auto* ui = RE::UI::GetSingleton()) {
       ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_mainMenuWatcher);
     }
-  } else if (message->type == SKSE::MessagingInterface::kPostLoadGame && !g_scenarioStarted.exchange(true)) {
+  } else if (g_auto.scenario != 17 && message->type == SKSE::MessagingInterface::kPostLoadGame &&
+             !g_scenarioStarted.exchange(true)) {
     std::thread(RunAutoScenario).detach();
   }
 }

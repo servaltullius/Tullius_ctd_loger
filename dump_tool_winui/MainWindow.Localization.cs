@@ -224,40 +224,8 @@ public sealed partial class MainWindow
         SetRawDataTabLabel(RawDataResourcesEventsTab, resources);
     }
 
-    private static int CountRealDiagnosticsCandidates(AnalysisSummary summary)
-    {
-        if (summary.IsProcessExitCrash || summary.IsFilteredCleanExit || summary.IsFreezeWithNonModuleCause)
-        {
-            return 0;
-        }
-        if (summary.ActionableCandidates.Count > 0)
-        {
-            return summary.ActionableCandidates.Count;
-        }
-
-        var freezeAnswer = summary.QuickAnswer is { HasFreezeModuleCause: true } answer ? answer : null;
-        var count = freezeAnswer is not null ? 1 : 0;
-        foreach (var espRef in summary.CrashLoggerRefs)
-        {
-            if (!espRef.IsLocation)
-            {
-                count++;
-            }
-        }
-        if (!summary.IsFreezeWithoutQuickAnswerSuspect)
-        {
-            foreach (var suspect in summary.Suspects)
-            {
-                if (freezeAnswer is not null &&
-                    string.Equals(suspect.ModuleFilename, freezeAnswer.SuspectFile, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-                count++;
-            }
-        }
-        return count;
-    }
+    private static int CountRealDiagnosticsCandidates(AnalysisSummary summary) =>
+        summary.CandidateRows.Count(row => row.Kind != "stack_context");
 
     private static void SetRawDataTabLabel(SelectorBarItem tab, string text)
     {
@@ -275,7 +243,12 @@ public sealed partial class MainWindow
     private void ApplyRawDataFileStatusText()
     {
         var notLoadedYet = _rawDataStatus.State == RawDataLoadState.Empty && _rawDataArtifacts is null;
-        var (title, hint) = _rawDataStatus.State == RawDataLoadState.Empty
+        var needsRegeneration = _rawDataArtifacts?.NeedsRegeneration == true;
+        var (title, hint) = needsRegeneration
+            ? (T("Some files could not be verified", "확인할 수 없는 원본 파일이 있습니다"),
+               T("Only files matching this analysis are shown. Restore the originals and retry, or analyze the dump again.",
+                 "이번 분석과 일치하는 파일만 표시합니다. 원본을 복원한 뒤 다시 읽거나 덤프를 다시 분석하세요."))
+            : _rawDataStatus.State == RawDataLoadState.Empty
             ? notLoadedYet
                 ? (T("Raw files not loaded yet", "리포트·WCT 파일을 아직 불러오지 않았습니다"),
                    T("Select Retry to read the report and WCT files.",
@@ -286,7 +259,7 @@ public sealed partial class MainWindow
             : _vm.GetRawDataEmptyText(_rawDataStatus.State, _rawDataStatus.ErrorMessage);
         RawDataFileStatusTitleText.Text = title;
         RawDataFileStatusHintText.Text = hint;
-        RawDataRetryButton.Visibility = _rawDataStatus.State == RawDataLoadState.Failed || notLoadedYet
+        RawDataRetryButton.Visibility = _rawDataStatus.State == RawDataLoadState.Failed || notLoadedYet || needsRegeneration
             ? Visibility.Visible
             : Visibility.Collapsed;
     }

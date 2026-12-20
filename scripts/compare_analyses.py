@@ -36,7 +36,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from accuracy_benchmark import run_analyzer  # noqa: E402
+from accuracy_benchmark import candidate_labels, run_analyzer  # noqa: E402
+from candidate_rows import CandidateRows  # noqa: E402
 
 QUICK_ANSWER_FIELDS = (
     "kind", "case", "suspect_mod", "suspect_file", "likelihood", "headline", "action",
@@ -73,6 +74,12 @@ def key_fields(summary: dict[str, Any]) -> dict[str, Any]:
         f"{c.get('display_name', '')} [{c.get('status_id', '')}] ({c.get('confidence', '')})"
         for c in summary.get("actionable_candidates") or [] if isinstance(c, dict)
     ][:5]
+    selection = CandidateRows(summary)
+    fields["candidate_rows"] = [f"{r['kind']}[{r['index']}]" for r in selection.ordered()]
+    fields["ranked_candidates"] = [
+        f"{' / '.join(dict.fromkeys(candidate_labels(c)))} ({c.get('confidence', '')})"
+        for c in selection.predictions()
+    ]
     fields["recommendations"] = list(summary.get("recommendations") or [])
     fields["recommendation_groups"] = [
         c.get("group", "") for c in summary.get("recommendation_classes") or [] if isinstance(c, dict)

@@ -99,21 +99,23 @@ bool InitSharedMemory(std::uint32_t crashHookMode, std::uint32_t heartbeatInterv
     nullptr,
     PAGE_READWRITE,
     0,
-    static_cast<DWORD>(sizeof(skydiag::SharedLayout)),
+    static_cast<DWORD>(sizeof(skydiag::ExtendedLayout)),
     shmName.c_str());
   if (!g_mapping) {
     return false;
   }
 
-  void* view = MapViewOfFile(g_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(skydiag::SharedLayout));
+  void* view = MapViewOfFile(g_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(skydiag::ExtendedLayout));
   if (!view) {
     CloseHandle(g_mapping);
     g_mapping = nullptr;
     return false;
   }
 
-  g_shared = static_cast<skydiag::SharedLayout*>(view);
-  std::memset(g_shared, 0, sizeof(skydiag::SharedLayout));
+  auto* mapping = static_cast<skydiag::ExtendedLayout*>(view);
+  std::memset(mapping, 0, sizeof(*mapping));
+  mapping->scripts.magic = skydiag::kScriptTraceMagic;
+  g_shared = &mapping->prefix;
 
   // ADR-0032. Not being able to create it only turns the signal off. Made
   // before the crash event: a helper that can open the crash event must

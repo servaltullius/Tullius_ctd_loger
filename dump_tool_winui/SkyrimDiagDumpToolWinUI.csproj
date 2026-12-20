@@ -4,6 +4,7 @@
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <UseWinUI>true</UseWinUI>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
     <WindowsPackageType>None</WindowsPackageType>
     <RootNamespace>SkyrimDiagDumpToolWinUI</RootNamespace>
     <AssemblyName>SkyrimDiagDumpToolWinUI</AssemblyName>

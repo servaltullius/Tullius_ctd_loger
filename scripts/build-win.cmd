@@ -9,6 +9,14 @@ if errorlevel 1 (
 )
 
 set "SRC=%CD%"
+call "%SRC%\scripts\build-path.cmd"
+set "OUTPUT_ROOT="
+for /f "delims=" %%D in ('python -B scripts\build_root.py') do set "OUTPUT_ROOT=%%D"
+if not defined OUTPUT_ROOT (
+  echo ERROR: unable to resolve the build root
+  set "EXITCODE=1"
+  goto :cleanup
+)
 
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSROOT="
@@ -38,7 +46,7 @@ if not exist "%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" (
   goto :cleanup
 )
 
-set "BUILD=%SRC%\build-win"
+set "BUILD=%OUTPUT_ROOT%\build-win"
 set "CMAKE=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 set "NINJA=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
 if not exist "%CMAKE%" set "CMAKE=cmake"

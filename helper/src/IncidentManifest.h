@@ -37,15 +37,34 @@ nlohmann::json MakeIncidentManifestV1(
   bool includeConfigSnapshot,
   const CrashDumpCompleteness* dumpCompleteness = nullptr);
 
+// Log the outcome. Only a successfully published manifest can receive
+// later ETW or recapture updates.
+bool WriteIncidentManifest(
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& manifestPath,
+  const nlohmann::json& manifest,
+  std::wstring_view label = L"Incident manifest");
+
 bool TryUpdateIncidentManifestEtw(
   const std::filesystem::path& manifestPath,
   const std::filesystem::path& etwPath,
   std::string_view etwStatus,
   std::wstring* err);
 
-bool TryUpdateIncidentManifestRecaptureEvaluation(
+// A policy match is not a dump. Only a confirmed write supplies a filename.
+struct RecaptureOutcome
+{
+  std::string_view status = "skipped";
+  std::string_view reason;
+  std::filesystem::path dump;
+  DWORD writeError = 0;
+  std::uint32_t bucketSeenCount = 0;
+};
+
+void RecordIncidentRecaptureOutcome(
+  const std::filesystem::path& outBase,
   const std::filesystem::path& manifestPath,
-  const skydiag::helper::RecaptureDecision& recaptureDecision,
-  std::wstring* err);
+  const skydiag::helper::RecaptureDecision* decision,
+  const RecaptureOutcome& outcome);
 
 }  // namespace skydiag::helper::internal

@@ -12,7 +12,21 @@ internal sealed partial class MainWindowViewModel
     public string? BuildDetailedDiagnosticsClipboardText(string? reportText, string? wctText)
     {
         var lines = new List<string>();
-        if (HasArtifactText(reportText, MissingReportEn, MissingReportKo))
+        var rejectedLog = CurrentSummary?.CrashLoggerEvidenceExcluded == true;
+        if (CurrentSummary?.CrashLoggerProcessMismatch == true)
+        {
+            lines.Add(T(
+                "Crash Logger log excluded (PID mismatch). The log belongs to a different process.",
+                "다른 프로세스의 Crash Logger 로그는 분석에서 제외했습니다(PID 불일치)."));
+        }
+        else if (rejectedLog)
+        {
+            lines.Add(T("Crash Logger evidence excluded. The log could not be linked to this incident.",
+                "이번 사건과 연결할 수 없는 Crash Logger 로그는 분석에서 제외했습니다."));
+        }
+        // Older text reports can include the excluded log's modules and ESPs.
+        // Rebuild from the filtered summary when copying such an incident.
+        if (!rejectedLog && HasArtifactText(reportText, MissingReportEn, MissingReportKo))
         {
             AddArtifact(T("SkyrimDiag Detailed Report", "SkyrimDiag 상세 리포트"), reportText!, "text");
         }
@@ -34,14 +48,14 @@ internal sealed partial class MainWindowViewModel
                 ShowCorrelationBadge ? CorrelationBadgeText : string.Empty,
             }.Where(line => !string.IsNullOrWhiteSpace(line)));
             AddSection(T("Quick answer", "빠른 답"), BuildQuickAnswerLines(summary));
-            AddSection(T("Actionable candidates", "행동 우선 후보"), summary.ActionableCandidates.Select(c =>
-                $"- {BuildCandidateDisplayName(c)} [{c.StatusId}, {c.Confidence}] — {BuildCandidateReason(c)}"));
-            AddSection(T("Suspects", "원인 후보"), summary.Suspects.Select(s =>
+            AddSection(T("Raw analyzer candidates", "분석기 후보 원본"), summary.RawActionableCandidates.Select(c =>
+                $"- {c.Label} [{c.StatusId}, {c.Confidence}] — {BuildCandidateReason(c)}"));
+            AddSection(T("Stack observations", "스택 관측 모듈"), summary.RawSuspects.Select(s =>
                 $"- {s.Module} [{s.Confidence}] — {s.Reason}"));
-            var crashLoggerContext = summary.CrashLoggerPairingAmbiguous
+            var crashLoggerContext = summary.CrashLoggerPairingAmbiguous || summary.HasExplicitCandidateRows
                 ? BuildObservedCrashLoggerFrameSummary(summary)
                 : CrashLoggerContextSummary;
-            var crashLoggerReferences = summary.CrashLoggerRefs.Select(r =>
+            var crashLoggerReferences = summary.RawCrashLoggerRefs.Select(r =>
                 $"- {r.EspName} [{r.FormId}] · {r.ObjectType} · {r.ObjectName} · {r.Location} " +
                 $"({T("refs", "참조")}: {r.RefCount}, {T("relevance", "관련도")}: {r.RelevanceScore})");
             AddSection(WithCrashLoggerPairingCaveat(summary, T("Crash Logger references", "Crash Logger 참조")),
@@ -56,7 +70,7 @@ internal sealed partial class MainWindowViewModel
             AddSection(TroubleshootingTitle, summary.TroubleshootingSteps.Select(s => "- " + s));
             AddSection(T("Callstack", "콜스택"), summary.CallstackFrames.Select(f => "- " + f));
             AddSection(T("Recent resources", "최근 리소스"), summary.ResourceItems.Take(30).Select(r =>
-                $"- [{r.Kind}] {r.Path} · {r.Providers} {r.Conflict}".TrimEnd()));
+                $"- [{r.Kind}] {r.Path} · {r.ProviderText(IsKorean)} {r.Conflict}".TrimEnd()));
             AddSection(T("Blackbox events", "블랙박스 이벤트"), EventItems.TakeLast(50).Select(e =>
                 // The separate Blackbox.jsonl doesn't have the report's path masking.
                 "- " + Regex.Replace(e, @"(?<![\w:/\\])(?:[A-Za-z]:[\\/]|\\\\|//)[^\r\n""|]+", "<redacted>")));
@@ -120,7 +134,8 @@ internal sealed partial class MainWindowViewModel
             return $"{BuildCrashLoggerContextLabel(summary)}: {BuildCrashLoggerContextSummary(summary)}";
         }
 
-        return summary.CrashLoggerPairingAmbiguous
+        return summary.CrashLoggerPairingAmbiguous ||
+               (summary.HasExplicitCandidateRows && !HasCrashLoggerFrameSignal(summary) && summary.CulpritRef is null)
             ? null
             : $"{T("CrashLogger context", "CrashLogger 기준")}: {BuildCrashLoggerContextSummary(summary)}";
     }
@@ -139,6 +154,10 @@ internal sealed partial class MainWindowViewModel
         }
 
         lines.Add(quickAnswer.HeadlineLine);
+        if (!string.IsNullOrWhiteSpace(quickAnswer.ContextNote))
+        {
+            lines.Add(quickAnswer.ContextNote);
+        }
         foreach (var line in new[]
                  {
                      QuickAnswerActionLine(quickAnswer),
@@ -205,6 +224,9 @@ internal sealed partial class MainWindowViewModel
             lines.Add((_isKorean ? "결론: " : "Conclusion: ") + summary.SummarySentence);
         }
 
+        if (summary.QuickAnswer?.Kind == "other_process")
+            return string.Join(Environment.NewLine, lines);
+
         if (summary.IsProcessExitCrash)
         {
             lines.Add(T("Classification: PROCESS_EXIT_CRASH", "분류: 프로세스 종료 중 오류"));
@@ -229,7 +251,17 @@ internal sealed partial class MainWindowViewModel
             lines.Add("Module+Offset: " + summary.ModulePlusOffset);
         }
 
-        if (!string.IsNullOrWhiteSpace(summary.InferredModName))
+        if (summary.QuickAnswer?.HasInputOrigin == true)
+        {
+            // InferredModName can refer to the spell plugin or be empty
+            // when the first candidate differs from the faulting file.
+            var file = summary.ModulePlusOffset.Split('+', 2)[0];
+            var site = summary.ActionableCandidates.FirstOrDefault(c =>
+                file.Length > 0 && string.Equals(c.ModuleFilename, file, StringComparison.OrdinalIgnoreCase));
+            if (site != null && !string.IsNullOrWhiteSpace(site.ModName))
+                lines.Add(T("Fault site mod: ", "오류가 난 파일의 모드: ") + site.ModName);
+        }
+        else if (!string.IsNullOrWhiteSpace(summary.InferredModName))
         {
             lines.Add(BuildInferredModLine(summary));
         }
@@ -275,6 +307,9 @@ internal sealed partial class MainWindowViewModel
         }
 
         var lines = new List<string>();
+
+        if (summary.QuickAnswer?.Kind == "other_process")
+            return BuildSummaryClipboardText();
 
         // The analyzer's flags take priority for exit events and snapshots.
         // For other events the quick answer gives the incident type when available.
@@ -336,7 +371,7 @@ internal sealed partial class MainWindowViewModel
                 ? $"{topEspRef.EspName} [{topEspRef.FormId}]"
                 : topEspRef.EspName;
             lines.Add($"📌 {(_isKorean ? "참조 모드 (ESP)" : "Referenced mod (ESP)")}: {espLabel}");
-            if (summary.QuickAnswer is { HasFreezeModuleCause: true } freezeAnswer)
+            if (summary.SelectedFreezeModule is { } freezeAnswer)
             {
                 var conf = GetFreezeSuspectConfidence(freezeAnswer, "?");
                 lines.Add($"🔧 {T("DLL suspect", "DLL 후보")}: {freezeAnswer.SuspectFile} ({conf})");

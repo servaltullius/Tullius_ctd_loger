@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -9,6 +10,7 @@
 
 namespace skydiag::dump_tool {
 struct DumpIdentity;
+struct IncidentSnapshot;
 }
 
 namespace skydiag::dump_tool::internal::output_writer {
@@ -70,8 +72,11 @@ std::string TruncateUtf8(std::string_view text, std::size_t maxBytes);
 
 std::filesystem::path DefaultOutDirForDump(const std::filesystem::path& dumpPath);
 
+nlohmann::json NormalizeRecaptureEvaluation(nlohmann::json value);
+
 std::filesystem::path FindIncidentManifestForDump(const std::filesystem::path& outBase, std::wstring_view dumpStem);
 
-bool TryLoadIncidentManifestJson(const std::filesystem::path& path, nlohmann::json* out);
+IncidentSnapshot SelectIncidentForDump(
+  const std::filesystem::path& dump, const std::filesystem::path& outBase, std::uint32_t pid);
 
 }  // namespace skydiag::dump_tool::internal::output_writer

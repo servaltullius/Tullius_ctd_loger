@@ -1,3 +1,4 @@
+#include "HelperCommon.h"
 #include <Windows.h>
 
 #include <filesystem>
@@ -74,7 +75,15 @@ void TestCopiesRecordedDumpVariantsAtShutdown()
   const auto untimed = WriteDumpFixture(outBase, L"SkyrimDiag_Crash_untimed.dmp");
   const auto otherExt = WriteDumpFixture(outBase, L"SkyrimDiag_Hang_20261123_120001_123.etl");
   RecordSessionDump(crash.native());
-  RecordSessionDump(richer.native()); // Records the same incident token again.
+  RecordSessionDump(released.native());
+  RecordSessionDump(richer.native());
+  RecordSessionDump(richer.native());  // Idempotent session registration.
+  const auto foreignSameTime = WriteDumpFixture(outBase, L"SeparatelySaved_20261123_120001_123.dmp");
+  const auto manualSameTime = WriteDumpFixture(outBase, L"SkyrimDiag_Manual_20261123_120001_123.dmp");
+  const auto replaced = WriteDumpFixture(outBase, L"SkyrimDiag_Hang_20261123_120001_123.dmp");
+  RecordSessionDump(replaced.native());
+  WriteAllTextUtf8(PathForIo(replaced), "changed after capture");
+  WriteAllTextUtf8(PathForIo(DumpLogCopy(manualSameTime)), "old session");
   RecordSessionDump(untimed.native());
 
   const auto manifest = outBase / L"SkyrimDiag_Incident_Crash_20261123_120001_123.json";
@@ -106,7 +115,9 @@ void TestCopiesRecordedDumpVariantsAtShutdown()
     Require(ReadAllTextUtf8(PathForIo(copy)) == sessionBytes, "A matching dump must have the exact session bytes");
     AssertContains(current.substr(sessionBytes.size()), copy.filename().string(), "The summary must name the copy");
   }
-  for (const auto& file : {foreign, untimed, otherExt}) {
+  Require(ReadAllTextUtf8(PathForIo(DumpLogCopy(manualSameTime))) == "old session",
+          "A different capture at this timestamp must retain its own session log");
+  for (const auto& file : {foreign, foreignSameTime, replaced, untimed, otherExt}) {
     Require(!skydiag::IsRegularFileForIo(DumpLogCopy(file)), "An unmatched file must have no copy");
   }
   Require(ReadAllTextUtf8(PathForIo(manifest)) == manifestBytes, "The manifest must stay byte-for-byte identical");
@@ -132,7 +143,25 @@ void TestDumpWriterRecordsOnlySuccessfulWrites()
   std::wstring err;
   const bool written = WriteDumpWithStreams(child.pi.hProcess, child.pi.dwProcessId, dump.native(), nullptr, 0,
                                             {}, {}, false, profile, false, &err);
+  const auto before = ReadAllTextUtf8(dump);
+  DWORD error = ERROR_SUCCESS;
+  const auto nextTs = skydiag::helper::internal::AvailableCaptureTimestamp(
+    outBase, L"SkyrimDiag_Manual_", L"20261123_120001_123");
+  const bool collision = WriteDumpWithStreams(child.pi.hProcess, child.pi.dwProcessId, dump.native(), nullptr, 0,
+                                              {}, {}, false, profile, false, &err, nullptr, nullptr, &error);
+  const auto next = outBase / (L"SkyrimDiag_Manual_" + nextTs + L".dmp");
+  const bool savedSecond = WriteDumpWithStreams(child.pi.hProcess, child.pi.dwProcessId, next.native(), nullptr, 0,
+                                               {}, {}, false, profile, false, &err);
+  const auto busy = outBase / L"SkyrimDiag_Manual_20261123_120001_125.dmp";
+  WriteAllTextUtf8(busy.native() + L".partial", "another writer");
+  const bool partialCollision = WriteDumpWithStreams(child.pi.hProcess, child.pi.dwProcessId, busy.native(), nullptr, 0,
+                                                    {}, {}, false, profile, false, &err);
   skydiag::tests::runtime::TerminateChildProcess(&child);
+  Require(!collision && error != ERROR_SUCCESS && ReadAllTextUtf8(dump) == before, "Do not replace an existing dump");
+  Require(!skydiag::IsRegularFileForIo(dump.native() + L".partial"), "Failed publication must remove its own partial");
+  Require(!partialCollision && ReadAllTextUtf8(busy.native() + L".partial") == "another writer",
+          "Never remove another writer's partial");
+  Require(nextTs == L"20261123_120001_124" && savedSecond, "Use the next millisecond on collision");
   Require(written, "Failed to write the fixture minidump");
   Require(!WriteDumpWithStreams(nullptr, 0, failed.native(), nullptr, 0, {}, {}, false, profile, false, &err),
           "The second write must fail");
@@ -140,7 +169,11 @@ void TestDumpWriterRecordsOnlySuccessfulWrites()
   SetHelperSessionLogMarker(kMarker);
   StartHelperLogSession(outBase);
 
-  KeepSessionHelperLogBesideDumps(outBase);
+  KeepSessionHelperLogBesideDumps(outBase / L"");
+  WriteAllTextUtf8(outBase / L"SkyrimDiag_Incident_Manual_20261123_235959_999.json", "{}");
+  Require(skydiag::helper::internal::AvailableCaptureTimestamp(
+            outBase, L"SkyrimDiag_Manual_", L"20261123_235959_999") == L"20261124_000000_000",
+          "orphan manifests are occupied, including at midnight");
 
   Require(skydiag::IsRegularFileForIo(DumpLogCopy(dump)), "The dump writer must register the successful capture");
   Require(!skydiag::IsRegularFileForIo(DumpLogCopy(failed)), "The dump writer must ignore a failed capture");
@@ -239,6 +272,7 @@ void TestCopyFailureIsReported()
   const auto blocked = WriteDumpFixture(outBase, L"SkyrimDiag_Crash_20261123_120001_123.dmp");
   const auto writable = WriteDumpFixture(outBase, L"SkyrimDiag_Released_20261123_120001_123.dmp");
   RecordSessionDump(blocked.native());
+  RecordSessionDump(writable.native());
   SetHelperSessionLogMarker(kMarker);
   StartHelperLogSession(outBase);
   std::error_code ec;

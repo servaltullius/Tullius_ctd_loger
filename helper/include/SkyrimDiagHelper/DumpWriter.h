@@ -85,7 +85,8 @@ bool WriteDumpWithStreams(
   bool isProcessSnapshot,
   std::wstring* err,
   DumpObjectMemoryStats* objectMemory = nullptr,
-  SecondFaultDumpInput* secondFault = nullptr);
+  SecondFaultDumpInput* secondFault = nullptr,
+  DWORD* writeError = nullptr);
 
 // The game's main thread, as the newest SessionStart or Heartbeat event in a
 // blackbox snapshot names it; nullopt when none does.

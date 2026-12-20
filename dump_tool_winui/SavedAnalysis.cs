@@ -10,7 +10,9 @@ internal sealed record SavedAnalysis(string SummaryPath, AnalysisSummary Summary
         DumpIdentityContract identity,
         Version? viewerVersion,
         string analyzerBuild,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DumpToolInvocationOptions? options = null,
+        bool requireVerifiedReport = false)
     {
         // The writer publishes the identity family before updating the same-stem copy.
         var paths = new[]
@@ -54,6 +56,22 @@ internal sealed record SavedAnalysis(string SummaryPath, AnalysisSummary Summary
                 needsReanalysis = SaveLoadHistoryFingerprint.Compute(
                     Path.Combine(outDir, "crash_history.json"),
                     identity.Sha256) != summary.SaveLoadHistoryFingerprint;
+            }
+            if (!needsReanalysis && summary.FreezeHistoryPending)
+                needsReanalysis = HistoryFingerprint.CanRetryFreeze(Path.Combine(outDir, "crash_history.json"));
+            else if (!needsReanalysis && summary.FreezeGroupKey.Length != 0)
+            {
+                needsReanalysis = summary.FreezeCaptureUnix == 0 || summary.FreezeHistoryFingerprint.Length == 0 ||
+                    HistoryFingerprint.Freeze(Path.Combine(outDir, "crash_history.json"),
+                        summary.FreezeGroupKey, summary.FreezeCaptureUnix, identity.Sha256) != summary.FreezeHistoryFingerprint;
+            }
+            if (!needsReanalysis)
+                needsReanalysis = summary.Inputs.Changed(dumpPath, outDir, options, cancellationToken);
+            if (!needsReanalysis && requireVerifiedReport)
+            {
+                using var report = AnalysisFiles.OpenArtifact(
+                    dumpPath, outDir, identity, summary, AnalysisArtifact.Report, cancellationToken);
+                needsReanalysis = !summary.Files.HasArtifactHashes || report is null;
             }
             cancellationToken.ThrowIfCancellationRequested();
             return new SavedAnalysis(path, summary, needsReanalysis);

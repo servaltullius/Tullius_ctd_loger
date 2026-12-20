@@ -21,6 +21,7 @@
 #include "HangCaptureInternal.h"
 #include "HelperLog.h"
 #include "HelperRuntimeTestUtils.h"
+#include "SkyrimDiagProtocol.h"
 #include "RetentionWorker.h"
 
 using skydiag::helper::HangDecision;
@@ -73,6 +74,7 @@ constexpr DWORD kNestedRaisedCode = 0xE0391234u;
 std::filesystem::path g_nestedDumpPath;
 bool g_nestedDumpWritten = false;
 DWORD g_nestedThreadId = 0;
+skydiag::SharedLayout* g_gameStream = nullptr;
 
 LONG WriteNestedDump(EXCEPTION_POINTERS* ep, DWORD threadId = GetCurrentThreadId())
 {
@@ -83,9 +85,12 @@ LONG WriteNestedDump(EXCEPTION_POINTERS* ep, DWORD threadId = GetCurrentThreadId
     info.ThreadId = threadId;
     info.ExceptionPointers = ep;
     info.ClientPointers = FALSE;
+    MINIDUMP_USER_STREAM blackbox{skydiag::protocol::kMinidumpUserStream_Blackbox,
+      static_cast<ULONG>(sizeof(skydiag::SharedLayout)), g_gameStream};
+    MINIDUMP_USER_STREAM_INFORMATION streams{1u, &blackbox};
     g_nestedDumpWritten = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
                             static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &info,
-                            nullptr, nullptr) != FALSE;
+                            g_gameStream ? &streams : nullptr, nullptr) != FALSE;
     CloseHandle(file);
   }
   return EXCEPTION_EXECUTE_HANDLER;
@@ -724,9 +729,14 @@ void TestEarlierExceptionFromARealDispatch()
   g_nestedDumpPath = outBase / L"SkyrimDiag_Crash_20261128_100235_374.dmp";
   g_nestedDumpWritten = false;
   g_nestedThreadId = GetCurrentThreadId();
+  // The test executable simulates a game dispatch. Supply the same
+  // validated game stream as the parked-thread tests above.
+  const auto game = MakeSharedLayout();
+  g_gameStream = game.get();
   const PVOID handler = AddVectoredExceptionHandler(1, FirstSeeingHandler);
   Require(handler != nullptr, "AddVectoredExceptionHandler failed");
   const bool caught = FaultUnderTheHandler();
+  g_gameStream = nullptr;
   RemoveVectoredExceptionHandler(handler);
   g_nestedThreadId = 0;
   Require(caught, "the access violation reaches its own __except after the handler");
@@ -798,6 +808,11 @@ void TestCrashHandlersOwnDispatchIsNoEarlierException()
     return result;
   };
   const auto withContext = analyze();
+  Require(withContext.target_status == "other" && withContext.quick_answer.case_id == "other_process" &&
+          withContext.quick_answer.suspect_file.empty() && !withContext.is_crash_like &&
+          withContext.suspects.empty() && withContext.actionable_candidates.empty() &&
+          !std::filesystem::exists(outBase / L"crash_history.json"),
+    "a native non-game dump keeps its stack and exception without a Skyrim diagnosis");
   Require(!withContext.earlier_exception.detected, "nothing earlier from the exception's context");
 
   DropExceptionContext(g_nestedDumpPath);

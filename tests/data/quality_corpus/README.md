@@ -5,13 +5,13 @@ the production `BuildCandidateConsensus()` implementation and writes temporary
 `*_SkyrimDiagSummary.json` files. `skydiag_quality_corpus_gate_tests` then scores
 only those generated summaries with `scripts/analyze_bucket_quality.py`.
 
-## What this corpus is — and is not
+## What these scenarios check
 
-These are **hand-authored signal scenarios**, not real incidents. Each one pins a
-decision candidate consensus is supposed to make: distinguish same-event stack
-corroboration from independent semantic support, keep stack-only candidates
-cautious, retain a useful top-three candidate, or abstain rather than manufacture
-a result from boost-only history.
+These **hand-authored signal scenarios** exercise the rules for ranking
+candidates. They check that the analyzer distinguishes two views of the same
+stack from independent evidence, keeps confidence low when evidence is weak,
+retains useful candidates in the top three and can abstain when only historical
+signals support a candidate.
 
 Unlike precomputed Summary fixtures, candidate order, status, confidence, score,
 and abstention are produced during the test by the same `CandidateConsensus.cpp`
@@ -19,10 +19,9 @@ used by the analyzer. Each scenario checks its exact candidate contract before
 the generated summaries are aggregated. A broken consensus implementation must
 therefore fail before the metric report can pass.
 
-This remains a **behavior regression gate**, not a measurement of real-world
-accuracy. Passing says the implementation still makes these six designed
-decisions. It says nothing about how often it identifies a real root cause — see
-the accuracy caveats in the top-level `README.md`.
+Passing this **regression test** means the analyzer still makes the expected
+decisions on these six scenarios. Measuring how often it identifies a real
+cause requires independently reviewed incidents.
 
 Three scenarios deliberately pair a CrashLogger frame with Tullius's stack from
 the same incident. They must remain `related / Medium`: parsing the same execution
@@ -32,15 +31,40 @@ CrashLogger object reference with a formal actionable stack whose two weights
 sum to at least 10. Keeping that positive control prevents an implementation
 from satisfying this gate merely by suppressing every High-confidence outcome.
 
-The two claims are kept deliberately separate. Release gate step 7 measures
-accuracy against reviewed real incidents, and it reports `SKIPPED (not measured)`
-when no such corpus is configured. That is intentional and enforced by
-`tests/packaging_includes_cli_tests.py`: an unmeasured property must never be
-reported as a pass, and these fixtures must not be used to imply otherwise.
+## Measuring candidate ranking on real incidents
 
-## Measuring real accuracy
+Step 8 of the [release gate](../../../scripts/verify_release_gate.sh) scores
+candidate rankings in existing `*_SkyrimDiagSummary.json` files. With no
+`SKYDIAG_QUALITY_CORPUS` configured it reports `SKIPPED (not measured)`.
+The overall gate can still finish successfully. Step 7 checks that the
+packaged launcher can analyze a dump in headless mode.
 
-Point release gate step 7 at a private corpus of reviewed incidents:
+Use a private directory of reviewed incidents. Regenerate the summaries with
+the analyzer being evaluated. In each reviewed copy, preserve the analyzer's
+identity fields and add the confirmed diagnosis and its origin to the existing
+`triage` object. An example for an independently confirmed game crash follows.
+
+```json
+{
+  "origin": "incident",
+  "ground_truth_mod": "Example.dll"
+}
+```
+
+The gate uses `--require-current-incidents` to check every `analyzer_build`
+and reject unreadable summaries, synthetic fixtures, controlled tests and
+unknown origins. It counts a dump once by `dump_identity.sha256` and links a
+recapture to its original by `incident.root_incident_id`. A path or an older
+`incident.incident_id` alone is insufficient for this gate. Resolve conflicting
+causes before scoring. A copy with a new name adds no independent evidence.
+
+The scorer uses the ordered `candidate_rows` when available and excludes
+`stack_context` rows.
+For older summaries it reconstructs the candidate list. The
+[accuracy benchmark](../../../docs/DEVELOPMENT.md#accuracy-benchmark-confirmed-incidents)
+scores the quick answer separately.
+
+Specify all six thresholds for the reviewed corpus. The values below illustrate the command.
 
 ```bash
 export SKYDIAG_QUALITY_CORPUS=/path/to/reviewed-incidents

@@ -474,7 +474,7 @@ int main()
     "The exit drain must skip a released crash generation before either exit-code path reports it.");
   AssertContains(
     drainBody,
-    "state->hangState.hangCapturedThisEpisode",
+    "state->hangState.HangCaptureAttempted()",
     "A released fault must not be reported again when the game froze after its release.");
   // A thread dump of a soft-locked game that was then ended looks like a
   // worker's crash Crash Logger ended; only its crash log tells them apart.
@@ -600,6 +600,11 @@ int main()
     "Process exit tick must finalize crash ETW before deferred viewer launch.");
 
   const std::string helperLoopBody = ExtractFunctionBody(helperMain, "void RunHelperLoop(");
+  AssertOrdered(
+    helperLoopBody,
+    "/*waitMs=*/0",
+    "PumpManualCaptureInputs(",
+    "The crash event gets the first chance before any manual snapshot.");
   AssertOrdered(
     helperLoopBody,
     "/*waitMs=*/0",

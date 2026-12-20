@@ -5,9 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+from collections import Counter
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
+
+from candidate_rows import MATCH_FIELDS, user_visible_candidates as _user_visible_candidates
+from write_analyzer_build import analyzer_build_id
 
 
 def _normalize(value: Any) -> str:
@@ -62,71 +67,8 @@ def _dict_rows(value: Any) -> list[dict[str, Any]]:
     return [row for row in value if isinstance(row, dict)]
 
 
-def _is_location_ref(ref: dict[str, Any]) -> bool:
-    object_type = ref.get("best_object_type", "")
-    if not isinstance(object_type, str):
-        return False
-    lowered = object_type.lower()
-    return "tesobjectcell" in lowered or "tesworldspace" in lowered
-
-
-def _user_visible_candidates(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return candidates in the same priority order used by summary/WinUI.
-
-    The product shows up to five actionable candidates first. When that list is
-    empty, WinUI shows up to three Crash Logger object references and fills the
-    remaining seven visible slots with raw suspects. Quality metrics must grade
-    that same user-visible decision rather than an internal intermediate list.
-    """
-    actionable = _dict_rows(summary.get("actionable_candidates", []))
-    if actionable:
-        return actionable[:5]
-
-    crash_logger = summary.get("crash_logger", {})
-    if not isinstance(crash_logger, dict):
-        crash_logger = {}
-    pairing = crash_logger.get("pairing", {})
-    # A log that may be another crash's: WinUI shows its references as "low".
-    pairing_ambiguous = isinstance(pairing, dict) and pairing.get("ambiguous") is True
-    # A cell or worldspace only says where the player was; WinUI leaves those
-    # out (CrashLoggerRefItem.IsLocation) before it takes three.
-    object_refs = [
-        ref
-        for ref in _dict_rows(crash_logger.get("object_refs", []))
-        if not _is_location_ref(ref)
-    ][:3]
-    visible: list[dict[str, Any]] = []
-    for ref in object_refs:
-        esp_name = ref.get("esp_name", "")
-        try:
-            relevance_score = int(ref.get("relevance_score", 0))
-        except (TypeError, ValueError):
-            relevance_score = 0
-        visible.append(
-            {
-                **ref,
-                "plugin_name": esp_name,
-                "display_name": esp_name,
-                # WinUI labels score >= 16 as "ESP ref (high)".
-                "confidence": "High" if relevance_score >= 16 and not pairing_ambiguous else "",
-            }
-        )
-
-    suspects = _dict_rows(summary.get("suspects", []))
-    visible.extend(suspects[: max(0, 7 - len(visible))])
-    return visible
-
-
 def _candidate_field_values(candidate: dict[str, Any]) -> list[tuple[str, str]]:
-    fields = (
-        "mod_name",
-        "inferred_mod_name",
-        "module_filename",
-        "plugin_name",
-        "primary_identifier",
-        "display_name",
-    )
-    return [(field, _normalize(candidate.get(field, ""))) for field in fields]
+    return [(field, _normalize(candidate.get(field, ""))) for field in MATCH_FIELDS]
 
 
 def _candidate_match_mode(candidate: dict[str, Any] | None, ground_truth_mod: str) -> str | None:
@@ -136,11 +78,9 @@ def _candidate_match_mode(candidate: dict[str, Any] | None, ground_truth_mod: st
     if not gt:
         return None
 
-    for field, value in _candidate_field_values(candidate):
-        if value and value == gt:
-            if field in {"mod_name", "inferred_mod_name"}:
-                return "mod_name"
-            return "module_filename"
+    matches = {field for field, value in _candidate_field_values(candidate) if value == gt}
+    if matches:
+        return "mod_name" if matches & {"mod_name", "inferred_mod_name"} else "module_filename"
     return None
 
 
@@ -172,19 +112,103 @@ def _iter_summary_paths(root: Path, recursive: bool, pattern: str) -> list[Path]
     return sorted(p for p in globber(pattern) if p.is_file())
 
 
-def _incident_identity(summary: dict[str, Any]) -> str | None:
-    incident = summary.get("incident", {})
-    if isinstance(incident, dict):
-        incident_id = _normalize(incident.get("incident_id", ""))
-        if incident_id:
-            return f"incident:{incident_id}"
+def sha256_hex(value: Any) -> str:
+    return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value) else ""
 
-    dump_path = summary.get("dump_path", "")
-    if isinstance(dump_path, str) and dump_path.strip():
-        normalized_path = "/".join(part for part in dump_path.replace("\\", "/").casefold().split("/") if part)
-        if normalized_path:
-            return f"dump:{normalized_path}"
-    return None
+
+@dataclass(frozen=True)
+class IncidentIdentity:
+    root: str
+    digest: str
+    legacy: str
+    recapture: bool
+    invalid_link: bool
+
+    @property
+    def kind(self) -> str:
+        if self.root:
+            return "root_incident_id"
+        if self.digest:
+            return "sha256"
+        return self.legacy.partition(":")[0] or "missing"
+
+    @property
+    def verified(self) -> bool:
+        return not self.invalid_link and bool(self.root or (self.digest and not self.recapture))
+
+
+def other_process(summary: dict[str, Any]) -> bool:
+    analysis = summary.get("analysis")
+    return isinstance(analysis, dict) and analysis.get("target_status") == "other"
+
+
+def incident_identity(summary: dict[str, Any]) -> IncidentIdentity:
+    """Only the analyzer's verified root can link dumps with different content."""
+    dump = summary.get("dump_identity")
+    digest = sha256_hex(dump.get("sha256")) if isinstance(dump, dict) else ""
+    incident = summary.get("incident")
+    if not isinstance(incident, dict):
+        incident = {}
+    kind = _normalize(incident.get("capture_kind"))
+    local_id = _normalize(incident.get("incident_id"))
+    recapture = kind == "crash_recapture" or local_id.startswith("crash_recapture_")
+    root = _normalize(incident.get("root_incident_id"))
+    invalid = False
+    if root:
+        match = re.fullmatch(r"(crash|hang|manual)_[0-9]{8}_[0-9]{6}(?:_[0-9]{3})?_pid([1-9][0-9]{0,9})", root)
+        pid = summary.get("pid")
+        expected_kind = "crash" if recapture else kind
+        expected_id = root.replace("crash_", "crash_recapture_", 1) if recapture else root
+        # If a collision changed the local timestamp the analyzer emits the
+        # explicit, verified source. A filename or matching PID alone is weak.
+        source = _normalize(incident.get("source_incident_id"))
+        shifted = (recapture and source == root and match
+                   and re.fullmatch(r"crash_recapture_[0-9]{8}_[0-9]{6}(?:_[0-9]{3})?_pid" + match[2], local_id))
+        if (not match or (expected_kind and match[1] != expected_kind)
+                or (recapture and source and source != root)
+                or (local_id and local_id != expected_id and not shifted)
+                or (pid not in (None, 0) and pid != int(match[2]))):
+            invalid, root = True, ""
+
+    # These are useful for inspecting older reports, but a path or an old
+    # manifest ID alone cannot certify a distinct sample for a release.
+    legacy = f"incident_id:{local_id}" if local_id else ""
+    path = summary.get("dump_path")
+    if not legacy and isinstance(path, str) and path.strip():
+        normalized = "/".join(part for part in path.strip().replace("\\", "/").casefold().split("/") if part)
+        if normalized:
+            legacy = f"path:{normalized}"
+    return IncidentIdentity(root, digest, legacy, recapture, invalid)
+
+
+def incident_groups(identities: list[IncidentIdentity]) -> tuple[list[list[int]], set[int], set[str]]:
+    """Link a hash-only copy to its root and capture type in either input order."""
+    roots: dict[str, set[str]] = {}
+    recaptured_digests: set[str] = set()
+    for identity in identities:
+        if identity.digest and identity.root:
+            roots.setdefault(identity.digest, set()).add(identity.root)
+            if identity.recapture:
+                recaptured_digests.add(identity.digest)
+    groups: dict[str, list[int]] = {}
+    recaptures: set[int] = set()
+    for index, identity in enumerate(identities):
+        if identity.recapture or identity.digest in recaptured_digests:
+            recaptures.add(index)
+        related = roots.get(identity.digest, set())
+        # Contradictory roots must not bridge two unrelated groups.
+        root = next(iter(related)) if len(related) == 1 else ""
+        if not identity.digest:
+            root = identity.root
+        if root:
+            key = f"root:{root}"
+        elif identity.digest:
+            key = f"sha256:{identity.digest}"
+        else:
+            key = identity.legacy or f"unknown:{index}"
+        groups.setdefault(key, []).append(index)
+    conflicts = {digest for digest, values in roots.items() if len(values) > 1}
+    return list(groups.values()), recaptures, conflicts
 
 
 def _triage_dict(summary: dict[str, Any]) -> dict[str, Any]:
@@ -192,12 +216,24 @@ def _triage_dict(summary: dict[str, Any]) -> dict[str, Any]:
     return triage if isinstance(triage, dict) else {}
 
 
-def _summary_preference(path: Path, summary: dict[str, Any]) -> tuple[int, int, str, str]:
+def _origin(summary: dict[str, Any]) -> str:
+    triage = _triage_dict(summary)
+    origins = {_normalize(obj["origin"]) for obj in (summary, triage) if "origin" in obj}
+    if (summary.get("synthetic_regression_fixture") is True
+            or _normalize(triage.get("review_status")) == "synthetic_fixture"
+            or origins & {"controlled", "synthetic"}):
+        return "non_incident"
+    return "incident" if origins == {"incident"} else "unclassified"
+
+
+def _summary_preference(path: Path, summary: dict[str, Any], recapture: bool, digest: str) -> tuple:
     triage = _triage_dict(summary)
     return (
         int(bool(_normalize(triage.get("ground_truth_mod", "")))),
+        not recapture,
         int(_is_reviewed(triage)),
         _normalize(triage.get("reviewed_at_utc", "")),
+        digest,
         str(path).casefold(),
     )
 
@@ -206,74 +242,89 @@ def _prediction_fingerprint(summary: dict[str, Any]) -> tuple[tuple[str, ...], .
     rows: list[tuple[str, ...]] = []
     for candidate in _user_visible_candidates(summary)[:3]:
         values = tuple(value for _, value in _candidate_field_values(candidate))
-        rows.append((*values, _normalize(candidate.get("confidence", ""))))
+        confidence = _normalize(candidate.get("confidence", ""))
+        rows.append((*values, {"높음": "high", "중간": "medium", "낮음": "low"}.get(confidence, confidence)))
     return tuple(rows)
 
 
 def _select_unique_incidents(
     records: list[tuple[Path, dict[str, Any]]],
-) -> tuple[list[tuple[Path, dict[str, Any]]], int, int, int, int]:
-    without_identity: list[tuple[Path, dict[str, Any]]] = []
-    groups: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
-    for record in records:
-        identity = _incident_identity(record[1])
-        if identity is None:
-            without_identity.append(record)
-        else:
-            groups.setdefault(identity, []).append(record)
-
-    selected = list(without_identity)
-    duplicate_files_skipped = 0
-    duplicate_identity_count = 0
+    identities: list[IncidentIdentity],
+    eligible: set[int],
+) -> tuple[list[tuple[Path, dict[str, Any]]], dict[str, int]]:
+    groups, recaptures, conflicting_roots = incident_groups(identities)
+    selected = []
+    excluded = len(records) - len(eligible)
     conflicting_ground_truth_count = 0
     conflicting_prediction_count = 0
-    for group in groups.values():
-        selected.append(max(group, key=lambda record: _summary_preference(record[0], record[1])))
-        if len(group) <= 1:
-            continue
-        duplicate_identity_count += 1
-        duplicate_files_skipped += len(group) - 1
-        truths = {
-            _normalize(_triage_dict(summary).get("ground_truth_mod", ""))
-            for _, summary in group
-        }
-        truths.discard("")
-        if len(truths) > 1:
-            conflicting_ground_truth_count += 1
-        predictions = {_prediction_fingerprint(summary) for _, summary in group}
-        if len(predictions) > 1:
-            conflicting_prediction_count += 1
+    recapture_differences = 0
+    for group in groups:
+        choices = [i for i in group if i in eligible]
+        if len(group) > 1:
+            truths = {_normalize(_triage_dict(records[i][1]).get("ground_truth_mod")) for i in group}
+            truths.discard("")
+            # A verified recapture may include extra streams. Compare copies of
+            # each observation first so a richer dump cannot hide a stale copy.
+            predictions = {False: set(), True: set()}
+            for i in group:
+                predictions[i in recaptures].add(_prediction_fingerprint(records[i][1]))
+            inconsistent = any(len(values) > 1 for values in predictions.values())
+            if len(truths) > 1:
+                conflicting_ground_truth_count += 1
+            if inconsistent:
+                conflicting_prediction_count += 1
+            elif len(predictions[True] | predictions[False]) > 1:
+                recapture_differences += 1
+            if len(truths) > 1 or inconsistent or identities[group[0]].digest in conflicting_roots:
+                excluded += len(choices)
+                continue
+        if choices:
+            best = max(choices, key=lambda i: _summary_preference(*records[i], i in recaptures, identities[i].digest))
+            selected.append(records[best])
 
     selected.sort(key=lambda record: str(record[0]).casefold())
-    return (
-        selected,
-        duplicate_files_skipped,
-        duplicate_identity_count,
-        conflicting_ground_truth_count,
-        conflicting_prediction_count,
-    )
+    return selected, {
+        "duplicate_files_skipped": len(records) - excluded - len(selected),
+        "duplicate_identity_count": sum(len(group) > 1 for group in groups),
+        "duplicate_conflicting_ground_truth_count": conflicting_ground_truth_count,
+        "duplicate_conflicting_prediction_count": conflicting_prediction_count,
+        "recapture_prediction_difference_count": recapture_differences,
+        "conflicting_root_count": len(conflicting_roots),
+        "excluded_files": excluded,
+    }
 
 
-def aggregate(root: Path, recursive: bool, pattern: str) -> dict[str, Any]:
+def aggregate(root: Path, recursive: bool, pattern: str, *, required_build: str | None = None) -> dict[str, Any]:
     files = _iter_summary_paths(root, recursive=recursive, pattern=pattern)
     buckets: dict[str, BucketStats] = {}
     parsed_files = 0
     parsed_records: list[tuple[Path, dict[str, Any]]] = []
+    builds: Counter[str] = Counter()
+    origins: Counter[str] = Counter()
+    identities: list[IncidentIdentity] = []
+    eligible: set[int] = set()
+    other_process_files = 0
 
     for path in files:
         summary = _read_json(path)
         if not isinstance(summary, dict):
             continue
         parsed_files += 1
+        # Check every file before deduplication so an older duplicate cannot
+        # be hidden by a more recently reviewed copy.
+        build = _normalize(summary.get("analyzer_build")) or "unknown"
+        builds[build] += 1
+        origin = _origin(summary)
+        origins[origin] += 1
+        identity = incident_identity(summary)
+        if other_process(summary):
+            other_process_files += 1
+        elif required_build is None or (build == required_build and origin == "incident" and identity.verified):
+            eligible.add(len(parsed_records))
+        identities.append(identity)
         parsed_records.append((path, summary))
 
-    (
-        unique_records,
-        duplicate_files_skipped,
-        duplicate_identity_count,
-        conflicting_ground_truth_count,
-        conflicting_prediction_count,
-    ) = _select_unique_incidents(parsed_records)
+    unique_records, duplicate_stats = _select_unique_incidents(parsed_records, identities, eligible)
 
     for path, summary in unique_records:
         raw_bucket_key = summary.get("crash_bucket_key", "")
@@ -358,11 +409,16 @@ def aggregate(root: Path, recursive: bool, pattern: str) -> dict[str, Any]:
         "recursive": recursive,
         "files_found": len(files),
         "files_parsed": parsed_files,
+        "analyzer_builds": dict(builds),
+        "other_process_files": other_process_files,
+        "non_incident_files": origins["non_incident"],
+        "unknown_origin_files": origins["unclassified"],
+        "identity_kinds": dict(Counter(identity.kind for identity in identities)),
+        "weak_identity_files": sum(not identity.verified for identity in identities),
+        "unlinked_recapture_files": sum(identity.recapture and not identity.root for identity in identities),
+        "invalid_root_files": sum(identity.invalid_link for identity in identities),
         "unique_incidents_analyzed": len(unique_records),
-        "duplicate_files_skipped": duplicate_files_skipped,
-        "duplicate_identity_count": duplicate_identity_count,
-        "duplicate_conflicting_ground_truth_count": conflicting_ground_truth_count,
-        "duplicate_conflicting_prediction_count": conflicting_prediction_count,
+        **duplicate_stats,
         "bucket_count": len(bucket_rows),
         "reviewed_total": reviewed_total,
         "gt_with_mod_total": gt_with_mod_total,
@@ -413,6 +469,7 @@ def evaluate_quality_gate(
     min_top3_recall: float | None,
     min_high_confidence_precision: float | None,
     max_abstention_rate: float | None,
+    required_build: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate optional release thresholds without inventing missing evidence.
 
@@ -427,9 +484,30 @@ def evaluate_quality_gate(
         "min_high_confidence_precision": min_high_confidence_precision,
         "max_abstention_rate": max_abstention_rate,
     }
-    configured = any(value is not None for value in thresholds.values())
+    configured = required_build is not None or any(value is not None for value in thresholds.values())
     failures: list[str] = []
 
+    if required_build is not None:
+        if report["files_found"] != report["files_parsed"]:
+            failures.append("reviewed corpus contains unreadable summaries")
+        if not report["gt_with_mod_total"]:
+            failures.append("reviewed corpus contains no labelled incidents")
+        if report.get("other_process_files"):
+            failures.append(f"non-game process dumps: {report['other_process_files']}")
+        if report["non_incident_files"]:
+            failures.append(f"synthetic or controlled summaries: {report['non_incident_files']}")
+        if report["unknown_origin_files"]:
+            failures.append(f"unknown origin: {report['unknown_origin_files']} (review and set triage.origin to incident)")
+        if report["weak_identity_files"]:
+            failures.append(f"unverified incident identity: {report['weak_identity_files']} "
+                            f"(unlinked recaptures: {report['unlinked_recapture_files']}, "
+                            f"invalid roots: {report['invalid_root_files']})")
+        stale = report["files_parsed"] - report["analyzer_builds"].get(required_build, 0)
+        if stale:
+            failures.append(f"summaries with missing or different analyzer_build: {stale} (expected {required_build})")
+
+    if configured and report.get("conflicting_root_count"):
+        failures.append(f"dump hashes with conflicting incident roots: {report['conflicting_root_count']}")
     conflicting_duplicates = int(report.get("duplicate_conflicting_ground_truth_count", 0))
     if configured and conflicting_duplicates:
         failures.append(
@@ -491,6 +569,7 @@ def evaluate_quality_gate(
 
     return {
         "configured": configured,
+        "required_analyzer_build": required_build,
         "passed": not failures,
         "thresholds": thresholds,
         "failures": failures,
@@ -504,9 +583,14 @@ def _print_table(report: dict[str, Any], top: int) -> None:
         f"unique={report['unique_incidents_analyzed']} buckets={report['bucket_count']}"
     )
     print(
+        f"unknown_origin={report['unknown_origin_files']} non_incident={report['non_incident_files']} "
+        f"weak_identity={report['weak_identity_files']} excluded={report['excluded_files']}"
+    )
+    print(
         f"duplicate_files_skipped={report['duplicate_files_skipped']} "
         f"duplicate_conflicting_ground_truth={report['duplicate_conflicting_ground_truth_count']} "
-        f"duplicate_conflicting_predictions={report['duplicate_conflicting_prediction_count']}"
+        f"duplicate_conflicting_predictions={report['duplicate_conflicting_prediction_count']} "
+        f"recapture_prediction_differences={report['recapture_prediction_difference_count']}"
     )
     print(
         "overall_top1_precision_vs_ground_truth_mod="
@@ -575,6 +659,11 @@ def main() -> int:
         help="Optional output path to save the aggregated report JSON",
     )
     parser.add_argument(
+        "--require-current-incidents",
+        action="store_true",
+        help="Require this analyzer build, explicit incident origin, and verified root ID or dump SHA-256",
+    )
+    parser.add_argument(
         "--min-ground-truth",
         type=int,
         help="Fail unless at least this many reviewed summaries contain ground_truth_mod",
@@ -611,10 +700,12 @@ def main() -> int:
     if args.min_high_confidence_predictions is not None and args.min_high_confidence_predictions < 0:
         parser.error("--min-high-confidence-predictions must be non-negative")
 
+    required_build = analyzer_build_id(Path(__file__).resolve().parents[1]) if args.require_current_incidents else None
     report = aggregate(
         root=args.root,
         recursive=not args.non_recursive,
         pattern=args.pattern,
+        required_build=required_build,
     )
     report["quality_gate"] = evaluate_quality_gate(
         report,
@@ -624,6 +715,7 @@ def main() -> int:
         min_top3_recall=args.min_top3_recall,
         min_high_confidence_precision=args.min_high_confidence_precision,
         max_abstention_rate=args.max_abstention_rate,
+        required_build=required_build,
     )
     _print_table(report, top=max(1, args.top))
 

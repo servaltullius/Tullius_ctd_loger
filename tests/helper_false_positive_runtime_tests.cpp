@@ -23,15 +23,18 @@
 
 #include "CaptureCommon.h"
 #include "CrashCapture.h"
+#include "DumpToolLaunch.h"
 #include "HelperLog.h"
 #include "HelperCommon.h"
 #include "HelperMainInternal.h"
 #include "HelperRuntimeTestUtils.h"
 #include "EtwCapture.h"
 #include "IncidentManifest.h"
+#include "PendingCrashAnalysisInternal.h"
 #include "ProcessUtil.h"
 #include "RetentionWorker.h"
 #include "SkyrimDiagHandle.h"
+#include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagProtocol.h"
 #include "WerExitEvent.h"
 
@@ -317,6 +320,7 @@ void TestCrashBucketStatsKeepTheMostRecentBuckets()
 
 void TestIncidentManifestUpdatePropagatesAtomicReplaceFailure()
 {
+  using namespace skydiag::helper::internal;
   const auto outBase = MakeTempDir(L"skydiag_manifest_replace_failure");
   const auto manifestPath = outBase / "SkyrimDiag_Incident_Crash_test.json";
   const std::string original = "{\"artifacts\":{\"etw_status\":\"recording\"}}";
@@ -342,11 +346,28 @@ void TestIncidentManifestUpdatePropagatesAtomicReplaceFailure()
   Require(
     err.find(L"atomic write failed") != std::wstring::npos,
     "Manifest updater must explain its atomic write failure");
+  Require(!WriteIncidentManifest(outBase, manifestPath, nlohmann::json::object()),
+    "Creating a new manifest at the locked name must fail too");
   CloseHandle(locked);
 
   Require(
     ReadAllTextUtf8(manifestPath) == original,
     "Failed manifest update must preserve the complete prior document");
+  // Once the lock is gone a later recapture decision must not update a
+  // stale file simply because it has the expected name.
+  PendingCrashAnalysis task{};
+  task.dumpPath = (outBase / L"SkyrimDiag_Crash_test.dmp").wstring();
+  WriteAllTextUtf8(SummaryPathForDump(task.dumpPath, outBase), R"({"crash_bucket_key":"test"})");
+  const auto cfg = MakeTestConfig();
+  PendingCrashRecaptureContext context{};
+  Require(TryEvaluateCrashRecapture(cfg, task, outBase, &context, &err), "Evaluate the recapture decision");
+  ApplyCrashRecaptureDecision(cfg, {}, outBase, task, context);
+  Require(ReadAllTextUtf8(manifestPath) == original, "The failed capture cannot update the older manifest");
+  Require(WriteIncidentManifest(outBase, manifestPath, nlohmann::json::object()), "Publish the new manifest");
+  task.manifestPath = manifestPath;
+  ApplyCrashRecaptureDecision(cfg, {}, outBase, task, context);
+  Require(nlohmann::json::parse(ReadAllTextUtf8(manifestPath)).contains("recapture_evaluation"),
+    "A successfully published manifest receives the recapture evaluation");
   std::filesystem::remove_all(outBase);
 }
 
@@ -2637,11 +2658,19 @@ HANDLE DuplicateProcessHandle(HANDLE process)
   return copy;
 }
 
-// After a crash the game exits non-zero and the helper shuts down. With no
-// viewer opened (AutoOpenViewerOnCrash=0) the headless analyzer is the only
-// thing writing the report, so it must be left to finish. When the viewer
-// opened at exit analyzes the same dump, the tracked analyzer is stopped.
-void TestShutdownLeavesTheAnalyzerRunningUnlessTheViewerOpened()
+// The stand-in starts with its current directory set to the temporary
+// output folder. Only the tests wait before removing that directory.
+void WaitForStandInViewers()
+{
+  const auto deadline = GetTickCount64() + 10000u;
+  while (skydiag::helper::internal::PollDumpToolProcesses()) {
+    Require(GetTickCount64() < deadline, "The stand-in viewer did not exit");
+    Sleep(10);
+  }
+}
+
+// Launching a viewer says nothing about whether the CLI published a report.
+void TestShutdownLeavesTheAnalyzerRunningWithOrWithoutAViewer()
 {
   using skydiag::helper::internal::ReleasePendingCrashAnalysisAtShutdown;
   const auto outBase = MakeTempDir(L"skydiag_helper_shutdown_analysis");
@@ -2665,9 +2694,16 @@ void TestShutdownLeavesTheAnalyzerRunningUnlessTheViewerOpened()
     state.pendingCrashAnalysis.active = true;
     state.pendingCrashAnalysis.process = DuplicateProcessHandle(analyzer.pi.hProcess);
     state.pendingCrashAnalysis.startedAtTick64 = GetTickCount64();
-    state.crashViewerLaunchedAtExit = true;
+    state.pendingCrashAnalysis.dumpPath = (outBase / L"SkyrimDiag_Crash_test.dmp").wstring();
+    state.pendingCrashViewerDumpPath = state.pendingCrashAnalysis.dumpPath;
+    auto cfg = MakeTestConfig();
+    cfg.autoOpenViewerOnCrash = true;
+    cfg.dumpToolExe = CurrentExecutablePath().wstring();
+    LaunchDeferredViewersAfterExit(cfg, outBase, 1u, false, &state);
     ReleasePendingCrashAnalysisAtShutdown(outBase, &state);
-    Require(WaitForSingleObject(analyzer.pi.hProcess, 5000) == WAIT_OBJECT_0, "The viewer analyzes the dump: tracked analyzer stopped");
+    Require(WaitForSingleObject(analyzer.pi.hProcess, 0) == WAIT_TIMEOUT,
+      "The analyzer continues even after a viewer process was created");
+    WaitForStandInViewers();
     TerminateChildProcess(&analyzer);
   }
   std::filesystem::remove_all(outBase);
@@ -4009,6 +4045,7 @@ void TestHandleProcessExitTick_KeepsACrashReportedUnhandledAtZeroExit()
     Require(HasFileWithPrefix(outBase, L"SkyrimDiag_CleanExitEvidence_") == !c.expectCrashKept, c.name);
     Require(!FileExists(outBase / "SkyrimDiag_WER_LocalDumps_Hint.txt"), c.name);
 
+    WaitForStandInViewers();
     CloseHandle(proc.unhandledEvent);
     TerminateChildProcess(&child);
     std::filesystem::remove_all(outBase);
@@ -4095,6 +4132,7 @@ void TestUnhandledSignal_ZeroExitInTheViewerWaitKeepsTheCrash()
       "The viewer is opened once");
   }
 
+  WaitForStandInViewers();
   CloseHandle(proc.crashEvent);
   CloseHandle(proc.unhandledEvent);
   CloseHandle(proc.dumpSettledEvent);
@@ -4204,6 +4242,7 @@ void TestHandleProcessExitTick_ReportsAReleasedCrashThePluginThenReportedUnhandl
       Require(log.find("DumpTool viewer launch succeeded") == std::string::npos, c.name);
     }
 
+    WaitForStandInViewers();
     CloseHandle(proc.unhandledEvent);
     TerminateChildProcess(&child);
     std::filesystem::remove_all(outBase);
@@ -4378,6 +4417,43 @@ private:
   Observer observer_;
   bool failed_ = false;
 };
+
+void TestCrashSidecarFailuresKeepTheDump()
+{
+  SecondFaultHarness harness;
+  harness.cfg.checkRecoveryBeforeCrashDump = false;
+  std::filesystem::path manifest;
+  std::filesystem::path scan;
+  // The first shutdown wait follows the dump write and precedes the
+  // sidecars. Block their exact names without guessing a timestamp.
+  ScopedCrashFilterWaitObserver observer([&](CrashFilterWait wait) {
+    if (wait != CrashFilterWait::kShutdown) {
+      return;
+    }
+    const auto stem = std::filesystem::path(harness.state.capturedCrashDumpPath).stem().wstring();
+    const auto ts = stem.substr(skydiag::helper::kCrashDumpPrefix.size());
+    manifest = harness.outBase / (L"SkyrimDiag_Incident_Crash_" + ts + L".json");
+    scan = harness.outBase / (stem + L"_PluginScan.json");
+    Require(std::filesystem::create_directory(manifest) && std::filesystem::create_directory(scan),
+      "Block the new crash manifest and plugin scan");
+    Require(SetEvent(harness.proc.unhandledEvent) != FALSE, "Confirm the crash");
+  });
+  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state),
+    "The crash is handled");
+  Require(!observer.Failed() && !manifest.empty(), "Both paths were blocked before the writes");
+  Require(harness.state.crashCaptured.latched && std::filesystem::is_regular_file(harness.state.capturedCrashDumpPath),
+    "The dump is kept despite both failures");
+  Require(harness.state.pendingCrashViewerDumpPath == harness.state.capturedCrashDumpPath,
+    "The dump is still queued for the viewer");
+  const auto log = ReadAllTextUtf8(harness.outBase / "SkyrimDiagHelper.log");
+  AssertContains(log, "Incident manifest write failed: " + skydiag::helper::internal::WideToUtf8(manifest.wstring()),
+    "The failure names the incident file");
+  AssertContains(log, "Plugin scan sidecar write failed: " + skydiag::helper::internal::WideToUtf8(scan.wstring()),
+    "The failure names the plugin scan");
+  Require(log.find("Incident manifest written:") == std::string::npos &&
+          log.find("Plugin scan sidecar written:") == std::string::npos,
+    "Neither failed sidecar is reported as written");
+}
 
 void CheckSecondFaultDump(
   const std::filesystem::path& path,
@@ -5371,7 +5447,8 @@ void TestSecondFaultFilesAreNeverReplaced()
   WriteAllTextUtf8(outBase / L"SkyrimDiag_SecondFault_20261126_120000_123-2.dmp.partial", "dump in progress");
   Require(skydiag::helper::internal::NewSecondFaultStem(outBase, ts) == stem(L"SkyrimDiag_SecondFault_20261126_120000_123-3"),
     "A dump in progress also takes its name");
-  Require(skydiag::helper::TryExtractTimestampToken("SkyrimDiag_SecondFault_20261126_120000_123-3") == std::string(ts.begin(), ts.end()),
+  Require(skydiag::helper::TryExtractTimestampToken("SkyrimDiag_SecondFault_20261126_120000_123-3") ==
+            skydiag::helper::internal::WideToUtf8(ts),
     "The suffix keeps the timestamp readable");
 
   const auto record = outBase / L"record.json";
@@ -5428,6 +5505,236 @@ void TestSecondFaultMappingMismatch()
   std::filesystem::remove_all(outBase);
 }
 
+void TestRecapturePolicyAndPublication(const std::filesystem::path& dir)
+{
+  using namespace skydiag::helper;
+  using namespace skydiag::helper::internal;
+  const std::wstring ts = L"20261211_223311_099";
+  PendingCrashAnalysis task{};
+  task.dumpPath = (dir / (L"SkyrimDiag_Crash_" + ts + L".dmp")).wstring();
+  task.manifestPath = dir / (L"SkyrimDiag_Incident_Crash_" + ts + L".json");
+  auto cfg = MakeTestConfig();
+  cfg.dumpToolExe = (dir / L"unavailable.exe").wstring();
+  cfg.dumpMode = DumpMode::kMini;
+  cfg.autoAnalyzeDump = true;
+  const auto make = [&](std::string_view kind, const RecaptureDecision* decision) {
+    return MakeIncidentManifestV1(kind, ts, 100u, task.dumpPath, std::nullopt, std::nullopt, "disabled",
+      0, nlohmann::json::object(), nullptr, decision, cfg, false);
+  };
+  Require(make("crash", nullptr)["recapture_evaluation"]["status_reason"] == "disabled",
+    "The default policy is disabled even without a configuration snapshot");
+  cfg.enableAutoRecaptureOnUnknownCrash = true;
+  for (const unsigned threshold : { 1u, 2u }) {
+    cfg.autoRecaptureUnknownBucketThreshold = threshold;
+    const auto decision = DecideFreezeRecapture(true, true, true, false, false, false, false, 1u, threshold);
+    for (const auto* kind : { "manual", "hang" }) {
+      const auto evaluation = make(kind, &decision).at("recapture_evaluation");
+      Require(evaluation.at("policy_matched") == (threshold == 1u) && evaluation.at("bucket_threshold") == threshold &&
+        evaluation.at("bucket_seen_count") == 1u && evaluation.at("supported") == false &&
+        evaluation.at("requested") == false && evaluation.at("attempted") == false &&
+        evaluation.at("written") == false && evaluation.at("triggered") == false &&
+        evaluation.at("dump") == "" && evaluation.at("status") == "skipped",
+        "A freeze policy match never claims a second capture");
+    }
+  }
+
+  const ParkedGame game;
+  auto shared = MakeSharedLayout();
+  auto proc = game.Attach(shared.get());
+  const RemoteParkedThread faulting{ game.ids.faultA };
+  auto& crash = shared->header.crash;
+  shared->header.crash_seq = 2u;
+  crash.exception_code = crash.exception_record.ExceptionCode = 0xC0000005u;
+  crash.faulting_tid = faulting.tid();
+  crash.context = faulting.Context();
+  crash.exception_addr = crash.context.Rip;
+  crash.exception_record.ExceptionAddress = reinterpret_cast<PVOID>(crash.context.Rip);
+  PendingCrashRecaptureContext context{};
+  context.bucketSeenCount = 2u;
+  context.recaptureDecision = DecideCrashRecapture(
+    true, true, true, 2u, 2u, 2u, false, false, false, false, false, cfg.dumpMode);
+  const auto evaluate = [&] {
+    Require(WriteIncidentManifest(dir, task.manifestPath, make("crash", nullptr)), "Create primary incident");
+    return ApplyCrashRecaptureDecision(cfg, proc, dir, task, context);
+  };
+  auto result = [&] { return nlohmann::json::parse(ReadAllTextUtf8(task.manifestPath)).at("recapture_evaluation"); };
+  const auto blocked = dir / (L"SkyrimDiag_Crash_" + ts + L"_Richer.dmp");
+  Require(std::filesystem::create_directory(blocked), "Block the requested recapture");
+  const auto failure = evaluate();
+  const auto failed = result();
+  Require(failure.dump.empty() && failed.at("requested") == true && failed.at("attempted") == true &&
+    failed.at("written") == false && failed.at("dump") == "" && failed.at("status") == "failed" &&
+    failed.at("win32_error") != 0u, "Record a write error without announcing a nonexistent dump");
+  Require(std::filesystem::remove(blocked), "Restore the temporary folder");
+  const auto saved = evaluate();
+  ShutdownRetentionWorker();
+  const auto success = result();
+  Require(FileExists(saved.dump) && FileExists(saved.manifest) &&
+    success.at("written") == true && success.at("triggered") == true &&
+    success.at("dump") == WideToUtf8(saved.dump.filename().wstring()),
+    "A successful recapture points at the published dump");
+  Require(TerminateProcess(game.child.pi.hProcess, 1u) != FALSE &&
+    WaitForSingleObject(proc.process, 5000) == WAIT_OBJECT_0, "End the test target");
+  evaluate();
+  const auto skipped = result();
+  Require(skipped.at("requested") == true && skipped.at("attempted") == false &&
+    skipped.at("written") == false && skipped.at("status_reason") == "process_exited",
+    "An exited target is never a write attempt");
+  skydiag::tests::runtime::CloseAttachedProcess(&proc);
+}
+
+int StandInTool(int argc, wchar_t** argv)
+{
+  const std::filesystem::path dump(argv[1]);
+  const auto stem = dump.stem().wstring();
+  if (!stem.starts_with(L"tool_test_")) {
+    return 0;
+  }
+  const auto dir = dump.parent_path();
+  const auto ready = dir / (stem + L"_viewer.pid");
+  bool headless = false;
+  for (int i = 4; i < argc; ++i) {
+    const std::wstring_view arg(argv[i]);
+    if (arg == L"--headless") {
+      headless = true;
+    }
+    if (arg == L"--wait-analysis-pid" && i + 1 < argc) {
+      WriteAllTextUtf8(ready, skydiag::helper::internal::WideToUtf8(argv[i + 1]));
+    }
+  }
+  if (!headless) {
+    if (stem == L"tool_test_late") {
+      Sleep(900);
+    } else if (stem == L"tool_test_normal") {
+      Sleep(1250);
+      return 0;
+    }
+    return 11;
+  }
+  if (stem == L"tool_test_cli_exit") {
+    return 17;
+  }
+  if (stem == L"tool_test_no_report") {
+    return 0;
+  }
+  const auto until = GetTickCount64() + 6000u;
+  while (!FileExists(ready) && GetTickCount64() < until) {
+    Sleep(10);
+  }
+  if (!FileExists(ready)) {
+    return 18;
+  }
+  Sleep(60);
+  if (ReadAllTextUtf8(ready) != std::to_string(GetCurrentProcessId())) {
+    return 19;
+  }
+  std::uint64_t size{}, time{};
+  Require(skydiag::TryQueryFileSizeAndWriteTimeUtc100nsForIo(dump, &size, &time), "Read the stand-in dump identity");
+  const nlohmann::json identity{
+    { "schema", "skydiag.dump_identity.v1" }, { "sha256", std::string(64, 'a') },
+    { "size_bytes", size }, { "last_write_time_utc_100ns", time }
+  };
+  WriteAllTextUtf8(dir / (stem + L"_SkyrimDiagReport.txt"), "report");
+  WriteAllTextUtf8(dir / (stem + L"_SkyrimDiagSummary.json"), nlohmann::json{
+    { "dump_identity", identity },
+    { "artifact_hashes", { { "report_sha256", "845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917" } } }
+  }.dump());
+  return 0;
+}
+
+// Run from a temporary folder so the test does not start a CLI next to the
+// real build, or depend on a viewer runtime installed on the test machine.
+void RunIsolatedLaunchScenarios(const std::filesystem::path& dir)
+{
+  using namespace skydiag::helper::internal;
+  const auto log = dir / L"SkyrimDiagHelper.log";
+  const auto dump = dir / L"tool_test_missing.dmp";
+  auto cfg = MakeTestConfig();
+  cfg.dumpToolExe = (dir / L"missing.exe").wstring();
+  StartDumpToolHeadlessIfConfigured(cfg, dump.wstring(), dir);
+  Require(!FileExists(log), "Disabling automatic analysis is not a launch failure");
+  cfg.autoAnalyzeDump = true;
+  StartDumpToolHeadlessIfConfigured(cfg, dump.wstring(), dir, L"manual");
+  AssertContains(ReadAllTextUtf8(log), "exe=missing.exe, win32_error=2", "Missing executable is logged");
+  cfg.dumpToolExe = dir.wstring();
+  StartDumpToolHeadlessIfConfigured(cfg, dump.wstring(), dir, L"hang");
+  AssertContains(ReadAllTextUtf8(log), "win32_error=5", "Access denied is logged separately");
+  Require(ReadAllTextUtf8(log).find(WideToUtf8(dir.wstring())) == std::string::npos,
+    "Analysis launch errors do not expose personal paths");
+
+  TestRecapturePolicyAndPublication(dir);
+  std::filesystem::copy_file(CurrentExecutablePath(), dir / L"SkyrimDiagDumpToolCli.exe");
+  cfg.dumpToolExe = CurrentExecutablePath().wstring();
+  const auto test = [&](const std::wstring& label, bool viewer) {
+    const auto path = dir / (L"tool_test_" + label + L".dmp");
+    WriteAllTextUtf8(path, "test");
+    StartDumpToolHeadlessIfConfigured(cfg, path.wstring(), dir, label);
+    if (viewer) {
+      StartDumpToolHeadlessIfConfigured(cfg, path.wstring(), dir, label);
+      Require(StartDumpToolViewer(cfg, path.wstring(), dir, label) == DumpToolViewerLaunchResult::kLaunched,
+        "Create the stand-in viewer");
+    }
+    const auto until = GetTickCount64() + 10000u;
+    const auto name = WideToUtf8(path.filename().wstring());
+    for (;;) {
+      PollDumpToolProcesses();
+      const auto text = ReadAllTextUtf8(log);
+      const bool exited = !viewer || text.find("DumpTool viewer exited (stage=exit, dump=" + name) != std::string::npos;
+      const bool verified = text.find("DumpTool headless report verified (stage=verify_outputs, dump=" + name) !=
+        std::string::npos;
+      const bool failed = text.find("DumpTool headless failed (stage=exit, dump=" + name) != std::string::npos ||
+        text.find("DumpTool headless failed (stage=verify_outputs, dump=" + name) != std::string::npos;
+      if (exited && (verified || failed)) {
+        Require(verified == viewer, "Only the complete matching report pair is accepted");
+        Require(CountOccurrences(text, "DumpTool headless started (stage=running, dump=" + name) == 1u,
+          "Exactly one CLI per report");
+        if (viewer) {
+          Require(HasPublishedDumpAnalysis(path.wstring(), dir), "Report survived viewer startup or exit");
+          const auto report = dir / (path.stem().wstring() + L"_SkyrimDiagReport.txt");
+          WriteAllTextUtf8(report, "alter!");
+          Require(!HasPublishedDumpAnalysis(path.wstring(), dir), "Reject a replaced same-size report");
+          WriteAllTextUtf8(report, "report");
+          Require(HasPublishedDumpAnalysis(path.wstring(), dir), "Recheck the exact report bytes");
+          WriteAllTextUtf8(path, "different dump");
+          Require(!HasPublishedDumpAnalysis(path.wstring(), dir), "Stale summary must not validate another dump");
+        }
+        break;
+      }
+      Require(GetTickCount64() < until, "The stand-in process did not exit");
+      Sleep(10);
+    }
+  };
+  test(L"cli_exit", false);
+  test(L"no_report", false);
+  test(L"immediate", true);
+  test(L"late", true);
+  test(L"normal", true);
+  const auto text = ReadAllTextUtf8(log);
+  AssertContains(text, "reason=cli_exit, retry=0, exit_code=17", "CLI startup failure retains its exit code");
+  AssertContains(text, "reason=late, retry=0, exit_code=11", "An exit beyond 500 ms is still observed");
+  AssertContains(text, "reason=normal, retry=0, exit_code=0", "Normal viewer exit is distinguishable");
+  PollDumpToolProcesses(true);
+}
+
+void TestIsolatedAnalysisLaunches()
+{
+  const auto dir = MakeTempDir(L"skydiag_tool_verification");
+  const auto exe = dir / L"standin.exe";
+  std::filesystem::copy_file(CurrentExecutablePath(), exe);
+  auto command = QuoteArg(exe.wstring()) + L" --launch-scenarios " + QuoteArg(dir.wstring());
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  Require(CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+    nullptr, dir.c_str(), &startup, &process) != FALSE, "Launch the isolated test process");
+  CloseHandle(process.hThread);
+  skydiag::UniqueHandle handle(process.hProcess);
+  Require(WaitForSingleObject(handle.get(), 60000) == WAIT_OBJECT_0, "The isolated launch tests terminated");
+  DWORD code{};
+  Require(GetExitCodeProcess(handle.get(), &code) && code == 0, "Isolated analysis launch regressions");
+  std::filesystem::remove_all(dir);
+}
+
 std::atomic<int> g_werExitLookupStubCalls{ 0 };
 
 std::optional<std::wstring> StubWerExitLookupForRuntimeTests(HANDLE, std::uint32_t, std::uint32_t)
@@ -5443,6 +5750,10 @@ int wmain(int argc, wchar_t** argv)
   try {
     if (const auto result = TryRunParkedGame(argc, argv)) {
       return *result;
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--launch-scenarios") {
+      RunIsolatedLaunchScenarios(argv[2]);
+      return 0;
     }
     skydiag::helper::internal::SetWerExitEventLineLookupOverrideForTests(&StubWerExitLookupForRuntimeTests);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--second-fault") {
@@ -5476,7 +5787,7 @@ int wmain(int argc, wchar_t** argv)
     // The stand-in for the dump viewer (HelperConfig::dumpToolExe), started as
     // "<dump> --out-dir <dir> ...": it ends at once, so nothing is left running.
     if (argc >= 3 && std::wstring_view(argv[2]) == L"--out-dir") {
-      return 0;
+      return StandInTool(argc, argv);
     }
     if (argc >= 2 && std::wstring_view(argv[1]) == L"-stop") {
       if (argc >= 3) {
@@ -5514,6 +5825,7 @@ int wmain(int argc, wchar_t** argv)
     TestWrongTypesInCrashBucketStatsAndSummaryAreDefaults();
     TestCrashBucketStatsKeepTheMostRecentBuckets();
     TestIncidentManifestUpdatePropagatesAtomicReplaceFailure();
+    SKYDIAG_RUN_TEST(TestCrashSidecarFailuresKeepTheDump);
     TestCleanupCrashArtifactsAfterZeroExit_RemovesHandledAccessViolationArtifacts();
     TestCleanupCrashArtifactsAfterZeroExit_RemovesItsRecapture();
     TestCleanupCrashArtifactsAfterZeroExit_StopsDelayedAnalyzerWriter();
@@ -5551,7 +5863,8 @@ int wmain(int argc, wchar_t** argv)
     TestUnhandledHoldAttachRetriesAndObservesInstallation();
     TestHandleLateRecoveryTick_KeepsACrashWithoutHeartbeat();
     TestOutputDirResolvesAgainstTheHelperFolder();
-    TestShutdownLeavesTheAnalyzerRunningUnlessTheViewerOpened();
+    TestShutdownLeavesTheAnalyzerRunningWithOrWithoutAViewer();
+    SKYDIAG_RUN_TEST(TestIsolatedAnalysisLaunches);
     TestAnalysisTimeoutLeavesTheReportToFinish();
     TestInitializeLoopState_RearmsAFrozenCrashNoHelperHandles();
     TestRearmFrozenCrash_SignalsAGenerationAgainOnlyOnce();

@@ -116,7 +116,10 @@ inline void WriteGpuDriverEventsSidecar(
       return;
     }
     const auto path = dumpPath.parent_path() / (dumpPath.stem().wstring() + L"_GpuDriverEvents.json");
-    WriteTextFileUtf8(path, json);
+    if (!WriteTextFileUtf8(path, json)) {
+      AppendLogLine(outBase, L"Graphics driver events sidecar write failed: " + path.wstring());
+      return;
+    }
     AppendLogLine(
       outBase,
       L"Graphics driver events since the game started: " + std::to_wstring(log.total) +

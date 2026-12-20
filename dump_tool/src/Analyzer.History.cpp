@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -27,8 +29,7 @@
 namespace skydiag::dump_tool {
 
 using skydiag::dump_tool::internal::output_writer::DefaultOutDirForDump;
-using skydiag::dump_tool::internal::output_writer::FindIncidentManifestForDump;
-using skydiag::dump_tool::internal::output_writer::TryLoadIncidentManifestJson;
+using skydiag::dump_tool::internal::output_writer::SelectIncidentForDump;
 
 std::filesystem::path ResolveCrashHistoryPath(
   const std::wstring& dumpPath,
@@ -60,15 +61,10 @@ void LoadIncidentCaptureProfile(
   const auto outBase = !outDir.empty()
     ? std::filesystem::path(outDir)
     : DefaultOutDirForDump(dumpFs);
-  const auto manifestPath = FindIncidentManifestForDump(outBase, dumpFs.stem().wstring());
-  if (manifestPath.empty()) {
-    return;
-  }
-
-  nlohmann::json incidentManifest;
-  if (!TryLoadIncidentManifestJson(manifestPath, &incidentManifest) || !incidentManifest.is_object()) {
-    return;
-  }
+  out.incident_snapshot = SelectIncidentForDump(dumpFs, outBase, out.pid);
+  if (out.incident_snapshot->path.empty()) return;
+  const auto incidentManifest = nlohmann::json::parse(out.incident_snapshot->bytes, nullptr, false);
+  if (!incidentManifest.is_object()) return;
 
   out.incident_capture_kind = JsonValueOr(incidentManifest, "capture_kind", std::string{});
   if (const auto diagnostics = incidentManifest.find("dump_diagnostics");
@@ -119,7 +115,8 @@ void LoadIncidentCaptureProfile(
     out.incident_capture_profile_full_memory = JsonValueOr(capture_profile, "include_full_memory", false);
   }
   if (incidentManifest.contains("recapture_evaluation") && incidentManifest["recapture_evaluation"].is_object()) {
-    const auto& recapture_evaluation = incidentManifest["recapture_evaluation"];
+    const auto recapture_evaluation =
+      internal::output_writer::NormalizeRecaptureEvaluation(incidentManifest["recapture_evaluation"]);
     out.incident_recapture_evaluation_present = true;
     out.incident_recapture_triggered = JsonValueOr(recapture_evaluation, "triggered", false);
     out.incident_recapture_kind = JsonValueOr(recapture_evaluation, "kind", std::string{});
@@ -187,7 +184,8 @@ std::vector<std::string> CollectHistoryCandidateKeys(const AnalysisResult& out)
   }
 
   if (!out.actionable_candidates.empty()) {
-    const auto limit = std::min<std::size_t>(out.actionable_candidates.size(), 5u);
+    const bool dataSource = out.quick_answer.case_id == "effect_mesh" || out.quick_answer.case_id == "casting_spell";
+    const auto limit = std::min<std::size_t>(out.actionable_candidates.size(), dataSource ? 1u : 5u);
     for (std::size_t i = 0; i < limit; ++i) {
       const auto& candidate = out.actionable_candidates[i];
       AppendHistoryCandidateKey(candidate.plugin_name, &seen, &keys);
@@ -274,6 +272,8 @@ void LoadCrashHistoryContext(
   history.LoadFromFile(historyPath);
   const auto dumpFile = WideToUtf8(std::filesystem::path(dumpPath).filename().wstring());
   const auto dumpIdentityKey = CrashHistoryIdentityKey(out);
+  const auto rootId = out.incident_snapshot ? out.incident_snapshot->root_id : std::string{};
+  const bool recapture = !rootId.empty() && out.incident_capture_kind == "crash_recapture";
   const auto bucketKey = WideToUtf8(out.crash_bucket_key);
 
   // ADR-0025: earlier failed loads of the same save (by capture time, so the
@@ -289,15 +289,27 @@ void LoadCrashHistoryContext(
     query.content_sha256 = out.dump_identity.sha256;
     query.dump_file = dumpFile;
     query.dump_identity_key = dumpIdentityKey;
+    query.root_incident_id = rootId;
+    query.is_recapture = recapture;
     const auto saveStats = history.GetSaveLoadCrashStats(query);
     out.save_load.earlier_crashes = saveStats.count;
     out.save_load.other_save_crashes = saveStats.other_save_count;
     out.save_load.crash_places = saveStats.places.size();
     out.save_load.all_places_known = saveStats.all_places_known;
-    out.save_load.history_fingerprint = history.SaveLoadHistoryFingerprint(out.dump_identity.sha256);
+    out.save_load.history_fingerprint = history.SaveLoadHistoryFingerprint(out.dump_identity.sha256, rootId, recapture);
   }
 
-  history.RemoveEntriesForDumpFile(dumpFile, dumpIdentityKey);
+  history.RemoveEntriesForDumpFile(dumpFile, dumpIdentityKey, rootId, recapture);
+  if (!out.matched_module_builds.empty() || !out.captured_plugin_dlls.empty()) {
+    CrashHistoryEntry current{};
+    current.dump_identity_key = dumpIdentityKey;
+    current.root_incident_id = rootId;
+    current.bucket_key = bucketKey;
+    current.capture_unix = out.dump_capture_unix;
+    current.matched_module_builds = out.matched_module_builds;
+    current.captured_plugin_dlls = out.captured_plugin_dlls;
+    out.repeated_modules = history.ComparePreviousModules(current);
+  }
 
   out.history_stats = history.GetModuleStats(20);
 
@@ -377,6 +389,98 @@ void RemoveReclassifiedCrashHistoryEntry(const std::filesystem::path& historyPat
   }
 }
 
+namespace {
+
+// A HANG1 bucket is also used for candidate correlation. Keep that contract
+// separate from the narrower, chronological episode count shown to players.
+void PrepareFreezeGroup(CrashHistoryEntry& entry, AnalysisResult& out)
+{
+  const auto& answer = out.quick_answer;
+  const auto& state = out.freeze_analysis.state_id;
+  if (!out.is_hang_like || out.is_manual_capture || out.is_second_fault_capture || out.exc_code ||
+      (answer.kind != "freeze" && answer.kind != "loading") || state.empty() ||
+      !entry.bucket_key.starts_with("HANG1-") || !entry.capture_unix || entry.dump_identity_key.empty() ||
+      internal::KeepsOutOfCrashHistory(out)) {
+    return;
+  }
+  const auto& deadlock = out.engine_lock_deadlock;
+  const bool mechanism = deadlock.detected || out.engine_spin.nan_detected ||
+    state == "crash_logger_thread_dump_deadlock" || out.modal_dialog_wait.detected;
+  const auto& wait = out.main_thread_wait;
+  std::string signature = answer.kind + "|" + out.game_version + "|" + state + "|" + entry.bucket_key;
+  if (out.modal_dialog_wait.detected) {
+    // A generic SKSE opener (or no opener) can report unrelated errors.
+    // Include the actual window and its named DLL in the hash only.
+    const auto& dialog = out.modal_dialog_wait;
+    const auto title = bucket::LowerTrimmed(dialog.dialog_title);
+    const auto message = bucket::LowerTrimmed(dialog.dialog_text);
+    const auto named = bucket::LowerTrimmed(dialog.named_module_filename);
+    if (title.empty() && message.empty() && named.empty()) return;
+    for (const auto* field : { &title, &message, &named }) {
+      const auto value = WideToUtf8(*field);
+      signature += "|" + std::to_string(value.size()) + ":" + value;
+    }
+  } else if (deadlock.kind == "confirmed_cycle") {
+    // Distinguish lock modes even when two cycles use the same call sites.
+    // Keep directed adjacency, independent of the starting thread and VA.
+    std::vector<std::string> edges;
+    for (const auto& link : deadlock.cycle) {
+      if (!link.lock_rva && (link.caller.module.empty() || !link.caller.offset)) return;
+      const auto site = link.lock_rva ? "static:" + std::to_string(*link.lock_rva)
+        : WideToUtf8(bucket::LowerTrimmed(link.caller.module)) + "+" + std::to_string(link.caller.offset);
+      edges.push_back(site + "/" + link.wants + "/" + link.held_as);
+    }
+    if (edges.empty()) return;
+    std::vector<std::string> pairs;
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+      pairs.push_back(edges[i] + ">" + edges[(i + 1) % edges.size()]);
+    }
+    std::ranges::sort(pairs);
+    for (const auto& pair : pairs) signature += "|" + pair;
+  } else if (!mechanism) {
+    const auto& owner = out.main_thread_lock_owner;
+    const bool identifiedOwner = state == "lock_owner_wait" && owner.tid &&
+      (!owner.top_module.empty() || !owner.thread_name.empty());
+    if (!identifiedOwner) {
+      if (!wait.wait_site_rva || wait.waiting_module.empty()) return;
+      signature += "|" + std::to_string(wait.wait_site_rva);
+    }
+  }
+  std::ostringstream groupKey;
+  groupKey << "FRZ1-" << std::hex << std::setw(16) << std::setfill('0') << bucket::Fnv1a64(signature);
+  entry.freeze_group_key = groupKey.str();
+  entry.freeze_episode_key = out.freeze_episode_key;
+  out.freeze_recurrence.match = mechanism ? "mechanism" : "wait_site";
+}
+
+void RecordFreezeRecurrence(const CrashHistory& history, const CrashHistoryEntry& entry, AnalysisResult& out)
+{
+  const bool mechanism = out.freeze_recurrence.match == "mechanism";
+  auto& group = out.freeze_recurrence;
+  group = history.GetFreezeRecurrence(entry);
+  group.match = mechanism ? "mechanism" : "wait_site";
+  if (group.occurrences < 2) return;
+
+  const auto n = std::to_wstring(group.occurrences);
+  const bool en = out.language == i18n::Language::kEnglish;
+  const auto note = mechanism
+    ? (en ? L"This freeze pattern has been recorded " + n + L" times."
+          : L"같은 유형의 프리징이 이번까지 " + n + L"회 기록됐습니다.")
+    : (en ? L"This wait pattern has appeared " + n + L" times. The causes may differ."
+          : L"같은 대기 양상이 이번까지 " + n + L"회 보였습니다. 원인은 서로 다를 수 있습니다.");
+  if (!out.quick_answer.context_note.empty()) out.quick_answer.context_note += L" ";
+  out.quick_answer.context_note += note;
+  out.summary_sentence += L" " + note;
+  EvidenceItem evidence{};
+  evidence.confidence_level = mechanism ? i18n::ConfidenceLevel::kHigh : i18n::ConfidenceLevel::kMedium;
+  evidence.confidence = i18n::ConfidenceText(out.language, evidence.confidence_level);
+  evidence.title = en ? L"Repeated freeze" : L"반복 프리징";
+  evidence.details = note + L" (" + Utf8OrAnsiToWide(group.key) + L")";
+  out.evidence.push_back(std::move(evidence));
+}
+
+}  // namespace
+
 void AppendCrashHistoryEntry(
   const std::filesystem::path& historyPath,
   const std::wstring& dumpPath,
@@ -387,37 +491,14 @@ void AppendCrashHistoryEntry(
     return;
   }
 
-  ScopedHistoryFileLock historyLock(historyPath);
-  if (!historyLock.Acquire(/*timeoutMs=*/2000)) {
-    out.diagnostics.push_back(L"[History] failed to acquire lock for crash_history.json");
-    return;
-  }
-
-  // Saving after a failed load would replace every earlier entry with this one.
-  CrashHistory history;
-  switch (history.Load(historyPath)) {
-    case CrashHistoryLoad::kLoaded:
-    case CrashHistoryLoad::kMissing:
-      break;
-    case CrashHistoryLoad::kDamaged:
-      if (!SetDamagedHistoryAside(historyPath, analysisTimestamp, out)) {
-        return;
-      }
-      break;
-    case CrashHistoryLoad::kUnreadable:
-      out.diagnostics.push_back(L"[History] crash_history.json could not be read; it is left as is, and this crash is not added");
-      return;
-    case CrashHistoryLoad::kUnsupportedVersion:
-      out.diagnostics.push_back(
-        L"[History] crash_history.json has a version this analyzer does not know; it is left as is, and this crash is "
-        L"not added");
-      return;
-  }
-
   CrashHistoryEntry entry{};
   entry.timestamp_utc = analysisTimestamp;
   entry.dump_file = WideToUtf8(std::filesystem::path(dumpPath).filename().wstring());
   entry.dump_identity_key = CrashHistoryIdentityKey(out);
+  if (out.incident_snapshot) {
+    entry.root_incident_id = out.incident_snapshot->root_id;
+    entry.is_recapture = !entry.root_incident_id.empty() && out.incident_capture_kind == "crash_recapture";
+  }
   entry.bucket_key = WideToUtf8(out.crash_bucket_key);
 
   // A freeze's top is the module its quick answer names, and none when it
@@ -460,6 +541,8 @@ void AppendCrashHistoryEntry(
     entry.signature_id = out.signature_match->id;
   }
   entry.candidate_keys = CollectHistoryCandidateKeys(out);
+  entry.matched_module_builds = out.matched_module_builds;
+  entry.captured_plugin_dlls = out.captured_plugin_dlls;
   entry.capture_unix = out.dump_capture_unix;
   if (internal::CountsAsFailedLoad(out)) {
     entry.loading_save_key = out.save_load.key;
@@ -468,9 +551,55 @@ void AppendCrashHistoryEntry(
     entry.loading_attempt_key = out.save_load.attempt_key;
   }
 
-  history.AddEntry(std::move(entry));
-  if (!history.SaveToFile(historyPath)) {
+  PrepareFreezeGroup(entry, out);
+  // A transient I/O failure is not evidence that this freeze has no history.
+  // The viewer can retry an eligible capture on the next open after recovery.
+  out.freeze_history_pending = !entry.freeze_group_key.empty();
+  ScopedHistoryFileLock historyLock(historyPath);
+  if (!historyLock.Acquire(/*timeoutMs=*/2000)) {
+    out.diagnostics.push_back(L"[History] failed to acquire lock for crash_history.json");
+    return;
+  }
+
+  // Saving after a failed load would replace every earlier entry with this one.
+  CrashHistory history;
+  switch (history.Load(historyPath)) {
+    case CrashHistoryLoad::kLoaded:
+    case CrashHistoryLoad::kMissing:
+      break;
+    case CrashHistoryLoad::kDamaged:
+      if (!SetDamagedHistoryAside(historyPath, analysisTimestamp, out)) {
+        return;
+      }
+      break;
+    case CrashHistoryLoad::kUnreadable:
+      out.diagnostics.push_back(L"[History] crash_history.json could not be read; it is left as is, and this crash is not added");
+      return;
+    case CrashHistoryLoad::kUnsupportedVersion:
+      out.freeze_history_pending = false;
+      out.diagnostics.push_back(
+        L"[History] crash_history.json has a version this analyzer does not know; it is left as is, and this crash is "
+        L"not added");
+      return;
+  }
+
+  const auto save = [&]() {
+    if (history.SaveToFile(historyPath)) return true;
     out.diagnostics.push_back(L"[History] failed to save crash_history.json");
+    return false;
+  };
+  if (!out.freeze_history_pending) {
+    history.AddEntry(std::move(entry));
+    save();
+    return;
+  }
+
+  // Keep this entry for the count. Only fingerprint rows that survived the
+  // size cap and copy merge and were successfully committed to the history.
+  history.AddEntry(entry);
+  if (save()) {
+    RecordFreezeRecurrence(history, entry, out);
+    out.freeze_history_pending = false;
   }
 }
 

@@ -895,6 +895,7 @@ bool TryComputeStackwalkSuspects(
       out.suspects = std::move(candidate.suspects);
     }
     out.stackwalk_primary_tid = candidate.tid;
+    out.stackwalk_primary_pcs = candidate.pcs;
     out.stackwalk_reached_thread_start = WalkReachedThreadStart(candidate.end);
     out.stackwalk_primary_modules.clear();
     out.stackwalk_primary_modules.reserve(candidate.pcs.size());

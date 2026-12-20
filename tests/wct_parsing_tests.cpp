@@ -562,8 +562,38 @@ static void Test_ActivelyRunningThreadsAcrossPasses()
   assert(active[0] == 10u);
 }
 
+static void Test_CyclePersistenceAndManualWindow()
+{
+  const std::string no = R"([{"tid":10,"isCycle":false}])";
+  const std::string yes = R"([{"tid":10,"isCycle":true}])";
+  const std::string other = R"([{"tid":20,"isCycle":true}])";
+  for (const auto& samples : {TwoPassCapture(no, yes), TwoPassCapture(yes, no), TwoPassCapture(yes, other)}) {
+    const auto parsed = TryParseWctFreezeSummary(samples);
+    assert(parsed && parsed->transient_cycle && parsed->cycles == 0 && !parsed->cycle_consensus);
+    assert(parsed->cycle_thread_ids.empty());
+  }
+  const auto stable = TryParseWctFreezeSummary(TwoPassCapture(yes, yes));
+  assert(stable && stable->cycles == 1 && stable->cycle_consensus && !stable->transient_cycle);
+  assert(stable->cycle_thread_ids == std::vector<std::uint32_t>{10});
+  const auto legacy = TryParseWctFreezeSummary(R"({"threads":[{"tid":10,"isCycle":true}]})");
+  assert(legacy && legacy->cycles == 1 && legacy->single_sample_cycle);
+  using namespace skydiag::dump_tool::internal;
+  for (double age : {4.9, 5., 9.9, 10., 17.}) {
+    for (bool front : {true, false}) {
+      for (bool responds : {true, false}) {
+        const WctGameWindowState w{true, front, true, responds};
+        assert(CaptureSuggestsHang("manual", age, 10, w) == (age >= 5. && (front || !responds)));
+        assert(CaptureSuggestsHang("hang", age, 10, w));
+      }
+    }
+    assert(!CaptureSuggestsHang("manual", age, 10, {}));
+    assert(CaptureSuggestsHang("", age, 10, {}) == (age >= 10.));
+  }
+}
+
 int main()
 {
+  Test_CyclePersistenceAndManualWindow();
   Test_EmptyInput_ReturnsEmpty();
   Test_InvalidJson_ReturnsEmpty();
   Test_NoThreadsKey_ReturnsEmpty();

@@ -953,6 +953,10 @@ add_test(
 add_executable(skydiag_quality_corpus_runner
   quality_corpus_runner.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CandidateConsensus.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CandidateRows.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseCore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseFiles.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/CrashLoggerParseObjects.cpp"
 )
 
 target_include_directories(skydiag_quality_corpus_runner PRIVATE
@@ -990,6 +994,14 @@ add_test(
   NAME skydiag_share_text_fixture_tests
   COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/share_text_fixture_tests.py"
 )
+
+add_test(
+  NAME skydiag_candidate_rows_contract_tests
+  COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/candidate_rows_contract_tests.py"
+    --runner "$<TARGET_FILE:skydiag_quality_corpus_runner>"
+)
+set_tests_properties(skydiag_candidate_rows_contract_tests skydiag_share_text_fixture_tests
+  PROPERTIES RESOURCE_LOCK skydiag_share_text_harness)
 
 add_test(
   NAME skydiag_game_function_names_generator_tests
@@ -1081,10 +1093,21 @@ set_tests_properties(skydiag_event_detail_guard_tests PROPERTIES
 )
 
 if(WIN32)
+  add_test(
+    NAME skydiag_windows_build_path_tests
+    COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/windows_build_path_tests.py"
+  )
+
   add_executable(skydiag_minidump_fixture_writer
     minidump_fixture_writer.cpp
   )
   target_link_libraries(skydiag_minidump_fixture_writer PRIVATE Dbghelp)
+
+  add_test(
+    NAME skydiag_cli_input_contract_tests
+    COMMAND "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/cli_input_contract_tests.py"
+      "$<TARGET_FILE:SkyrimDiagDumpToolCli>" "$<TARGET_FILE:skydiag_minidump_fixture_writer>"
+  )
 
   add_library(skydiag_helper_runtime_test_support STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/AddressLibraryFile.cpp"
@@ -1151,6 +1174,7 @@ if(WIN32)
       skydiag_shared
       nlohmann_json::nlohmann_json
       Advapi32
+      Bcrypt
       User32
       Dbghelp
       Version
@@ -1359,6 +1383,13 @@ if(WIN32)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-fakes/crashlogger"
   )
 
+  add_executable(skydiag_grass_cache_runtime_tests grass_cache_runtime_tests.cpp)
+  target_link_libraries(skydiag_grass_cache_runtime_tests PRIVATE skydiag_helper_runtime_test_support)
+  add_dependencies(skydiag_grass_cache_runtime_tests skydiag_fake_crashlogger)
+  add_test(NAME skydiag_grass_cache_runtime_tests
+    COMMAND skydiag_grass_cache_runtime_tests "$<TARGET_FILE:skydiag_fake_crashlogger>")
+  set_tests_properties(skydiag_grass_cache_runtime_tests PROPERTIES TIMEOUT 30)
+
   # Also runs copies of itself that end on an unhandled exception, attached to
   # through the helper's ProcessAttach as the helper would.
   add_executable(skydiag_plugin_crash_handler_runtime_tests
@@ -1487,6 +1518,7 @@ add_executable(skydiag_mo2_index_tests
   mo2_index_tests.cpp
   test_utf_stub.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/Mo2Index.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/BsaIndex.cpp"
 )
 
 target_include_directories(skydiag_mo2_index_tests PRIVATE

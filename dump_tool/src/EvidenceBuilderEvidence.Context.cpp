@@ -238,7 +238,8 @@ void BuildHistoryEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     }
   }
 
-  if (r.history_correlation.count > 1) {
+  // Hangs get a distinct episode count once the final wait has been classified.
+  if (r.history_correlation.count > 1 && !(r.is_hang_like && !r.crash_bucket_key.empty())) {
     EvidenceItem e{};
     e.confidence_level = i18n::ConfidenceLevel::kHigh;
     e.confidence = ConfidenceText(lang, e.confidence_level);

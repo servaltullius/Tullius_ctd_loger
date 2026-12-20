@@ -22,6 +22,11 @@ namespace skydiag::helper::internal {
 
 std::wstring Timestamp();
 std::wstring Timestamp(const SYSTEMTIME& localTime);
+// Pick the timestamp for an entire capture (dump, WCT, manifest and logs).
+// The dump writer still publishes without replacement if another writer races.
+std::wstring AvailableCaptureTimestamp(
+  const std::filesystem::path& dir, std::wstring_view prefix, const std::wstring& proposed,
+  std::wstring_view variant = {});
 // Creates the folder and checks that a file can be written in it; err says why not.
 bool PrepareWritableOutputDir(const std::filesystem::path& dir, std::wstring* err);
 // cfg.outputDir, or the first writable cfg.outputDirFallbacks entry when it
@@ -31,7 +36,7 @@ bool PrepareWritableOutputDir(const std::filesystem::path& dir, std::wstring* er
 std::filesystem::path ConfiguredOutputBase(const skydiag::helper::HelperConfig& cfg);
 std::filesystem::path MakeOutputBase(const skydiag::helper::HelperConfig& cfg);
 
-bool WriteTextFileUtf8(const std::filesystem::path& path, const std::string& s);
+[[nodiscard]] bool WriteTextFileUtf8(const std::filesystem::path& path, const std::string& s);
 // As WriteTextFileUtf8, but fails rather than replace a file already there.
 bool CreateTextFileUtf8(const std::filesystem::path& path, const std::string& s);
 // As WriteTextFileUtf8, but only replaces a file still there: fails, and

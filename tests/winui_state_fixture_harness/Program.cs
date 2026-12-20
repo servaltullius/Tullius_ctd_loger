@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkyrimDiagDumpToolWinUI;
 
-internal static class Program
+internal static partial class Program
 {
     private static async Task<int> Main()
     {
@@ -347,6 +347,9 @@ internal static class Program
 
             await CheckReanalysisByAnalyzerVersion(root, identityA);
             await CheckSavedAnalysisSelection(root, dumpA, identityA, identityB);
+            await CheckAnalysisInputs(root);
+            await CheckVerifiedArtifacts(root, dumpA, identityA, identityB);
+            await CheckHelperAnalysisOptions();
             await CheckSaveLoadHistoryFingerprint(root, identityA);
             CheckIniTextDecoding();
             CheckLegacyLayoutFlags();
@@ -363,6 +366,7 @@ internal static class Program
             await CheckDumpIdentityReuseAndSharedRead(root);
             await CheckRecentDumpsDefaultCapIncludesMoreThanTwelve(root);
             await CheckProcessExitPresentation(root);
+            await CheckOtherProcessPresentation(root);
             await CheckMainThreadWaiterPresentation(root, identityA);
             CheckPlainDetails(root, identityA);
 
@@ -475,6 +479,43 @@ internal static class Program
         Require(Read() is { NeedsReanalysis: true } changed && changed.SummaryPath == identityPath,
             "a changed save-load history must still require reanalysis of the matching build");
 
+        node.Remove("save_load");
+        node["quick_answer"]!["kind"] = "freeze";
+        var recurrence = new JsonObject { ["key"] = "FRZ1-group", ["capture_unix"] = 20,
+            ["history_fingerprint"] = "0000000000000000", ["occurrences"] = 1 };
+        node["freeze_analysis"] = new JsonObject { ["recurrence"] = recurrence };
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        var historyPath = Path.Combine(outDir, "crash_history.json");
+        var rows = new JsonArray(
+            new JsonObject { ["freeze_group_key"] = "other", ["capture_unix"] = 5, ["dump_identity_key"] = "x" },
+            new JsonObject { ["freeze_group_key"] = "FRZ1-group", ["capture_unix"] = 30, ["dump_identity_key"] = "c" },
+            new JsonObject { ["freeze_group_key"] = "FRZ1-group", ["capture_unix"] = 20, ["dump_identity_key"] = "b" });
+        var history = new JsonObject { ["entries"] = rows };
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        Require(Read() is { NeedsReanalysis: false }, "another group and future freezes cannot stale the count");
+        rows.Add(new JsonObject { ["freeze_group_key"] = "FRZ1-group", ["capture_unix"] = 10,
+            ["dump_identity_key"] = "a", ["freeze_episode_key"] = "hb", ["root_incident_id"] = "hang_1" });
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        Require(Read() is { NeedsReanalysis: true }, "an older freeze analyzed later changes the saved count");
+        recurrence["history_fingerprint"] = "197e2e0ce642f1ac";
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        Require(Read() is { NeedsReanalysis: false }, "refreshed native fingerprint must be reusable");
+        rows[3]!["root_incident_id"] = "hang_2";
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        Require(Read() is { NeedsReanalysis: true }, "changing the earlier incident binding invalidates the count");
+        File.Delete(historyPath);
+        Require(Read() is { NeedsReanalysis: true }, "removing the earlier history invalidates the count");
+
+        node["freeze_analysis"] = new JsonObject { ["history_pending"] = true, ["recurrence"] = null };
+        await AtomicFile.WriteAllTextAsync(identityPath, node.ToJsonString(), CancellationToken.None);
+        Require(Read() is { NeedsReanalysis: true } && !File.Exists(historyPath),
+            "a pending freeze retries without creating history during the cache check");
+        await File.WriteAllTextAsync(historyPath, history.ToJsonString());
+        using (File.Open(historyPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Require(Read() is { NeedsReanalysis: false }, "a locked history defers the retry");
+        Require(Read() is { NeedsReanalysis: true }, "an unlocked history retries a pending freeze");
+        File.Delete(historyPath);
+
         await File.WriteAllTextAsync(identityPath, "{ broken");
         Require(Read()?.SummaryPath == copyPath, "an unreadable identity summary must fall back to the copy");
         node["dump_identity"] = otherIdentity.ToJsonObject();
@@ -497,6 +538,10 @@ internal static class Program
     // reads the same file), and a summary keeps the one it was judged on.
     private static async Task CheckSaveLoadHistoryFingerprint(string root, DumpIdentityContract identity)
     {
+        using var linked = JsonDocument.Parse("""{"entries":[{"dump_identity_key":"bbb.size.time","related_dump_keys":["aaa.size.time"],"loading_save_key":"save"}]}""");
+        Require(SaveLoadHistoryFingerprint.ComputeFrom(linked.RootElement, "aaa") == "0000000000000000" &&
+                SaveLoadHistoryFingerprint.ComputeFrom(linked.RootElement, "ccc") != "0000000000000000",
+            "a recapture does not count as earlier history for its own original");
         var fixture = Path.Combine(
             Directory.GetCurrentDirectory(), "tests", "data", "save_load_history", "crash_history.json");
         Require(File.Exists(fixture), "the shared crash_history.json fixture is found from the repository root");
@@ -639,6 +684,9 @@ internal static class Program
         node["resources"] = new JsonArray(Enumerable.Range(1, 31).Select(i => new JsonObject
         {
             ["path"] = $"textures/resource-{i}.dds",
+            ["archive_providers"] = i == 1 ? new JsonArray(
+                new JsonObject { ["mod"] = "Sky", ["archive"] = "Sky - Textures.bsa" },
+                new JsonObject { ["archive"] = "missing-mod.bsa" }) : null,
         }).ToArray());
 
         var path = Path.Combine(root, "detailed-diagnostics.json");
@@ -672,6 +720,7 @@ internal static class Program
                 "Freeze lead", "Recorded action", "Recorded uncertainty", "Recorded mechanism",
                 "Candidate 6", "Explanation 6", "Reference.esp", "0123ABCD", "Evidence 81", "Details 81",
                 "Step 13", "Frame 161", "textures/resource-30.dds", "Event #51 | <redacted>",
+                isKorean ? "분석 시점의 BSA: Sky (Sky - Textures.bsa)" : "BSA at analysis time: Sky (Sky - Textures.bsa)",
                 isKorean ? "## 콜스택" : "## Callstack",
             })
             {
@@ -738,6 +787,43 @@ internal static class Program
         safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
         Require(safetyVm.QuickAnswerModFile == "Example.dll" && safetyVm.QuickAnswerContextNote.Length == 0,
             "ordinary mod leads should not duplicate their plain headline in QuickAnswerContextNote");
+
+        var input = node.DeepClone();
+        input["quick_answer"]!["context_note"] = "Origin.dll called Example.dll.";
+        input["quick_answer"]!["suspect_file"] = "Origin.dll";
+        input["exception"]!["inferred_mod_name"] = "Receiver";
+        input["actionable_candidates"] = JsonNode.Parse("""
+            [{"module_filename":"Origin.dll","display_name":"Origin","status_id":"reference_clue"},
+             {"module_filename":"Example.dll","display_name":"Example","mod_name":"Receiver","status_id":"related"}]
+            """);
+        input["candidate_rows"] = JsonNode.Parse("""[{"kind":"actionable","index":0},{"kind":"actionable","index":1}]""");
+        input["recommendations"] = new JsonArray("[Actionable candidate] Recorded action");
+        foreach (var role in new[] { "event_caller", "spell_source" })
+        {
+            input["quick_answer"]!["case"] = role;
+            await File.WriteAllTextAsync(path, input.ToJsonString());
+            safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            var copied = safetyVm.BuildSummaryClipboardText()!;
+            Require(copied.Contains("Fault site mod: Receiver") && copied.Contains("Next action: Recorded action") &&
+                    safetyVm.QuickAnswerModFile == "Origin.dll" &&
+                    safetyVm.BuildCommunityShareText()!.Contains("Origin.dll called Example.dll."),
+                "the first check and the receiving mod must remain distinct in copied text");
+        }
+
+        input["exception"]!["module_plus_offset"] = "SkyrimSE.exe+0x123";
+        foreach (var (role, source) in new[] { ("casting_spell", "Example.esp"), ("effect_mesh", "Arc.nif") })
+        {
+            input["quick_answer"]!["case"] = role;
+            input["quick_answer"]!["suspect_file"] = source;
+            input["quick_answer"]!["context_note"] = $"Check the source of {source}.";
+            await File.WriteAllTextAsync(path, input.ToJsonString());
+            safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            var copied = safetyVm.BuildSummaryClipboardText()!;
+            Require(!copied.Contains("Fault site mod: Receiver") && copied.Contains("Next action: Recorded action") &&
+                    safetyVm.QuickAnswerModFile == source &&
+                    safetyVm.BuildCommunityShareText()!.Contains($"Check the source of {source}."),
+                "an engine crash must preserve the data source and its recorded action");
+        }
 
         // Fallback with empty exception location and empty dump path must not emit dangling label-only lines.
         node["exception"] = new JsonObject { ["module_plus_offset"] = "" };
@@ -894,25 +980,44 @@ internal static class Program
         Directory.CreateDirectory(dir);
         var directLog = Path.Combine(dir, "crash-2026-11-20-01-00-00.log");
         await File.WriteAllTextAsync(directLog, "Skyrim SSE v1.6.1170");
+        var digest = HashFile(directLog);
 
         Require(
             string.Equals(
-                MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, null, null),
+                MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, null, null, digest),
                 directLog,
                 StringComparison.OrdinalIgnoreCase),
             "unredacted existing Crash Logger log path must resolve directly");
         Require(
             string.Equals(
-                MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\crash-2026-11-20-01-00-00.log", null, dir),
+                MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\crash-2026-11-20-01-00-00.log", null, dir, digest),
                 directLog,
                 StringComparison.OrdinalIgnoreCase),
             "redacted Crash Logger log path must resolve by filename in outDir");
         Require(
-            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\missing-crash.log", null, dir) is null,
+            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\missing-crash.log", null, dir, digest) is null,
             "missing Crash Logger log must resolve to null");
         Require(
-            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\..", null, dir) is null,
+            MainWindowViewModel.ResolveCrashLoggerLogPath("<redacted>\\..", null, dir, digest) is null,
             "traversal filename must resolve to null");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, null, null, null) is null,
+            "older summaries without a log digest do not establish which original to open");
+        var outDir = Path.Combine(root, "same-name");
+        Directory.CreateDirectory(outDir);
+        var other = Path.Combine(outDir, Path.GetFileName(directLog));
+        await File.WriteAllTextAsync(other, "OtherFile.esp");
+        var redacted = "<redacted>\\" + Path.GetFileName(directLog);
+        var dump = Path.Combine(dir, "fixture.dmp");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, digest) == directLog,
+            "the analyzed input wins over an unrelated same-name output");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, HashFile(other)) == other,
+            "the digest, not directory order, chooses the original");
+        await File.WriteAllTextAsync(directLog, "Replaced log");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, digest) is null &&
+                MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, dump, outDir, digest) is null,
+            "replacing an original invalidates both redacted and absolute links");
+        using var afterReplacement = AnalysisFiles.OpenVerified(directLog, digest, CancellationToken.None);
+        Require(afterReplacement is null, "the click-time check must reject a replacement after rendering");
     }
 
     private static async Task CheckCrashLoggerLogPathExtensions(string root)
@@ -925,25 +1030,32 @@ internal static class Program
         await File.WriteAllTextAsync(batchPath, "fixture");
         await File.WriteAllTextAsync(logPath, "Skyrim SSE v1.6.1170");
 
-        async Task<string?> ResolveSummaryLogPath(string path)
+        async Task<string?> ResolveSummaryLogPath(string path, string expectedPath)
         {
             var summary = new JsonObject
             {
-                ["crash_logger"] = new JsonObject { ["log_path"] = path },
+                ["crash_logger"] = new JsonObject { ["log_path"] = path, ["log_sha256"] = HashFile(expectedPath) },
             };
             await File.WriteAllTextAsync(summaryPath, summary.ToJsonString());
             var loaded = AnalysisSummary.LoadFromSummaryFile(summaryPath);
-            return MainWindowViewModel.ResolveCrashLoggerLogPath(loaded.CrashLoggerLogPath, null, dir);
+            return MainWindowViewModel.ResolveCrashLoggerLogPath(loaded.CrashLoggerLogPath, null, dir, loaded.CrashLoggerLogSha256);
         }
 
-        Require(await ResolveSummaryLogPath(batchPath) is null, "summary must reject an existing .bat path");
+        Require(await ResolveSummaryLogPath(batchPath, batchPath) is null, "summary must reject an existing .bat path");
         Require(
-            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(batchPath)) is null,
+            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(batchPath), batchPath) is null,
             "summary must reject a matching .bat candidate in outDir");
-        Require(await ResolveSummaryLogPath(logPath) == logPath, "summary must accept an existing uppercase .LOG path");
+        Require(await ResolveSummaryLogPath(logPath, logPath) == logPath, "summary must accept an existing uppercase .LOG path");
         Require(
-            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(logPath)) == logPath,
+            await ResolveSummaryLogPath("<redacted>\\" + Path.GetFileName(logPath), logPath) == logPath,
             "summary must accept a matching uppercase .LOG candidate in outDir");
+        var textLog = Path.Combine(dir, "crash.txt");
+        await File.WriteAllTextAsync(textLog, "CrashLoggerSSE v1\nCrash time: local", System.Text.Encoding.UTF8);
+        Require(await ResolveSummaryLogPath("<redacted>\\crash.txt", textLog) == textLog &&
+                await ResolveSummaryLogPath(textLog, textLog) == textLog,
+            "verified .txt reports are valid, including a UTF-8 BOM in the digest");
+        Require(await ResolveSummaryLogPath("<redacted>\\crash.txt", logPath) is null,
+            "a sibling .LOG never substitutes for a differently hashed .txt");
     }
 
     private static async Task CheckSecondFaultAndHelperLogResolution(string root)
@@ -1144,6 +1256,34 @@ internal static class Program
         foreach (var cachedDump in cachedDumps)
         {
             Require(!discoveredPaths.Contains(cachedDump), $"recent-dump discovery must skip {cachedDump}");
+        }
+    }
+
+    private static async Task CheckOtherProcessPresentation(string root)
+    {
+        var dir = Path.Combine(root, "other_process");
+        Directory.CreateDirectory(dir);
+        var dump = Path.Combine(dir, "SkyrimDiag_Crash_20261204_035540_780.dmp");
+        await File.WriteAllBytesAsync(dump, new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        var identity = await DumpIdentityContract.ComputeAsync(dump, CancellationToken.None);
+        var node = JsonNode.Parse(BuildSummary(identity))!.AsObject();
+        node["analysis"]!["target_status"] = "other";
+        node["quick_answer"] = new JsonObject
+        {
+            ["kind"] = "other_process", ["case"] = "other_process",
+            ["headline"] = "Example.exe", ["action"] = "Check the dump source."
+        };
+        var path = NativeAnalyzerBridge.ResolveSummaryPath(dump, dir);
+        await File.WriteAllTextAsync(path, node.ToJsonString());
+        foreach (var korean in new[] { false, true })
+        {
+            var vm = new MainWindowViewModel(isKorean: korean) { CurrentDumpPath = dump };
+            vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            Require(vm.IncidentHeading.Kind == "other_process" && vm.QuickAnswerModFile.Length == 0 &&
+                vm.Suspects.Count == 0 && vm.ModNameText.Length == 0 && !vm.ShowCorrelationBadge,
+                "a non-game executable is not a mod candidate");
+            foreach (var text in new[] { vm.BuildCommunityShareText(), vm.BuildSummaryClipboardText() })
+                Require(text!.Contains("Example.exe") && !text.Contains("CTD"), "share the process warning");
         }
     }
 
@@ -1539,6 +1679,38 @@ internal static class Program
                     vm.PlainClueItems[1].Contains(korean ? "프리징" : "freeze pattern") &&
                     vm.PlainCheckItems.Count == 0,
                 "a freeze should explain what the game was waiting for, use freeze wording for repeats, and discard earlier steps");
+
+            var oldFreeze = node["freeze_analysis"]?.DeepClone();
+            node["freeze_analysis"] = new JsonObject
+            {
+                ["recurrence"] = new JsonObject { ["occurrences"] = 2, ["match"] = "wait_site" },
+            };
+            var likelihood = korean ? "가능성 중간" : "possible";
+            var note = korean ? "같은 대기 2회. 원인은 다를 수 있습니다." : "Same wait 2 times. Causes may differ.";
+            answer["likelihood_text"] = likelihood;
+            answer["context_note"] = note;
+            var waitSummary = Load(node);
+            vm.PopulateSummary(waitSummary);
+            var sharedLines = vm.BuildQuickAnswerLines(waitSummary);
+            Require(sharedLines[0] == primary + " — " + likelihood && sharedLines[1] == note &&
+                    vm.QuickAnswerContextNote == note, "display and share the repeat caveat after the graded suspect");
+            Require(vm.ShowCorrelationBadge && vm.CorrelationBadgeText.Contains("2") &&
+                    vm.CorrelationBadgeText.Contains(korean ? "원인은 다를" : "Causes may differ") &&
+                    vm.PlainClueItems.Last().Contains(korean ? "원인은 서로 다를" : "causes may differ"),
+                "the badge and clue must distinguish a repeated wait from a shared cause");
+            answer.Remove("context_note");
+            answer.Remove("likelihood_text");
+            node["freeze_analysis"]!["recurrence"]!["match"] = "mechanism";
+            vm.PopulateSummary(Load(node));
+            Require(vm.ShowCorrelationBadge && vm.CorrelationBadgeText.Contains("2") &&
+                    vm.PlainClueItems.Last().Contains("2") && vm.QuickAnswerContextNote.Length == 0 &&
+                    !vm.CorrelationBadgeText.Contains(korean ? "원인은 다를" : "Causes may differ"),
+                "mechanism counts must use episodes instead of raw buckets");
+            node["freeze_analysis"]!["recurrence"] = null;
+            vm.PopulateSummary(Load(node));
+            Require(!vm.ShowCorrelationBadge && vm.PlainClueItems.Count == 1,
+                "a weak freeze signature must not show the generic repeat count");
+            node["freeze_analysis"] = oldFreeze;
 
             // lock_owner freeze where QuickAnswerModFile != ActionableCandidates[0] must explain QuickAnswer's mod.
             node.Remove("history_correlation");

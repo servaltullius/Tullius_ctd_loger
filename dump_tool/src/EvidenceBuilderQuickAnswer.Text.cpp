@@ -431,9 +431,8 @@ QuickAnswer SecondFaultAnswer(const AnalysisResult& r, bool en)
   return answer;
 }
 
-// ADR-0034: with no mod named, a crash mechanism that has its own headline
-// (the Papyrus script loader) says what the game was doing and what to check
-// in place of "share this report". It names no mod and sets no likelihood.
+// ADR-0034: a mechanism alone names no mod. A separate, independently
+// checked string table can now identify a script worth inspecting.
 void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answer)
 {
   if (!answer.suspect_mod.empty() || !r.signature_match.has_value()) {
@@ -444,6 +443,31 @@ void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answ
     return;
   }
   answer.case_id = "known_mechanism";
+  const auto& script = r.script_evidence;
+  if (sig.id == "PAPYRUS_SCRIPT_LOAD" && !script.file.empty() && r.actionable_candidates.empty()) {
+    answer.case_id = "script_source";
+    const auto level = script.exact ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    answer.likelihood = LikelihoodId(level);
+    answer.likelihood_text = LikelihoodText(level, en);
+    answer.suspect_file = script.file;
+    answer.suspect_mod = script.provider.mod.empty() ? script.file : script.provider.mod;
+    auto source = script.file;
+    if (!script.provider.mod.empty()) source += L" (" + script.provider.mod + L")";
+    if (!script.provider.archive.empty()) source += L" · " + script.provider.archive;
+    answer.headline = KindPhrase(answer.kind, en) + L" " + sig.headline +
+      (en ? L" Script to check: " : L" 우선 확인할 스크립트는 ") + source + (en ? L"." : L"입니다.");
+    answer.context_note = script.exact
+      ? (en ? L"The string length, bytes at offset 4096 and other fragments match the dump."
+            : L"문자열 길이와 4096바이트 지점의 내용, 추가 조각이 덤프와 일치합니다.")
+      : (en ? L"Several nearby identifier fragments point to this file. The long string itself did not match."
+            : L"주변 식별자 조각이 이 파일과 일치합니다. 긴 문자열 자체는 일치하지 않았습니다.");
+    answer.why_not_certain = en
+      ? L"Only the files readable now were compared. They may have changed, and old stack data can remain."
+      : L"지금 읽을 수 있는 파일만 비교했습니다. 파일이 바뀌었거나 이전 작업의 흔적이 스택에 남았을 수 있습니다.";
+    answer.action = en ? L"Check the version of " + script.file + L" used at the crash and any overrides for unusually long strings."
+                       : L"문제 당시의 " + script.file + L" 버전과 덮어쓰기 순서를 확인하고 지나치게 긴 문자열이 있는지 살펴보세요.";
+    return;
+  }
   answer.headline = KindPhrase(answer.kind, en) + L" " + sig.headline + L" " + SuspectPhrase(Lead{}, en);
   answer.action = FirstSentenceWithoutTag(sig.recommendations.front());
   answer.why_not_certain = sig.why_not_certain;
@@ -857,7 +881,74 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
   }
 
   if (!freezePath) {
+    if (ctx.inputOrigin != InputOrigin::kNone) {
+      const auto& origin = r.actionable_candidates.front();
+      if (ctx.inputOrigin == InputOrigin::kCastingSpell || ctx.inputOrigin == InputOrigin::kEffectMesh) {
+        const bool mesh = ctx.inputOrigin == InputOrigin::kEffectMesh;
+        const auto lead = ModLead(r, mesh ? ctx.effectMesh : ctx.spellSource, origin.mod_name, i18n::ConfidenceLevel::kLow);
+        QuickAnswer crash = Finish(kind, lead, en);
+        crash.case_id = mesh ? "effect_mesh" : "casting_spell";
+        crash.headline = KindPhrase(kind, en) + (en ? L" Check " + Display(lead) + L" first."
+                                                   : L" 먼저 확인할 모드는 " + Display(lead) + L"입니다.");
+        if (mesh) {
+          crash.context_note = en ? L"The game ran out of slots for transparent shapes. A shape in memory used " + ctx.effectMesh + L"."
+                                  : L"게임의 반투명 도형 처리 한도를 넘었습니다. 메모리에서 확인된 도형에 " + ctx.effectMesh + L" 파일이 연결돼 있습니다.";
+          crash.action = en ? L"Check this effect and other effects visible at the same time."
+                            : L"이 이펙트와 동시에 화면에 표시된 다른 이펙트를 확인하세요.";
+          crash.why_not_certain = en ? L"The provider was checked at analysis time and may have changed. Several effects together can exceed the limit."
+                                    : L"분석 시점에 찾은 공급 모드가 사고 당시와 다를 수 있습니다. 여러 이펙트가 겹쳐 한도에 도달했을 수도 있습니다.";
+        } else {
+          crash.context_note = en ? L"The game crashed while finishing a cast. A spell from " + ctx.spellSource + L" was in a register."
+                                  : L"게임에서 시전을 마치던 중 오류가 났습니다. 레지스터에 " + ctx.spellSource + L"의 주문이 있었습니다.";
+          crash.action = en ? L"Check the spell's magic effects, projectiles and patches."
+                            : L"해당 주문의 마법 효과와 발사체 설정, 관련 패치를 확인하세요.";
+          crash.why_not_certain = en ? L"The register may hold another spell."
+                                    : L"레지스터에 남은 주문이 실제로 시전한 주문과 다를 수 있습니다.";
+        }
+        AddFaultInstructionClue(r, en, crash);
+        return crash;
+      }
+      const auto lead = ModLead(r, origin.module_filename, origin.mod_name, i18n::ConfidenceLevel::kLow);
+      const auto& site = r.fault_module_filename;
+      const bool event = ctx.inputOrigin == InputOrigin::kEventCaller;
+      QuickAnswer crash = Finish(kind, lead, en);
+      crash.case_id = event ? "event_caller" : "spell_source";
+      crash.headline = KindPhrase(kind, en) + (en ? L" Check " + Display(lead) + L" first."
+                                                  : L" 먼저 확인할 모드는 " + Display(lead) + L"입니다.");
+      if (event) {
+        crash.context_note = en
+          ? lead.file + L" called the event handler in " + site + L". The crash occurred in that handler while checking a game object."
+          : lead.file + L"에서 " + site + L"의 이벤트 처리 함수를 호출했습니다. 오류는 " + site + L"에서 게임 오브젝트를 확인하다가 났습니다.";
+        crash.action = en
+          ? L"Check whether the same action triggers the crash again and report both files together."
+          : L"같은 동작에서 다시 튕기는지 확인하고, 제보할 때 두 파일 이름을 함께 적어 주세요.";
+        crash.why_not_certain = en
+          ? L"The event may have lacked data, or the handler may have mishandled it."
+          : L"이벤트에 필요한 정보가 빠졌거나, 받는 쪽에서 정보를 잘못 처리했을 수 있습니다.";
+      } else {
+        crash.context_note = en
+          ? L"The crash occurred in " + site + L" while casting. A spell from " + ctx.spellSource +
+            L" was in memory and the matching " + lead.file + L" was on the call path."
+          : L"주문 시전 중 " + site + L"에서 오류가 났습니다. " + ctx.spellSource +
+            L"의 주문이 보였고, 같은 이름의 " + lead.file + L"도 호출 경로에 있었습니다.";
+        crash.action = en
+          ? L"Check the spell effects in " + ctx.spellSource + L" and any patches that change them."
+          : ctx.spellSource + L"의 주문 효과와 이 효과를 바꾸는 패치를 확인하세요.";
+        crash.why_not_certain = en
+          ? L"The spell may be unrelated. The code handling it could also have failed."
+          : L"발견된 주문이 이번 오류와 무관하거나 시전 처리 코드에 문제가 있을 수 있습니다.";
+      }
+      AddFaultInstructionClue(r, en, crash);
+      return crash;
+    }
     QuickAnswer crash = Finish(kind, CrashLead(r, ctx), en);
+    if (!ctx.directCaller.empty() && crash.case_id == "candidate" && SameFile(crash.suspect_file, r.fault_module_filename)) {
+      crash.context_note = en
+        ? L"The recovered calls lead from " + ctx.directCaller + L" into " + r.fault_module_filename +
+          L", where the crash occurred. Call order alone cannot identify the cause."
+        : L"복원된 호출 순서를 보면 " + ctx.directCaller + L"에서 " + r.fault_module_filename +
+          L"로 넘어간 뒤 오류가 났습니다. 호출 순서만으로 원인을 확정할 수 없습니다.";
+    }
     // A driver error moments before the crash comes first (ADR-0029); a
     // mechanism headline would not fit its action.
     if (!ctx.gpuDriverErrorSecBeforeCrash) {

@@ -172,7 +172,13 @@ void TestReport(i18n::Language language)
   capture["gameWindowResponsive"] = true;
   CheckReport(manual, manualWct, nearby, language, nearbyText, std::nullopt);
   capture["thresholdSec"] = 10;
+  // A responsive background game is still a snapshot above the automatic
+  // threshold. Only a supported freeze links the display event to a stall.
+  const auto responsive = CheckReport(manual, manualWct, nearby, language, nearbyText, std::nullopt);
+  assert(responsive.at("display_changes").contains("reported_change"));
+  capture["gameInForeground"] = true;
   CheckReport(manual, manualWct, nearby, language, nearbyText, Level::kLow);
+  capture["gameInForeground"] = false;
   capture["thresholdSec"] = 30;
   capture["gameWindowResponsive"] = false;
   CheckReport(manual, manualWct, nearby, language, nearbyText, Level::kLow);

@@ -3,7 +3,6 @@
 #include <Windows.h>
 
 #include <filesystem>
-#include <iostream>
 #include <optional>
 #include <string>
 
@@ -32,9 +31,13 @@ void DoManualCapture(
   const std::filesystem::path& outBase,
   const skydiag::helper::LoadStats& loadStats,
   std::uint32_t adaptiveLoadingThresholdSec,
-  std::wstring_view trigger)
+  std::wstring_view trigger,
+  const std::wstring& proposedTs)
 {
-  const auto ts = Timestamp();
+  if (CrashSignalPending(proc)) {
+    return;
+  }
+  const auto ts = AvailableCaptureTimestamp(outBase, L"SkyrimDiag_Manual_", proposedTs);
   const auto wctPath = outBase / (L"SkyrimDiag_WCT_Manual_" + ts + L".json");
   const auto dumpPath = (outBase / (L"SkyrimDiag_Manual_" + ts + L".dmp")).wstring();
 
@@ -80,8 +83,10 @@ void DoManualCapture(
     return;
   }
 
-  PrintFreezeCapturePaths(L"[SkyrimDiagHelper] Manual dump written: ", dumpPath, wctPath);
-  LogFreezeCapturePaths(outBase, L"Manual dump written: ", dumpPath, wctPath, capture.objectMemory);
+  LogFreezeCapturePaths(outBase, L"Manual dump written: ", dumpPath, capture);
+  if (capture.interruptedByCrash || CrashSignalPending(proc)) {
+    return;
+  }
 
   if (cfg.enableIncidentManifest) {
     const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Manual_" + ts + L".json");
@@ -94,7 +99,7 @@ void DoManualCapture(
       ts,
       proc.pid,
       std::filesystem::path(dumpPath),
-      std::optional<std::filesystem::path>(wctPath),
+      capture.writtenWctPath,
       /*etwPath=*/std::nullopt,
       /*etwStatus=*/"disabled",
       stateFlags,
@@ -103,18 +108,15 @@ void DoManualCapture(
       &capture.recapture,
       cfg,
       cfg.incidentManifestIncludeConfigSnapshot);
-    WriteFreezeManifest(outBase, manifestPath, manifest);
+    WriteIncidentManifest(outBase, manifestPath, manifest);
   }
 
-  bool viewerNow = cfg.autoOpenViewerOnManualCapture;
-  if (viewerNow) {
-    const auto launch = StartDumpToolViewer(cfg, dumpPath, outBase, L"manual");
-    viewerNow = (launch == DumpToolViewerLaunchResult::kLaunched);
+  if (CrashSignalPending(proc)) {
+    return;
   }
-  if (ShouldRunHeadlessDumpAnalysis(cfg, viewerNow, /*analysisRequired=*/false)) {
-    StartDumpToolHeadlessIfConfigured(cfg, dumpPath, outBase);
-  } else if (viewerNow && cfg.autoAnalyzeDump) {
-    AppendLogLine(outBase, L"Skipped headless analysis: viewer auto-open is enabled.");
+  StartDumpToolHeadlessIfConfigured(cfg, dumpPath, outBase, L"manual");
+  if (cfg.autoOpenViewerOnManualCapture && !CrashSignalPending(proc)) {
+    StartDumpToolViewer(cfg, dumpPath, outBase, L"manual");
   }
   ApplyRetentionFromConfig(cfg, outBase);
 }

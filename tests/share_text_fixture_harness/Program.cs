@@ -56,12 +56,20 @@ internal static class Program
             "community" => vm.BuildCommunityShareText(),
             "clipboard" => vm.BuildSummaryClipboardText(),
             "detailed-diagnostics" => vm.BuildDetailedDiagnosticsClipboardText(null, null),
+            "legacy-report" => vm.BuildDetailedDiagnosticsClipboardText(
+                "Old report\nCrashLoggerObjectRefs: ExampleRef.esp\nCrashLoggerTopModules: ExampleFrame.dll", null),
             "mod-name" => vm.ModNameText,
+            "candidate-rows" => System.Text.Json.JsonSerializer.Serialize(
+                summary.CandidateRows.Select(row => new { kind = row.Kind, index = row.Index })),
+            "plain-leads" => string.Join("\n", vm.PlainLeadItems.Select(item =>
+                $"{item.Name} [{item.ConfidenceLabel}] {item.Summary}")),
+            "log-path" => summary.CrashLoggerLogPath,
             "suspect-list" => string.Join("\n", vm.Suspects.Select(item => $"{item.Confidence}: {item.Module}")),
             "suspect-reasons" => string.Join("\n", vm.Suspects.Select(item => item.Reason)),
             "confidence" => vm.QuickConfidenceValue,
             "cleared" => ClearedShareText(vm),
             "groups" => RecommendationGroupsText(vm),
+            "recapture" => vm.ShowRecaptureContext ? vm.RecaptureContextTitle + "\n" + vm.RecaptureContextDetails : "",
             // The classification line and the summary card's first row.
             "classification" => vm.BucketText + "\n" + vm.QuickPrimaryLabel + ": " + vm.QuickPrimaryValue + "\n",
             _ => throw new InvalidOperationException("unsupported mode: " + mode),

@@ -4,25 +4,8 @@
 #include <string>
 
 #include "SkyrimDiagHelper/Config.h"
-#include "SkyrimDiagHelper/CrashArtifactNames.h"
 
 namespace skydiag::helper::internal {
-namespace {
-
-std::filesystem::path CrashManifestPathForDump(
-  const std::wstring& dumpPath,
-  const std::filesystem::path& outBase)
-{
-  const auto dumpFs = std::filesystem::path(dumpPath);
-  const auto stem = dumpFs.stem().wstring();
-  if (stem.rfind(kCrashDumpPrefix, 0) != 0) {
-    return {};
-  }
-  const std::wstring suffix = stem.substr(kCrashDumpPrefix.size());
-  return outBase / (L"SkyrimDiag_Incident_Crash_" + suffix + L".json");
-}
-
-}  // namespace
 
 DWORD CrashAnalysisTimeoutMs(const skydiag::helper::HelperConfig& cfg)
 {
@@ -93,7 +76,6 @@ bool TryEvaluateCrashRecapture(
     out->summaryInfo.symbolRuntimeDegraded,
     out->summaryInfo.firstChanceCandidateWeak,
     cfg.dumpMode);
-  out->manifestPath = CrashManifestPathForDump(task.dumpPath, outBase);
 
   if (err) {
     err->clear();

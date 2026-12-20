@@ -79,6 +79,18 @@ static void Test_RejectsMissingDumpPath()
   assert(!err.empty());
 }
 
+static void Test_HelperRunUsesOnlyANumericIdentifier()
+{
+  DumpToolCliArgs a{};
+  std::wstring err;
+  assert(ParseDumpToolCliArgs({ L"cli", L"a.dmp", L"--helper-run", L"10-99993" }, &a, &err));
+  assert(a.helper_run == L"10-99993");
+  for (const auto* value : { L"", L"-3", L"1-", L"1-2-3", L"1-2\n", L"C:\\logs\\file" }) {
+    assert(!ParseDumpToolCliArgs({ L"cli", L"a.dmp", L"--helper-run", value }, &a, &err));
+  }
+  assert(!ParseDumpToolCliArgs({ L"cli", L"a.dmp", L"--helper-run" }, &a, &err));
+}
+
 static void Test_RejectsUnknownFlag()
 {
   DumpToolCliArgs a{};
@@ -123,6 +135,7 @@ static void Test_EntryPointsDefaultToTheDisplayLanguage()
 
 int main()
 {
+  Test_HelperRunUsesOnlyANumericIdentifier();
   Test_EntryPointsDefaultToTheDisplayLanguage();
   Test_ParsesDumpPathAndOutDir();
   Test_ParsesOnlineSymbolsFlags();

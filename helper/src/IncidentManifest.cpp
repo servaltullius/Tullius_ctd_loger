@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -11,6 +12,7 @@
 
 #include "CrashDumpDiagnostics.h"
 #include "HelperCommon.h"
+#include "HelperLog.h"
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/DumpProfile.h"
 
@@ -123,19 +125,42 @@ nlohmann::json MakeCaptureProfileJson(const skydiag::helper::DumpProfile& dumpPr
   };
 }
 
-nlohmann::json MakeRecaptureEvaluationJson(const skydiag::helper::RecaptureDecision& decision)
+nlohmann::json MakeRecaptureEvaluationJson(
+  const skydiag::helper::RecaptureDecision& decision,
+  const RecaptureOutcome& outcome,
+  bool evaluated)
 {
   nlohmann::json reasons = nlohmann::json::array();
   for (const auto reason : decision.reasons) {
     reasons.push_back(skydiag::helper::RecaptureReasonToString(reason));
   }
-  return nlohmann::json{
+  const bool supported = decision.kind == skydiag::helper::RecaptureKind::kCrash;
+  const bool written = outcome.status == "written" && !outcome.dump.empty();
+  nlohmann::json result{
     { "kind", skydiag::helper::RecaptureKindToString(decision.kind) },
-    { "triggered", decision.shouldRecapture },
+    // Existing readers treat triggered as evidence of an actual recapture.
+    { "triggered", written },
+    { "supported", supported },
+    { "policy_evaluated", evaluated },
+    { "policy_matched", decision.shouldRecapture },
+    { "bucket_threshold", decision.normalizedUnknownThreshold },
+    { "requested", supported && decision.shouldRecapture },
+    { "attempted", written || outcome.status == "writing" || outcome.status == "failed" },
+    { "written", written },
+    { "status", outcome.status },
+    { "status_reason", outcome.reason },
+    { "dump", written ? WideToUtf8(outcome.dump.filename().wstring()) : "" },
     { "reasons", reasons },
     { "target_profile", skydiag::helper::RecaptureTargetProfileToString(decision.targetProfile) },
     { "escalation_level", decision.escalationLevel },
   };
+  if (outcome.bucketSeenCount != 0) {
+    result["bucket_seen_count"] = outcome.bucketSeenCount;
+  }
+  if (outcome.writeError != ERROR_SUCCESS) {
+    result["win32_error"] = outcome.writeError;
+  }
+  return result;
 }
 
 }  // namespace
@@ -198,13 +223,45 @@ nlohmann::json MakeIncidentManifestV1(
   if (dumpProfile) {
     j["capture_profile"] = MakeCaptureProfileJson(*dumpProfile);
   }
-  if (recaptureDecision) {
-    j["recapture_evaluation"] = MakeRecaptureEvaluationJson(*recaptureDecision);
+  if (recaptureDecision || captureKind == "crash") {
+    skydiag::helper::RecaptureDecision initial{};
+    initial.normalizedUnknownThreshold = (std::max)(1u, cfg.autoRecaptureUnknownBucketThreshold);
+    const auto& decision = recaptureDecision ? *recaptureDecision : initial;
+    RecaptureOutcome outcome{};
+    if (captureKind == "crash_recapture") {
+      outcome = { "written", "dump_published", dumpPath };
+    } else if (!cfg.enableAutoRecaptureOnUnknownCrash) {
+      outcome.reason = "disabled";
+    } else if (!cfg.autoAnalyzeDump) {
+      outcome.reason = "analysis_disabled";
+    } else if (decision.kind == skydiag::helper::RecaptureKind::kFreeze) {
+      // Hang and manual captures evaluate a single observation. Neither has
+      // a repeat counter or runs a second (heavier) capture.
+      outcome.reason = decision.normalizedUnknownThreshold > 1u
+        ? "single_observation_below_threshold" : "freeze_recapture_unsupported";
+      outcome.bucketSeenCount = 1u;
+    } else if (context.contains("reason") && context["reason"] == "released_exception_reported_at_exit") {
+      outcome.reason = "process_exited";
+    } else {
+      outcome = { "pending", "awaiting_analysis" };
+    }
+    j["recapture_evaluation"] = MakeRecaptureEvaluationJson(decision, outcome, recaptureDecision != nullptr);
   }
   if (includeConfigSnapshot) {
     j["config_snapshot"] = MakeIncidentConfigSnapshotSafe(cfg);
   }
   return j;
+}
+
+bool WriteIncidentManifest(
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& manifestPath,
+  const nlohmann::json& manifest,
+  std::wstring_view label)
+{
+  const bool written = WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
+  AppendLogLine(outBase, std::wstring(label) + (written ? L" written: " : L" write failed: ") + manifestPath.wstring());
+  return written;
 }
 
 bool TryUpdateIncidentManifestEtw(
@@ -244,36 +301,42 @@ bool TryUpdateIncidentManifestEtw(
   return true;
 }
 
-bool TryUpdateIncidentManifestRecaptureEvaluation(
+void RecordIncidentRecaptureOutcome(
+  const std::filesystem::path& outBase,
   const std::filesystem::path& manifestPath,
-  const skydiag::helper::RecaptureDecision& recaptureDecision,
-  std::wstring* err)
+  const skydiag::helper::RecaptureDecision* decision,
+  const RecaptureOutcome& outcome)
 {
+  if (manifestPath.empty()) {
+    return;
+  }
+  const auto failed = [&](std::wstring_view why) {
+    AppendLogLine(outBase, L"Incident manifest recapture evaluation update failed: " +
+      std::wstring(why) + L": " + manifestPath.wstring());
+  };
   std::string txt;
   if (!ReadTextFileUtf8(manifestPath, &txt)) {
-    if (err) {
-      *err = L"manifest read failed";
-    }
-    return false;
+    return failed(L"manifest read failed");
   }
   auto j = nlohmann::json::parse(txt, nullptr, false);
   if (j.is_discarded() || !j.is_object()) {
-    if (err) {
-      *err = L"manifest parse failed";
-    }
-    return false;
+    return failed(L"manifest parse failed");
   }
-  j["recapture_evaluation"] = MakeRecaptureEvaluationJson(recaptureDecision);
+  auto& evaluation = j["recapture_evaluation"];
+  if (decision) {
+    evaluation = MakeRecaptureEvaluationJson(*decision, outcome, true);
+  } else {
+    // Only settle a pending analysis, never overwrite a terminal status
+    // (disabled, target gone, etc.) during shutdown or a later cleanup.
+    if (!evaluation.contains("status") || evaluation["status"] != "pending") {
+      return;
+    }
+    evaluation["status"] = outcome.status;
+    evaluation["status_reason"] = outcome.reason;
+  }
   if (!WriteTextFileUtf8(manifestPath, DumpJsonForFile(j))) {
-    if (err) {
-      *err = L"manifest atomic write failed";
-    }
-    return false;
+    failed(L"manifest atomic write failed");
   }
-  if (err) {
-    err->clear();
-  }
-  return true;
 }
 
 }  // namespace skydiag::helper::internal

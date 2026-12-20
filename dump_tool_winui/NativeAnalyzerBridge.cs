@@ -107,6 +107,36 @@ internal static class NativeAnalyzerBridge
     public static string ResolveWctPath(string outDir, DumpIdentityContract identity) =>
         Path.Combine(identity.ResolveArtifactDirectory(outDir), "Wct.json");
 
+    // The helper owns this CLI. The viewer may wait or stop waiting, but
+    // must not kill its analysis or race it to publish the same dump.
+    public static async Task<bool> WaitForHelperAnalysisAsync(int pid, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (pid != Environment.ProcessId && !process.HasExited &&
+                (string.Equals(process.ProcessName, "SkyrimDiagDumpToolCli", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(process.ProcessName, "SkyrimDiagDumpToolWinUI", StringComparison.OrdinalIgnoreCase)))
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return true; // Exited before we could attach.
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false; // Cannot establish that the CLI has exited.
+        }
+    }
+
     public static async Task<(int exitCode, string error)> RunAnalyzeAsync(
         DumpToolInvocationOptions options,
         CancellationToken cancellationToken)

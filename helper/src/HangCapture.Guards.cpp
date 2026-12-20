@@ -30,6 +30,8 @@ void ResetHangCaptureEpisode(HangCaptureState* state, std::uint64_t heartbeatQpc
   }
   state->hangCapturedThisEpisode = false;
   state->hangCaptureFailedThisEpisode = false;
+  state->hangDumpAttempts = 0;
+  state->nextHangRetryTick64 = 0;
   // A higher threshold resets hang suppression even if the dialog's heartbeat
   // is still stalled. Keep the dialog as exit evidence until that beat advances.
   if (heartbeatQpc > state->modalDialogHeartbeatQpc) {
@@ -91,7 +93,7 @@ void NoteGameClosingAfterCapture(
   // A thread snapshot covers every process, so once a second is enough for
   // an exit that outlasted a hang threshold.
   constexpr std::uint64_t kClosingCheckIntervalMs = 1000;
-  if (!state || !state->hangCapturedThisEpisode || state->closingSeenAfterCaptureThisEpisode) {
+  if (!state || !state->HangCaptureAttempted() || state->closingSeenAfterCaptureThisEpisode) {
     return;
   }
   const std::uint64_t nowTick64 = GetTickCount64();
@@ -103,6 +105,7 @@ void NoteGameClosingAfterCapture(
     return;
   }
   state->closingSeenAfterCaptureThisEpisode = true;
+  state->nextHangRetryTick64 = 0;
   AppendLogLine(
     outBase,
     L"The game entered its exit after the hang capture (1 thread left); a normal exit from here is a slow "

@@ -151,7 +151,8 @@ public sealed partial class MainWindow
         ReportCard.Visibility = _rawDataArtifacts?.HasReport == true ? Visibility.Visible : Visibility.Collapsed;
         WctCard.Visibility = _rawDataArtifacts?.HasWct == true ? Visibility.Visible : Visibility.Collapsed;
         UpdateTwoCardLayout(RawDataReportGrid, ReportCard, WctCard);
-        RawDataFileStatusCard.Visibility = RawDataReportGrid.Visibility == Visibility.Visible
+        RawDataFileStatusCard.Visibility = RawDataReportGrid.Visibility == Visibility.Visible &&
+            _rawDataArtifacts?.NeedsRegeneration != true
             ? Visibility.Collapsed : Visibility.Visible;
         ApplyRawDataFileStatusText();
     }

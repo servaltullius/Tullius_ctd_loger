@@ -316,6 +316,29 @@ void TestIniFolderWithTrailingSeparatorIsSearchedOnce()
   Require(!metadata.ambiguous && metadata.nearby_competitor_count == 0u, "and does not make the pairing ambiguous");
 }
 
+void TestCopiedReportNeedsFullEquality()
+{
+  TempDirectory temp("log-copies");
+  const auto dumps = temp.path() / L"Dumps";
+  const auto logs = temp.path() / L"Logs";
+  std::filesystem::create_directories(dumps);
+  std::filesystem::create_directories(logs);
+  const auto dump = WriteFile(dumps, L"Tullius_crash_20970720_120000.dmp", "dump");
+  const auto game = WriteGameWithCrashLoggerIni(temp.path(), "Crashlog Directory = " + Utf8(logs));
+  const auto leaf = L"crash-2097-07-20-12-00-00.log";
+  auto body = std::string(kCrashLogText) + std::string(300000, 'x');
+  const auto local = WriteFile(dumps, leaf, body);
+  WriteFile(logs, leaf, body);
+  CrashLoggerPairingMetadata first{};
+  Require(SearchWithGameRoot(dump, game, &first) == local && !first.ambiguous &&
+          first.eligible_candidate_count == 1 && first.candidates.size() == 2, "inventory retains both copies");
+  body.back() = 'y';
+  WriteFile(logs, leaf, body);
+  CrashLoggerPairingMetadata second{};
+  Require(SearchWithGameRoot(dump, game, &second) == local && second.ambiguous,
+          "an equal prefix is not an equal report");
+}
+
 // Review M23: Crash Logger keeps a '#' inside the value as part of the
 // folder name; the analyzer must look in the same folder.
 void TestIniFolderNameWithHashIsKept()
@@ -558,8 +581,8 @@ void TestAutomaticFreezeDumpMarksCrashLoggerThreadFault()
     ntdll.base + 0x100u, false, true);
   Require(own.crash_logger_freeze_dump_fault, "a crash log of this very fault agrees with it");
 
-  // A nearer crash report is selected even when its PID differs. ADR-0045's
-  // classification depends on the same inputs as in 2f12c10.
+  // Reject the nearer report from a different process before applying
+  // ADR-0045. Neither its fault location nor its PID may influence the verdict.
   for (const bool matchingLocation : {false, true}) {
     const auto location = matchingLocation ? "CrashLogger.dll+0098195" : "BrokenMod.dll+0001234";
     const auto nearerLog = WriteFile(temp.path(), L"crash-2097-07-13-12-00-21.log",
@@ -579,13 +602,15 @@ void TestAutomaticFreezeDumpMarksCrashLoggerThreadFault()
       return result;
     };
     const auto hardware = analyzeNearerLog(false);
-    Require(hardware.crash_logger_process_id == 786u && hardware.crash_logger_log_path == nearerLog.wstring(),
-      "select the nearer log of PID 786 for the PID 785 dump");
-    Require(hardware.crash_logger_freeze_dump_fault == matchingLocation && !hardware.crash_logger_freeze_dump_exception,
-      "ADR-0045 hardware fault verdict must match 2f12c10 with a different log PID");
+    Require(!hardware.crash_logger_process_mismatch && hardware.crash_logger_log_path == crashLog.wstring() &&
+      hardware.crash_logger_pairing_eligible_candidate_count == 1u,
+      "the nearest conflicting PID cannot displace the compatible crash report");
+    Require(hardware.crash_logger_freeze_dump_fault && !hardware.crash_logger_freeze_dump_exception,
+      "ADR-0045 hardware fault verdict must follow the compatible report");
     const auto software = analyzeNearerLog(true);
-    Require(!software.crash_logger_freeze_dump_fault && software.crash_logger_freeze_dump_exception == !matchingLocation,
-      "ADR-0045 software exception verdict must match 2f12c10 with a different log PID");
+    Require(!software.crash_logger_freeze_dump_fault && !software.crash_logger_freeze_dump_exception &&
+      software.crash_logger_log_path == crashLog.wstring(),
+      "ADR-0045 software exception verdict must follow the compatible report");
     std::filesystem::remove(nearerLog);
   }
 
@@ -751,6 +776,7 @@ int main()
     TestNearbyCompetingLogMarksPairingAmbiguous();
     TestRuntimeLogHotkeyLineCannotBeatRealCrashLog();
     TestIniFolderWithTrailingSeparatorIsSearchedOnce();
+    TestCopiedReportNeedsFullEquality();
     TestIniFolderNameWithHashIsKept();
     TestDumpFoldersOffALocalFixedDiskAreNotSearched();
     TestAutomaticFreezeDumpCorroboratesWithoutPairing();

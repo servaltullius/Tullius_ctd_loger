@@ -11,6 +11,8 @@ struct DumpToolCliArgs
 {
   std::wstring dump_path;  // required (positional)
   std::wstring out_dir;    // optional (defaults to dump-derived path)
+  // Internal correlation token, never a log path.
+  std::wstring helper_run;
 
   // When unset, caller should use its default (e.g. env var or false).
   std::optional<bool> allow_online_symbols;
@@ -72,6 +74,21 @@ inline bool ParseDumpToolCliArgs(const std::vector<std::wstring_view>& argv, Dum
 
     if (a == L"--headless") {
       // Compatibility: helper historically passes this to the WinUI exe.
+      continue;
+    }
+
+    if (a == L"--helper-run") {
+      const auto token = i + 1 < n ? argv[++i] : std::wstring_view{};
+      const auto dash = token.find(L'-');
+      if (!out->helper_run.empty() || token.size() > 40u || dash == std::wstring_view::npos ||
+          dash == 0u || dash + 1u >= token.size() || token.rfind(L'-') != dash ||
+          token.find_first_not_of(L"0123456789-") != std::wstring_view::npos) {
+        if (err) {
+          *err = L"--helper-run requires a numeric run identifier";
+        }
+        return false;
+      }
+      out->helper_run.assign(token);
       continue;
     }
 

@@ -12,6 +12,8 @@ namespace SkyrimDiagDumpToolWinUI;
 
 public sealed partial class MainWindow
 {
+    private bool _blackboxNotVerified;
+
     private async void AnalyzeButton_Click(object sender, RoutedEventArgs e)
     {
         await RunUiEventAsync(
@@ -48,10 +50,12 @@ public sealed partial class MainWindow
     private static ResolvedCompanionPaths ResolveCompanionPaths(
         AnalysisSummary summary,
         string dumpPath,
-        string outDir)
+        string outDir,
+        CancellationToken cancellationToken)
     {
         return new ResolvedCompanionPaths(
-            MainWindowViewModel.ResolveCrashLoggerLogPath(summary.CrashLoggerLogPath, dumpPath, outDir),
+            MainWindowViewModel.ResolveCrashLoggerLogPath(
+                summary.CrashLoggerLogPath, dumpPath, outDir, summary.CrashLoggerLogSha256, cancellationToken),
             MainWindowViewModel.ResolveSecondFaultDumpPath(summary.SecondFaultDumpFilename, dumpPath),
             MainWindowViewModel.ResolveHelperLogPath(dumpPath, outDir));
     }
@@ -60,15 +64,17 @@ public sealed partial class MainWindow
         string dumpPath,
         string outDir,
         DumpIdentityContract identity,
-        CancellationToken cancellationToken)
+        DumpToolInvocationOptions options,
+        CancellationToken cancellationToken,
+        bool requireVerifiedReport = false)
     {
         return Task.Run(() =>
         {
             var saved = SavedAnalysis.Read(
                 dumpPath, outDir, identity, typeof(MainWindow).Assembly.GetName().Version,
-                NativeAnalyzerBridge.AnalyzerBuild, cancellationToken);
+                NativeAnalyzerBridge.AnalyzerBuild, cancellationToken, options, requireVerifiedReport);
             cancellationToken.ThrowIfCancellationRequested();
-            var companions = saved is null ? null : ResolveCompanionPaths(saved.Summary, dumpPath, outDir);
+            var companions = saved is null ? null : ResolveCompanionPaths(saved.Summary, dumpPath, outDir, cancellationToken);
             return (saved, companions);
         }, cancellationToken);
     }
@@ -77,7 +83,9 @@ public sealed partial class MainWindow
         string dumpPath,
         string outDir,
         DumpIdentityContract selectedIdentity,
+        DumpToolInvocationOptions options,
         bool waitForSummaryAppearance,
+        bool requireVerifiedReport,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -113,7 +121,8 @@ public sealed partial class MainWindow
                 {
                     return false;
                 }
-                var (saved, companions) = await ReadSavedAnalysisAsync(dumpPath, outDir, selectedIdentity, cancellationToken);
+                var (saved, companions) = await ReadSavedAnalysisAsync(
+                    dumpPath, outDir, selectedIdentity, options, cancellationToken, requireVerifiedReport);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_isClosed || saved is null || saved.NeedsReanalysis)
                 {
@@ -132,9 +141,9 @@ public sealed partial class MainWindow
                 {
                     return true;
                 }
-                SetBusy(false, T(
+                SetBusy(false, AnalysisStatus(T(
                     "Loaded the saved analysis. Select Analyze again to refresh.",
-                    "저장된 분석 결과를 불러왔습니다. 갱신하려면 다시 분석을 누르세요."));
+                    "저장된 분석 결과를 불러왔습니다. 갱신하려면 다시 분석을 누르세요.")));
                 NavView.SelectedItem = NavTriage;
                 return true;
             }
@@ -153,7 +162,8 @@ public sealed partial class MainWindow
     }
 
     private async Task EndWithoutResultAsync(
-        string message, string dumpPath, string outDir, DumpIdentityContract? precomputedIdentity)
+        string message, string dumpPath, string outDir, DumpIdentityContract? precomputedIdentity,
+        DumpToolInvocationOptions options)
     {
         // Rendering again would overwrite an unsaved review of this dump.
         if (_vm.CurrentSummary is not null)
@@ -171,10 +181,17 @@ public sealed partial class MainWindow
         {
             SetBusy(true, message);
             var identity = await DumpIdentityContract.ResolveOrComputeAsync(dumpPath, precomputedIdentity, token);
-            var (saved, companions) = await ReadSavedAnalysisAsync(dumpPath, outDir, identity, token);
+            var (saved, companions) = await ReadSavedAnalysisAsync(dumpPath, outDir, identity, options, token);
             token.ThrowIfCancellationRequested();
             if (_isClosed || !ReferenceEquals(_analysisCts, fallbackCts) || saved is null)
             {
+                return;
+            }
+            if (!options.Debug && !saved.Summary.PathRedactionApplied)
+            {
+                message += Environment.NewLine + T(
+                    "The previous report may contain local paths. Analyze again to view a redacted report.",
+                    "이전 보고서에 PC 경로가 포함될 수 있어 표시하지 않았습니다. 다시 분석하면 경로를 가린 보고서를 볼 수 있습니다.");
                 return;
             }
             _currentSummaryPath = saved.SummaryPath;
@@ -202,7 +219,7 @@ public sealed partial class MainWindow
                 _analysisCts = null;
                 if (!_isClosed)
                 {
-                    SetBusy(false, message);
+                    SetBusy(false, AnalysisStatus(message));
                 }
             }
         }
@@ -277,6 +294,27 @@ public sealed partial class MainWindow
             // does not depend on it.
             _ = RefreshDiscoveredDumpsAsync();
 
+            var helperAnalysis = _startupOptions.WaitAnalysisPid is not null &&
+                !string.IsNullOrWhiteSpace(_startupOptions.DumpPath) &&
+                string.Equals(Path.GetFullPath(_startupOptions.DumpPath), dumpPath, StringComparison.OrdinalIgnoreCase);
+            if (helperAnalysis && _startupOptions.WaitAnalysisPid is int pid)
+            {
+                SetBusy(true, T("Waiting for the helper's analysis…", "헬퍼가 시작한 분석을 기다리고 있습니다…"));
+                var finished = await NativeAnalyzerBridge.WaitForHelperAnalysisAsync(pid, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_isClosed || !IsCurrentAnalysis())
+                    return;
+                if (!finished)
+                {
+                    SetBusy(false, T(
+                        "The helper's analysis may still be running. Select Analyze again when it finishes.",
+                        "헬퍼가 시작한 분석이 아직 진행 중일 수 있습니다. 완료되면 다시 분석을 누르세요."));
+                    return;
+                }
+                _startupOptions.WaitAnalysisPid = null;
+                preferExistingArtifacts = true;
+                waitForSummaryAppearance = false;
+            }
             if (preferExistingArtifacts)
             {
                 SetBusy(true, T(
@@ -284,7 +322,7 @@ public sealed partial class MainWindow
                     "기존 분석 결과를 확인 중입니다..."));
                 precomputedIdentity = await DumpIdentityContract.ComputeAsync(dumpPath, cancellationToken);
                 if (await TryLoadExistingAnalysisAsync(
-                    dumpPath, outDir, precomputedIdentity, waitForSummaryAppearance, cancellationToken))
+                    dumpPath, outDir, precomputedIdentity, options, waitForSummaryAppearance, helperAnalysis, cancellationToken))
                 {
                     return;
                 }
@@ -345,7 +383,7 @@ public sealed partial class MainWindow
 
                 var loadedSummary = AnalysisSummary.LoadFromSummaryFile(path);
                 var companions = loadedSummary.DumpIdentity == selectedIdentity
-                    ? ResolveCompanionPaths(loadedSummary, dumpPath, outDir)
+                    ? ResolveCompanionPaths(loadedSummary, dumpPath, outDir, cancellationToken)
                     : null;
                 return (Exists: true, SummaryPath: path, Summary: (AnalysisSummary?)loadedSummary, Companions: companions);
             }, cancellationToken);
@@ -368,6 +406,13 @@ public sealed partial class MainWindow
                     "분석 결과가 선택한 덤프와 일치하지 않습니다. 다시 분석해 주세요.");
                 return;
             }
+            if (!options.Debug && !summary.PathRedactionApplied)
+            {
+                failureMessage = T(
+                    "The new report does not confirm path redaction. Analyze again before sharing.",
+                    "새 보고서의 경로 가림 여부를 확인할 수 없습니다. 공유하기 전에 다시 분석하세요.");
+                return;
+            }
             _currentSummaryPath = postLoad.SummaryPath;
             RenderSummary(summary, postLoad.Companions);
             await RenderAdvancedArtifactsAsync(
@@ -380,7 +425,7 @@ public sealed partial class MainWindow
             {
                 return;
             }
-            SetBusy(false, T("Analysis complete.", "분석이 완료됐습니다."));
+            SetBusy(false, AnalysisStatus(T("Analysis complete.", "분석이 완료됐습니다.")));
             NavView.SelectedItem = NavTriage;
         }
         catch (OperationCanceledException)
@@ -398,24 +443,32 @@ public sealed partial class MainWindow
                 _analysisCts = null;
                 if (!_isClosed && failureMessage is not null)
                 {
-                    await EndWithoutResultAsync(failureMessage, dumpPath, outDir, precomputedIdentity);
+                    await EndWithoutResultAsync(failureMessage, dumpPath, outDir, precomputedIdentity, options);
                 }
             }
         }
     }
 
-    private void RenderSummary(AnalysisSummary summary, ResolvedCompanionPaths? companions = null)
+    private string AnalysisStatus(string message)
     {
+        if (_vm.CurrentSummary?.CrashLoggerLogPath is { Length: > 0 } && _currentCrashLoggerLogPath is null)
+            message += Environment.NewLine + T(
+                "The original Crash Logger file could not be verified. Analyze again before opening the log.",
+                "분석에 사용한 Crash Logger 원본을 확인할 수 없어 연결하지 않았습니다. 다시 분석해 주세요.");
+        if (_blackboxNotVerified)
+            message += Environment.NewLine + T(
+                "Blackbox events could not be verified. Restore the original file or analyze again.",
+                "블랙박스 기록이 이번 분석과 일치하는지 확인할 수 없습니다. 원본 파일을 복원하거나 다시 분석하세요.");
+        return message;
+    }
+
+    private void RenderSummary(AnalysisSummary summary, ResolvedCompanionPaths? companions)
+    {
+        CaptureTriageDraft();
         StopWatchingHelperLog();
-        _currentCrashLoggerLogPath = companions is not null
-            ? companions.CrashLoggerLogPath
-            : MainWindowViewModel.ResolveCrashLoggerLogPath(summary.CrashLoggerLogPath, _vm.CurrentDumpPath, _vm.CurrentOutDir);
-        _currentSecondFaultDumpPath = companions is not null
-            ? companions.SecondFaultDumpPath
-            : MainWindowViewModel.ResolveSecondFaultDumpPath(summary.SecondFaultDumpFilename, _vm.CurrentDumpPath);
-        _currentHelperLogPath = companions is not null
-            ? companions.HelperLogPath
-            : MainWindowViewModel.ResolveHelperLogPath(_vm.CurrentDumpPath, _vm.CurrentOutDir);
+        _currentCrashLoggerLogPath = companions?.CrashLoggerLogPath;
+        _currentSecondFaultDumpPath = companions?.SecondFaultDumpPath;
+        _currentHelperLogPath = companions?.HelperLogPath;
         UpdateArtifactButtonVisibility();
 
         _vm.PopulateSummary(summary, hasRelatedLogs: TriageArtifactButtonsPanel.Visibility == Visibility.Visible);
@@ -492,6 +545,7 @@ public sealed partial class MainWindow
         IncidentDumpNameText.Text = _vm.DumpFileName;
         var (glyph, brush) = kind switch
         {
+            "other_process" => ("\uE946", "AccentBrush"),
             "clean_exit" => ("\uE73E", "SuccessBrush"),
             "forced_close" => ("\uE711", "ConfidenceLowBrush"),
             "process_exit_crash" => ("\uEA39", "ConfidenceHighBrush"),
@@ -627,6 +681,7 @@ public sealed partial class MainWindow
 
     private void ClearRenderedSummary()
     {
+        CaptureTriageDraft();
         StopWatchingHelperLog();
         _vm.ClearSummary();
         SetAnalysisContentVisibility(false);
@@ -666,6 +721,7 @@ public sealed partial class MainWindow
         _rawDataTargetDumpPath = null;
         _rawDataTargetOutDir = null;
         _rawDataTargetIdentity = DumpIdentityContract.Invalid;
+        _blackboxNotVerified = false;
         _rawDataArtifacts = null;
         _rawDataLoadTask = null;
         SetRawDataStatus(RawDataLoadState.Empty);
@@ -679,6 +735,8 @@ public sealed partial class MainWindow
 
     private void RawDataRetryButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_rawDataArtifacts?.NeedsRegeneration == true)
+            _rawDataArtifacts = null;
         _ = EnsureRawDataLoadedAsync();
     }
 
@@ -750,7 +808,7 @@ public sealed partial class MainWindow
             Clipboard.SetContent(dataPackage);
             Clipboard.Flush();
 
-            var rawReadFailed = _rawDataStatus.State == RawDataLoadState.Failed;
+            var rawReadFailed = _rawDataStatus.State == RawDataLoadState.Failed || _rawDataArtifacts?.HasReport == false;
             var message = rawReadFailed
                 ? T("Copied summary fallback (raw files unreadable)", "요약 기반 복사됨 (원시 파일 읽기 실패)")
                 : T("Copied! Paste into AI chat (Ctrl+V)", "복사됨! AI 채팅에 Ctrl+V로 붙여넣으세요");
@@ -826,12 +884,14 @@ public sealed partial class MainWindow
         WctTextBox.Text = string.Empty;
 
         // Blackbox counts are needed for Triage. Report and WCT are read on demand.
+        var summary = _vm.CurrentSummary;
         var blackboxArtifacts = await Task.Run(
             () => MainWindowViewModel.LoadBlackboxArtifacts(
                 dumpPath,
                 outDir,
                 dumpIdentity,
-                cancellationToken),
+                cancellationToken,
+                summary),
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (_isClosed)
@@ -839,6 +899,7 @@ public sealed partial class MainWindow
             return;
         }
 
+        _blackboxNotVerified = blackboxArtifacts.NeedsRegeneration;
         _vm.PopulateAdvancedArtifacts(blackboxArtifacts);
         QuickEventsValueText.Text = _vm.QuickEventsValue;
         UpdateRawDataTabLabels(blackboxArtifacts.EventCount);
@@ -871,6 +932,9 @@ public sealed partial class MainWindow
 
     private async Task LoadRawDataAsync(string dumpPath, string outDir, DumpIdentityContract dumpIdentity, int generation)
     {
+        var summary = _vm.CurrentSummary;
+        if (summary is null)
+            return;
         var missingReportText = T(MainWindowViewModel.MissingReportEn, MainWindowViewModel.MissingReportKo);
         var missingWctText = T(MainWindowViewModel.MissingWctEn, MainWindowViewModel.MissingWctKo);
         var rawDataCts = CancellationTokenSource.CreateLinkedTokenSource(_analysisCts?.Token ?? CancellationToken.None);
@@ -887,7 +951,8 @@ public sealed partial class MainWindow
                     dumpIdentity,
                     missingReportText,
                     missingWctText,
-                    cancellationToken),
+                    cancellationToken,
+                    summary),
                 cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (_isClosed || generation != _rawDataGeneration)
@@ -949,26 +1014,32 @@ public sealed partial class MainWindow
         }
     }
 
-    private void OpenCrashLoggerLogButton_Click(object sender, RoutedEventArgs e)
+    private async void OpenCrashLoggerLogButton_Click(object sender, RoutedEventArgs e)
     {
         var logPath = _currentCrashLoggerLogPath;
-        if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
+        var summary = _vm.CurrentSummary;
+        if (summary is null || string.IsNullOrWhiteSpace(logPath) || !AnalysisFiles.IsCrashLoggerFile(logPath))
         {
             StatusText.Text = T(
                 "Paired Crash Logger log file was not found.",
                 "짝지어진 Crash Logger 로그 파일을 찾지 못했습니다.");
             return;
         }
-        if (!string.Equals(Path.GetExtension(logPath), ".log", StringComparison.OrdinalIgnoreCase))
-        {
-            StatusText.Text = T(
-                "Opening the paired Crash Logger log requires a .log extension.",
-                "짝지어진 Crash Logger 로그는 확장자가 .log일 때만 열 수 있습니다.");
-            return;
-        }
-
         try
         {
+            using var verified = await Task.Run(() =>
+                AnalysisFiles.OpenVerified(logPath, summary.CrashLoggerLogSha256, CancellationToken.None));
+            if (_isClosed || !ReferenceEquals(_vm.CurrentSummary, summary) || logPath != _currentCrashLoggerLogPath)
+                return;
+            if (verified is null)
+            {
+                _currentCrashLoggerLogPath = null;
+                UpdateArtifactButtonVisibility();
+                StatusText.Text = T(
+                    "The original Crash Logger file changed or is unavailable. Analyze again to refresh the link.",
+                    "Crash Logger 원본 파일이 바뀌었거나 없어졌습니다. 다시 분석해 연결을 갱신하세요.");
+                return;
+            }
             Process.Start(new ProcessStartInfo
             {
                 FileName = logPath,

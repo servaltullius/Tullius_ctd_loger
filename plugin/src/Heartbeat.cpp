@@ -28,6 +28,7 @@
 #include "SkyrimDiag/PerformanceCounter.h"
 #include "SkyrimDiag/OwnedJThread.h"
 #include "SkyrimDiagHandle.h"
+#include "SkyrimDiagThreadActivity.h"
 
 namespace skydiag::plugin {
 namespace {
@@ -83,6 +84,12 @@ inline void HeartbeatTaskOnMainThread() noexcept
     hb.a = shm->header.state_flags;
     // This task runs on a job thread on AE; name the main thread itself.
     hb.b = GetMainThreadId();
+    // Once per recorded heartbeat, not on every task. No engine calls or
+    // decisions about a stall are made from this CPU sample.
+    if (const auto cpu = ThreadCpu100ns(GetCurrentProcessId(), static_cast<std::uint32_t>(hb.b))) {
+      hb.c = *cpu;
+      hb.d = skydiag::kHeartbeatCpuSample;
+    }
     PushEvent(skydiag::EventType::kHeartbeat, hb, sizeof(hb));
   }
 
@@ -358,7 +365,7 @@ void QueueHeartbeatTask() noexcept
   g_taskEnqueueQpc.store(QpcNow());
 
   if (auto* ti = SKSE::GetTaskInterface()) {
-    // Must run on the game/UI thread so a frozen main thread stops heartbeats.
+    // Measure the SKSE UI task queue. On AE its worker can differ from the main thread.
     try {
       ti->AddUITask([]() { HeartbeatTaskOnMainThread(); });
     } catch (...) {

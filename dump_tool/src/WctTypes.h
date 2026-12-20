@@ -23,6 +23,8 @@ struct WctGameWindowState
   bool inForeground = false;     // "gameInForeground"
   bool responsiveKnown = false;
   bool responsive = false;       // "gameWindowResponsive"
+  std::uint32_t tid = 0;
+  std::optional<std::uint64_t> cpu100ns;
 };
 
 // A manual capture of a game that was stuck: the player pressed the hotkey
@@ -44,6 +46,16 @@ inline bool IsManualCaptureOfStalledGame(
   const bool inFront = window.inForegroundKnown && window.inForeground;
   const bool windowHung = window.responsiveKnown && !window.responsive;
   return kind == "manual" && (inFront || windowHung) && secondsSinceHeartbeat >= kNotHangHeartbeatAgeSec;
+}
+
+// Manual snapshots are independent of the helper's automatic trigger.
+// Legacy captures without window evidence retain their snapshot status.
+inline bool CaptureSuggestsHang(
+  std::string_view kind, double secondsSinceHeartbeat, std::uint32_t thresholdSec,
+  const WctGameWindowState& window) noexcept
+{
+  if (kind == "manual") return IsManualCaptureOfStalledGame(kind, secondsSinceHeartbeat, window);
+  return kind == "hang" || (thresholdSec > 0 && secondsSinceHeartbeat >= static_cast<double>(thresholdSec));
 }
 
 // Reads WctGameWindowState from the capture block (a nlohmann::json object;
@@ -89,6 +101,8 @@ struct WctFreezeSummary
   int threads = 0;
   int cycles = 0;
   bool cycle_consensus = false;
+  bool transient_cycle = false;
+  bool single_sample_cycle = false;
   std::vector<std::uint32_t> cycle_thread_ids;
   std::vector<std::uint32_t> repeated_cycle_tids;
   bool consistent_loading_signal = false;
@@ -103,6 +117,7 @@ struct WctFreezeSummary
   std::uint32_t thresholdSec = 0;
   bool isLoading = false;
   WctGameWindowState gameWindow{};
+  bool heartbeat_age_known = false;
   bool suggestsHang = false;
   bool pss_snapshot_requested = false;
   bool pss_snapshot_used = false;

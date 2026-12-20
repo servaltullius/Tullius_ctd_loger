@@ -107,6 +107,7 @@ target_link_libraries(${PROJECT_NAME}
     skydiag_shared
     nlohmann_json::nlohmann_json
     Advapi32
+    Bcrypt
     User32
     Dbghelp
     Version

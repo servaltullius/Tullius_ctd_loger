@@ -522,7 +522,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     ctx.isHookFramework &&
     hasNonHookStackCandidate;
   const bool allowFaultModuleTopSuspectRecommendations =
-    !ctx.isHookFramework || hasNonHookStackCandidate;
+    ctx.inputOrigin == InputOrigin::kNone && (!ctx.isHookFramework || hasNonHookStackCandidate);
   const ActionableCandidate* topCandidate = !r.actionable_candidates.empty() ? &r.actionable_candidates[0] : nullptr;
   const ActionableCandidate* secondCandidate = FindConflictPeer(r.actionable_candidates);
   const bool hasActionableCandidates = (topCandidate != nullptr);
@@ -548,7 +548,17 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
          L"경쟁 문제를 알려 주세요. 타이밍에 따라 나는 크래시라, 한 번 안 난다고 해결된 것은 아닙니다."));
   }
 
-  if (r.signature_match.has_value()) {
+  if (ctx.inputOrigin != InputOrigin::kNone || r.quick_answer.case_id == "script_source") {
+    r.recommendations.push_back((en ? L"[Actionable candidate] " : L"[행동 우선 후보] ") + r.quick_answer.action);
+  }
+  if (ctx.inputOrigin == InputOrigin::kNone && !r.null_jump_scan_context.empty() && r.suspects.empty() && r.signature_match &&
+      r.signature_match->id == "ACCESS_VIOLATION_NULL") {
+    // The generic signature asks the user to reinstall a top suspect. There
+    // is no such suspect here.
+    r.recommendations.push_back(en
+      ? L"[Check] Share this report and what the game was doing when it crashed. The stack scan alone cannot identify a mod."
+      : L"[점검] 튕겼을 때 하던 일과 함께 보고서를 공유하세요. 스택 메모리만으로는 모드를 특정할 수 없습니다.");
+  } else if (r.signature_match.has_value() && (ctx.inputOrigin == InputOrigin::kNone || isGameExe)) {
     for (const auto& rec : r.signature_match->recommendations) {
       if (!rec.empty()) {
         r.recommendations.push_back(rec);
@@ -772,7 +782,11 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     // CrashLogger catches access violations from its own memory probes while
     // writing a report, so a fault inside it usually belongs to a crash it was
     // already reporting rather than to CrashLogger.
-    if (r.crash_logger_process_mismatch) {
+    if (r.crash_logger_conflicting_reports) {
+      r.recommendations.push_back(en
+        ? L"Several conflicting reports share the same file. Compare the dump with an original, separate Crash Logger log."
+        : L"한 파일에 사고 기록이 섞여 있습니다. 해당 사고의 Crash Logger 원본 로그 한 건과 덤프를 대조해 주세요.");
+    } else if (r.crash_logger_process_mismatch) {
       r.recommendations.push_back(en
         ? L"[Interpretation] The exception is inside CrashLogger. The Crash Logger log belongs to another process "
           L"(PID mismatch) and was excluded from this analysis."
@@ -817,7 +831,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   // Nor does a deadlock on the engine's own locks (engine_lock_deadlock).
   const bool stackIsCallPathOnly = lockOwnerWait || r.engine_spin.nan_detected ||
     r.freeze_analysis.state_id == "engine_lock_deadlock";
-  if (!stackIsCallPathOnly) {
+  if (!stackIsCallPathOnly && ctx.inputOrigin == InputOrigin::kNone) {
     AddActionableCandidateRecommendations(
       r,
       en,
@@ -952,7 +966,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
         ? L"[Top suspect] Attach this report (*_SkyrimDiagReport.txt) and dump (*.dmp) when reporting to the mod author."
         : L"[유력 후보] 이 리포트 파일(*_SkyrimDiagReport.txt)과 덤프(*.dmp)를 모드 제작자에게 첨부");
     }
-  } else if (allowTopSuspectActionRecommendations && hasModule && isGameExe) {
+  } else if (allowTopSuspectActionRecommendations && hasModule && isGameExe && ctx.inputOrigin == InputOrigin::kNone) {
     if (FirstCulpritObjectRef(r)) {
       // ESP/ESM reference is the primary clue for EXE crashes — already emitted above as [ESP/ESM]
       if (hasStackCandidate && !r.suspects_from_stackwalk) {
