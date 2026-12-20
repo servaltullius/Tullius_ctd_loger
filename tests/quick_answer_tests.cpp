@@ -440,6 +440,175 @@ void TestMissingLogOwner()
   }
 }
 
+// A script called a function of Armor.dll and the DLL then used a null
+// pointer. The frames and the object's type name follow the real crashes of
+// 2026-12-17 and 18. A separate guard script, not the dumps, showed that None
+// was passed there.
+AnalysisResult ScriptCallCrash()
+{
+  auto r = CrashIn(L"Armor.dll", L"Armor Variants");
+  r.exc_tid = r.stackwalk_primary_tid = 17;
+  r.suspects_from_stackwalk = true;
+  r.fault_instruction.verdict = "null_pointer";
+  r.fault_instruction.access = "read";
+  r.fault_instruction.address_matches = true;
+  r.fault_instruction.address = r.fault_instruction.effective_address = 0x218;
+  r.fault_instruction.base_register = "rdx";
+  r.stackwalk_primary_modules = { L"Armor.dll", L"Armor.dll", L"Armor.dll", L"SkyrimSE.exe", L"Engine.dll" };
+  r.stackwalk_primary_frames = {
+    L"Armor.dll+0x1737f", L"Armor.dll+0x484db", L"Armor.dll+0x1664c",
+    L"SkyrimSE.exe+0x143de05 (BSScript::NF_util::NativeFunctionBase::Call+0x205, ID 104651)", L"Engine.dll+0x837cd"
+  };
+  SuspectItem item{};
+  item.module_filename = L"Armor.dll";
+  item.inferred_mod_name = L"Armor Variants";
+  item.first_depth = 0;
+  item.score = 24;
+  item.confidence_level = i18n::ConfidenceLevel::kMedium;
+  r.suspects.push_back(item);
+  return r;
+}
+
+void AddNativeFunction(AnalysisResult& r, std::wstring type, std::wstring module = L"Armor.dll")
+{
+  auto& object = r.dump_objects.emplace_back();
+  object.type_name = std::move(type);
+  object.module = std::move(module);
+  object.location = L"RSP+B0";
+}
+
+void TestPapyrusNativeCall()
+{
+  constexpr const wchar_t* kActorArmor =
+    L"?$NativeFunction@$$A6AXPEAUStaticFunctionTag@RE@@PEAVActor@2@PEAVTESObjectARMO@2@@ZX@RE";
+  const std::wstring binding =
+    L"Armor.dll!RE::BSScript::NativeFunction<0,void __cdecl(RE::StaticFunctionTag *,RE::Actor *,RE::TESObjectARMO *),"
+    L"void,RE::StaticFunctionTag *,RE::Actor *,RE::TESObjectARMO *>::MarshallAndDispatch+0xac [NativeFunction.h:99]";
+
+  for (const auto lang : kLanguages) {
+    auto plain = ScriptCallCrash();
+    BuildEvidenceAndSummary(plain, lang);
+    auto r = ScriptCallCrash();
+    AddNativeFunction(r, kActorArmor);
+    BuildEvidenceAndSummary(r, lang);
+    const auto& qa = r.quick_answer;
+    Require(plain.quick_answer.case_id == "candidate" && qa.case_id == "papyrus_call", "recognize a crash in a script call");
+    Require(qa.suspect_file == L"Armor.dll" && qa.likelihood == plain.quick_answer.likelihood &&
+            qa.headline == plain.quick_answer.headline &&
+            r.actionable_candidates.size() == plain.actionable_candidates.size() &&
+            r.actionable_candidates.front().confidence_level == plain.actionable_candidates.front().confidence_level,
+            "the script call explains the crash without changing the suspect or its likelihood");
+    Require(Contains(qa.context_note, L"Papyrus") && Contains(qa.context_note, L"Armor.dll") &&
+            Contains(r.summary_sentence, qa.context_note), "say that a script called this file");
+    Require(Contains(qa.context_note, L"None") && !qa.why_not_certain.empty() && qa.action != plain.quick_answer.action,
+            "None is a possibility, and the mods that call this one are worth a check");
+    Require(std::ranges::any_of(r.recommendations, [&](const auto& line) { return Contains(line, qa.action); }) &&
+            std::ranges::any_of(r.evidence, [](const auto& item) { return Contains(item.details, L"Actor, TESObjectARMO"); }),
+            "the checklist repeats the action and the evidence lists the argument types");
+    RequirePlainWords(qa, "plain script call answer");
+    RequireNoDisableInstructions(qa.action);
+  }
+
+  const auto answer = [](AnalysisResult r) {
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    return r;
+  };
+  const auto with = [&](const wchar_t* type) {
+    auto r = ScriptCallCrash();
+    AddNativeFunction(r, type);
+    return r;
+  };
+  const auto symbols = [&](std::wstring function) {
+    auto r = ScriptCallCrash();
+    r.stackwalk_primary_frames[1] = L"Armor.dll!" + function + L"+0x1eb [Manager.cpp:342]";
+    r.stackwalk_primary_frames[2] = binding;
+    return r;
+  };
+
+  // Symbols alone identify the call, and name the function on the path.
+  auto named = answer(symbols(L"Manager::ResetVariant"));
+  Require(named.quick_answer.case_id == "papyrus_call" && Contains(named.quick_answer.context_note, L"ResetVariant") &&
+          std::ranges::any_of(named.evidence, [](const auto& item) {
+            return Contains(item.details, L"Manager::ResetVariant") && Contains(item.details, L"Actor, TESObjectARMO");
+          }), "name the function when symbols show it");
+  for (const auto* library : { L"RE::TESForm::LookupByID", L"std::invoke<void (__cdecl*)(int)>" }) {
+    named = answer(symbols(library));
+    Require(named.quick_answer.case_id == "papyrus_call" && !Contains(named.quick_answer.context_note, L"LookupByID") &&
+            !Contains(named.quick_answer.context_note, L"invoke"), "an inlined library helper is not the called function");
+  }
+
+  // Without a PDB every frame shows the DLL's nearest export.
+  auto exported = with(kActorArmor);
+  for (std::size_t i = 0; i < 3; ++i) exported.stackwalk_primary_frames[i] = L"Armor.dll!SKSEPlugin_Load+0x5a3c0";
+  exported = answer(exported);
+  Require(exported.quick_answer.case_id == "papyrus_call" && !Contains(exported.quick_answer.context_note, L"SKSEPlugin"),
+          "an export name neither hides the call nor names the function");
+
+  // A repeated type is abbreviated in the decorated name; SKSE64's own class
+  // has no function type to read the arguments from.
+  for (const auto* type : { L"?$NativeFunction@$$A6AXPEAVActor@RE@@0@ZX@RE",
+                            L"?$NativeFunction2@UStaticFunctionTag@@XPEAVActor@@PEAVTESObjectARMO@@" }) {
+    Require(answer(with(type)).quick_answer.case_id == "papyrus_call", "accept other spellings of the function class");
+  }
+
+  const auto unchanged = [&](AnalysisResult r, const char* message) {
+    r = answer(std::move(r));
+    Require(r.quick_answer.case_id == "candidate" && r.quick_answer.context_note.empty(), message);
+  };
+  unchanged(with(L"?$NativeFunction@$$A6AHPEAUStaticFunctionTag@RE@@HM_N@ZX@RE"), "numbers cannot be None");
+  unchanged(with(L"?$NativeFunction@$$A6AXPEAVActor@RE@@@ZX@RE"), "a script cannot call a function on None");
+  auto other = ScriptCallCrash();
+  AddNativeFunction(other, kActorArmor, L"Engine.dll");
+  unchanged(other, "another file's function object");
+  other = with(kActorArmor);
+  other.stackwalk_primary_frames[3] = L"SkyrimSE.exe+0x9c09e7 (ID 53926+0xee7)";
+  unchanged(other, "called by another engine function");
+  other = with(kActorArmor);
+  other.stackwalk_primary_modules[2] = L"Engine.dll";
+  other.stackwalk_primary_frames[2] = L"Engine.dll+0x10";
+  unchanged(other, "another file sits between the engine and the fault");
+  other = ScriptCallCrash();
+  other.stackwalk_primary_frames[2] = L"Armor.dll!Hooks::NativeCall+0x10";
+  unchanged(other, "a hook on the engine function is not a called function");
+  other = with(kActorArmor);
+  other.fault_instruction.verdict = "bad_pointer";
+  other.fault_instruction.base_value = 0x1234567800000000u;
+  unchanged(other, "the DLL used a damaged pointer, not an empty one");
+  auto longForm = symbols(L"Manager::Count");
+  longForm.stackwalk_primary_frames[2] =
+    L"Armor.dll!RE::BSScript::NativeFunction<1,void __cdecl(RE::BSScript::Internal::VirtualMachine *,unsigned int,"
+    L"RE::StaticFunctionTag *,int),void,RE::StaticFunctionTag *,int>::MarshallAndDispatch+0xac";
+  unchanged(longForm, "the VM pointer of a long signature is not a script argument");
+  AddNativeFunction(longForm, kActorArmor);
+  unchanged(longForm, "the running method outweighs an object left by an earlier call");
+  unchanged(with(L"?$NativeFunction0@UStaticFunctionTag@@X"), "SKSE64's class without arguments");
+  unchanged(with(L"?$NativeFunction1@UStaticFunctionTag@@XH"), "SKSE64's class with a number");
+
+  // Without symbols, two objects do not tell which function was running.
+  auto two = with(kActorArmor);
+  AddNativeFunction(two, L"?$NativeFunction@$$A6AXPEAVActor@RE@@0@ZX@RE");
+  two = answer(two);
+  Require(two.quick_answer.case_id == "papyrus_call" &&
+          std::ranges::none_of(two.evidence, [](const auto& item) { return Contains(item.details, L"Actor, TESObjectARMO"); }),
+          "both may receive None, but neither signature is certain");
+  two = with(kActorArmor);
+  AddNativeFunction(two, L"?$NativeFunction@$$A6AHPEAUStaticFunctionTag@RE@@HM_N@ZX@RE");
+  unchanged(two, "the function that was running may take only numbers");
+
+  // Another lead keeps its own answer. The call stays visible as context.
+  auto elsewhere = with(kActorArmor);
+  auto& owner = elsewhere.crash_logger_object_refs.emplace_back();
+  owner.esp_name = L"OtherMod.esp";
+  owner.best_object_type = L"Character*";
+  owner.best_location = L"RCX";
+  owner.relevance_score = 16;
+  elsewhere = answer(elsewhere);
+  Require(elsewhere.quick_answer.suspect_file == L"OtherMod.esp" && elsewhere.quick_answer.case_id != "papyrus_call" &&
+          Contains(elsewhere.quick_answer.context_note, L"Papyrus"), "the script call does not replace another suspect");
+  Require(std::ranges::any_of(elsewhere.evidence, [](const auto& item) { return Contains(item.details, L"Actor, TESObjectARMO"); }),
+          "the evidence keeps the script call whatever the lead is");
+}
+
 void TestCrashWithHighCandidate()
 {
   for (const auto lang : kLanguages) {
@@ -463,6 +632,14 @@ void TestCrashWithHighCandidate()
       "the DLL action advises checking repetition and sharing the report safely");
     RequireNoDisableInstructions(qa.action);
     RequirePlainWords(qa, "high candidate");
+
+    // A crash that keeps coming back can be rated High. The script call must
+    // still be mentioned, without a doubt line.
+    auto ctx = CrashContext(en, r.fault_module_filename);
+    ctx.papyrusCall.emplace();
+    const auto called = BuildQuickAnswer(r, lang, ctx);
+    Require(called.case_id == "papyrus_call" && called.likelihood == "high" && called.why_not_certain.empty() &&
+            Contains(called.context_note, L"None"), "a likely suspect still mentions the script call");
   }
 }
 
@@ -541,6 +718,15 @@ void TestConflictingCandidatesNameBoth()
   const auto qa = BuildQuickAnswer(r, i18n::Language::kEnglish, CrashContext(true, r.fault_module_filename));
   Require(qa.suspect_mod == L"First Mod", "the first candidate leads");
   Require(Contains(qa.why_not_certain, L"Second Mod"), "the doubt names the other mod");
+
+  r.fault_module_filename = L"First.dll";
+  auto ctx = CrashContext(true, r.fault_module_filename);
+  const auto before = BuildQuickAnswer(r, i18n::Language::kEnglish, ctx);
+  ctx.papyrusCall.emplace();
+  const auto called = BuildQuickAnswer(r, i18n::Language::kEnglish, ctx);
+  Require(Contains(called.context_note, L"Papyrus") && Contains(called.why_not_certain, L"Second Mod") &&
+          called.action == before.action && called.case_id == before.case_id,
+          "a script call must not hide the competing mod");
 }
 
 void TestCrashWithNoSuspect()
@@ -4654,6 +4840,7 @@ int main()
     TestTroubleshootingStepsDoNotDisableCandidates();
     TestEngineLockDeadlockTroubleshooting();
     TestInputOrigin();
+    TestPapyrusNativeCall();
     TestMissingLogOwner();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();

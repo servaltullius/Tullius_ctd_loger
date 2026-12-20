@@ -752,6 +752,19 @@ void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool 
 
 }  // namespace
 
+std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCall& call, bool en)
+{
+  const auto scope = call.function.rfind(L"::");
+  const auto name = scope == std::wstring::npos ? call.function : call.function.substr(scope + 2);
+  return en
+    ? L"A Papyrus script called a function in " + r.fault_module_filename +
+      (name.empty() ? L"" : L" (call path: " + name + L")") +
+      L", and the crash occurred inside it while using an empty value. The script may have passed None."
+    : L"Papyrus 스크립트가 " + r.fault_module_filename + L"의 함수를 호출했고" +
+      (name.empty() ? L"" : L"(호출 경로: " + name + L")") + L", 그 안에서 빈 값을 사용하다가 오류가 났습니다. "
+      L"스크립트가 빈 값(None)을 넘겼을 수 있습니다.";
+}
+
 QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
   const bool en = lang == i18n::Language::kEnglish;
@@ -948,6 +961,24 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
           L", where the crash occurred. Call order alone cannot identify the cause."
         : L"복원된 호출 순서를 보면 " + ctx.directCaller + L"에서 " + r.fault_module_filename +
           L"로 넘어간 뒤 오류가 났습니다. 호출 순서만으로 원인을 확정할 수 없습니다.";
+    }
+    if (ctx.papyrusCall && crash.context_note.empty()) {
+      crash.context_note = DescribePapyrusCall(r, *ctx.papyrusCall, en);
+      // Another suspect, or a second one with an equal claim, keeps its advice.
+      if (SameFile(crash.suspect_file, r.fault_module_filename) &&
+          (r.actionable_candidates.empty() || r.actionable_candidates.front().status_id != "conflicting")) {
+        crash.case_id = "papyrus_call";
+        crash.action = en
+          ? L"Also check mods whose scripts use " + crash.suspect_mod + L", starting with those you recently added or "
+            L"updated. If it came with a modlist, avoid disabling it blindly and share this report when asking for help."
+          : crash.suspect_mod + L"의 기능을 스크립트에서 쓰는 다른 모드도 확인하세요. 최근에 추가하거나 업데이트한 "
+            L"모드부터 보면 됩니다. 모드팩 기본 모드라면 임의로 끄지 말고 이 리포트를 공유해 확인해 보세요.";
+        if (!crash.why_not_certain.empty()) {
+          crash.why_not_certain = en
+            ? L"This mod may also have failed to find a value it needed. The dump does not hold the name of the script."
+            : L"이 모드가 필요한 값을 찾지 못했을 수도 있습니다. 호출한 스크립트의 이름은 덤프에 남지 않습니다.";
+        }
+      }
     }
     // A driver error moments before the crash comes first (ADR-0029); a
     // mechanism headline would not fit its action.
