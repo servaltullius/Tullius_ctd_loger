@@ -2081,6 +2081,48 @@ void TestEtwStopFailureRetriesThenConfirmsCancellation()
   std::filesystem::remove_all(outBase);
 }
 
+// wpr -stop and -cancel both fail (here: there is no wpr). The main loop must
+// not call wpr again on every tick; a forced cleanup still tries once.
+void TestEtwCleanupThatCannotSucceedStopsRetrying()
+{
+  const auto outBase = MakeTempDir(L"skydiag_etw_cleanup_fails");
+  ClearLog(outBase);
+
+  HelperConfig cfg = MakeTestConfig();
+  cfg.etwWprExe = (outBase / L"no-such-wpr.exe").wstring();
+  cfg.enableIncidentManifest = false;
+
+  PendingCrashEtwCapture pending{};
+  pending.active = true;
+  pending.etwPath = outBase / "synthetic.etl";
+  pending.startedAtTick64 = 0;
+  pending.captureSeconds = 1u;
+  skydiag::helper::AttachedProcess proc{};
+  const auto tick = [&](bool force) {
+    pending.nextCleanupAttemptTick64 = 0;  // the retry delay is over
+    MaybeStopPendingCrashEtwCapture(cfg, proc, outBase, force, &pending);
+  };
+  const auto cancels = [&] {
+    const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+    std::size_t count = 0;
+    for (auto at = log.find("cleanup remains unconfirmed"); at != std::string::npos;
+         at = log.find("cleanup remains unconfirmed", at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+
+  for (int i = 0; i < 10; ++i) {
+    tick(/*force=*/false);
+  }
+  Require(pending.stopAttempts == 3u, "the stop is retried a bounded number of times");
+  Require(cancels() == 1u, "wpr -cancel runs once while the game runs, not on every tick");
+  tick(/*force=*/true);
+  Require(cancels() == 2u, "a forced cleanup tries once more");
+  ShutdownRetentionWorker();
+  std::filesystem::remove_all(outBase);
+}
+
 void TestEtwStopExitZeroRequiresNonEmptyArtifact()
 {
   const auto outBase = MakeTempDir(L"skydiag_etw_artifact_readback");
@@ -5855,6 +5897,7 @@ int wmain(int argc, wchar_t** argv)
     TestCleanExitDumpIsKeptWhenThePendingRecordFails();
     TestCleanExitDumpDeletionFailureIsRecordedAsPreserved();
     TestEtwStopFailureRetriesThenConfirmsCancellation();
+    TestEtwCleanupThatCannotSucceedStopsRetrying();
     TestEtwStopExitZeroRequiresNonEmptyArtifact();
     TestLateRecoveryNeedsAMinuteOfAdvancingHeartbeat();
     TestHandleLateRecoveryTick_ReleasesACrashTheGameOutlived();

@@ -1,5 +1,6 @@
 #include "Mo2Index.h"
 #include "JsonValue.h"
+#include "SkyrimDiagLongPath.h"
 #include "SkyrimDiagQSettings.h"
 #include "SkyrimDiagStringUtil.h"
 #include "Utf.h"
@@ -505,15 +506,13 @@ std::vector<std::wstring> FindMo2ProvidersForDataPath(
     return out;
   }
 
-  std::error_code ec;
-
+  // Animation replacers nest their files so deep that an ordinary mods
+  // folder can take them past MAX_PATH, so these are the *ForIo calls.
   // overwrite wins in MO2 and is highly relevant for conflicts
-  if (std::filesystem::is_directory(idx.overwriteDir, ec)) {
-    if (std::filesystem::exists(idx.overwriteDir / rel, ec)) {
-      out.push_back(L"overwrite");
-      if (out.size() >= maxProviders) {
-        return out;
-      }
+  if (!idx.overwriteDir.empty() && IsRegularFileForIo(idx.overwriteDir / rel)) {
+    out.push_back(L"overwrite");
+    if (out.size() >= maxProviders) {
+      return out;
     }
   }
 
@@ -540,14 +539,14 @@ std::vector<std::wstring> FindMo2ProvidersForDataPath(
     for (auto& [folder, presence] : folders) {
       auto& state = (*presence)[i];
       if (state == 0u) {
-        state = std::filesystem::is_directory(idx.modDirs[i] / folder, ec) ? 1u : 2u;
+        state = IsDirectoryForIo(idx.modDirs[i] / folder) ? 1u : 2u;
       }
       if (state == 2u) {
         possible = false;
         break;
       }
     }
-    if (possible && std::filesystem::exists(idx.modDirs[i] / rel, ec)) {
+    if (possible && IsRegularFileForIo(idx.modDirs[i] / rel)) {
       out.push_back(CleanMo2ModFolderName(idx.modNames[i]));
       if (out.size() >= maxProviders) {
         break;
