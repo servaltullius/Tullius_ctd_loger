@@ -1,4 +1,5 @@
 #include "OutputWriter.h"
+#include "RecordedCrashLogger.h"
 #include "OutputWriterPipeline.h"
 #include "OutputWriterInternals.h"
 #include "SkyrimDiagLongPath.h"
@@ -203,10 +204,6 @@ bool WriteOutputs(const AnalysisResult& r, std::wstring* err)
   }
 
   nlohmann::json summary = BuildSummaryJson(r, outBase, stem, redactPaths);
-  // Text read from the dump or its sidecars is not guaranteed to be UTF-8;
-  // replace bad bytes instead of throwing and losing every output.
-  const std::string summaryText =
-    summary.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
   const std::string reportText = BuildReportText(r, summary, redactPaths);
 
   std::string blackboxText;
@@ -257,6 +254,18 @@ bool WriteOutputs(const AnalysisResult& r, std::wstring* err)
     }
   }
   const std::string& wctOut = redactPaths ? wctText : r.wct_json_utf8;
+
+  // The viewer can verify companions even when a user archives just the
+  // same-stem copies without the hidden identity directory.
+  summary["artifact_hashes"] = {
+    { "report_sha256", ContentSha256(reportText) },
+    { "wct_sha256", writeWct ? ContentSha256(wctOut) : std::string{} },
+    { "blackbox_sha256", r.has_blackbox ? ContentSha256(blackboxText) : std::string{} },
+  };
+  // Text read from the dump or its sidecars is not guaranteed to be UTF-8;
+  // replace bad bytes instead of throwing and losing every output.
+  const std::string summaryText =
+    summary.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 
   std::wstring writeErr;
   const auto removeArtifactIfPresent = [&](const std::filesystem::path& path, std::wstring_view artifactName) {
@@ -325,6 +334,12 @@ bool WriteOutputs(const AnalysisResult& r, std::wstring* err)
   if (!writeFamily(summaryPath, reportPath, blackboxPath, wctPath)) {
       if (err) *err = writeErr;
       return false;
+  }
+  try {
+    SaveCrashLoggerEvidence(identityBase, r);
+  } catch (const std::exception&) {
+    // Optional local cache. A successful report remains usable without it.
+    OutputDebugStringW(L"SkyrimDiag: Could not save optional Crash Logger evidence.\n");
   }
 
   if (err) err->clear();

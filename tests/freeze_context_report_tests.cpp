@@ -573,6 +573,123 @@ void TestLockOwnerFreezesGroupByTheOwner()
   }
 }
 
+void TestFreezeEpisodes()
+{
+  namespace fs = std::filesystem;
+  using namespace skydiag::dump_tool;
+  const fs::path dir = fs::temp_directory_path() / "skydiag_freeze_episode_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const auto add = [&](char digest, std::uint64_t t, const char* heartbeat, std::uint64_t site = 42,
+                       bool manual = false, std::string kind = "freeze") {
+    auto r = MakeHang();
+    r.language = i18n::Language::kEnglish;
+    r.is_hang_like = true;
+    r.is_manual_capture = manual;
+    r.dump_identity = { std::string(64, digest), 100, t };
+    r.dump_capture_unix = t;
+    r.quick_answer.kind = kind;
+    r.quick_answer.headline = L"Suspected mod: X (X.dll)";
+    r.quick_answer.likelihood_text = L"possible";
+    r.main_thread_wait.kind = "engine_wait";
+    r.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+    r.main_thread_wait.wait_site_rva = site;
+    r.freeze_episode_key = heartbeat;
+    internal::ComputeCrashBucket(r);
+    AppendCrashHistoryEntry(dir / "crash_history.json", r.dump_path, "2026-12-19T00:00:00Z", r);
+    return r;
+  };
+  add('a', 100, "later");
+  add('b', 10, "first");
+  add('c', 12, "first");
+  Require(add('d', 13, "elsewhere", 41).freeze_recurrence.occurrences == 1, "different wait location");
+  Require(add('e', 14, "manual", 42, true).freeze_recurrence.key.empty(), "manual capture excluded");
+  Require(add('f', 15, "loading", 42, false, "loading").freeze_recurrence.occurrences == 1, "loading separate");
+  const auto r = add('1', 20, "now");
+  Require(r.freeze_recurrence.occurrences == 2 && r.freeze_recurrence.previous_capture_unix == 10 &&
+    r.freeze_recurrence.first_capture_unix == 10 && Contains(r.quick_answer.context_note, L"causes may differ"),
+    "two dumps from one earlier stopped heartbeat count once, future excluded");
+  const auto lines = QuickAnswerReportLines(r.quick_answer, true);
+  Require(QuickAnswerHeadlineLine(r.quick_answer) == L"Suspected mod: X (X.dll) — possible" &&
+    lines.size() >= 3 && lines[2] == L"  " + r.quick_answer.context_note, "likelihood stays with the suspect");
+  const auto summary = BuildSummaryJson(r, dir, L"stem", false);
+  Require(summary.at("freeze_analysis").at("recurrence").at("occurrences") == 2, "episode count in JSON");
+  Require(summary["freeze_analysis"]["recurrence"]["capture_unix"] == 20 &&
+          summary["freeze_analysis"]["recurrence"]["history_fingerprint"] == r.freeze_recurrence.history_fingerprint,
+          "viewer receives the history used by the counter");
+  Require(add('1', 21, "now").freeze_recurrence.occurrences == 2, "copied dump with a new timestamp");
+  Require(add('2', 22, "unknown", 0).freeze_recurrence.key.empty(), "weak waits have no group");
+  const auto file = dir / "crash_history.json";
+  const auto originalPermissions = fs::status(file).permissions();
+  fs::permissions(file, fs::perms::owner_read, fs::perm_options::replace);
+  const auto blocked = add('a', 100, "later");
+  fs::permissions(file, originalPermissions, fs::perm_options::replace);
+  const auto pending = BuildSummaryJson(blocked, dir, L"stem", false).at("freeze_analysis");
+  Require(pending.at("history_pending") == true && pending.at("recurrence").is_null(),
+          "no saved fingerprint when history could not be written");
+  const auto recovered = add('a', 100, "later");
+  Require(!recovered.freeze_history_pending && recovered.freeze_recurrence.occurrences == 3,
+          "history recovers after write access returns");
+  const auto dialog = [&](char digest, std::uint64_t time, const wchar_t* title, const wchar_t* body,
+                          const wchar_t* named = L"") {
+    auto item = MakeHang();
+    item.is_hang_like = true;
+    item.dump_identity = { std::string(64, digest), 100, time };
+    item.dump_capture_unix = time;
+    item.quick_answer.kind = "freeze";
+    item.freeze_analysis.state_id = "modal_dialog_wait";
+    item.modal_dialog_wait.detected = true;
+    item.modal_dialog_wait.dialog_title = title;
+    item.modal_dialog_wait.dialog_text = body;
+    item.modal_dialog_wait.named_module_filename = named;
+    internal::ComputeCrashBucket(item);
+    AppendCrashHistoryEntry(dir / "crash_history.json", item.dump_path, "2026-12-19T00:00:00Z", item);
+    return item.freeze_recurrence.occurrences;
+  };
+  Require(dialog('3', 30, L"A.dll", L"") == 1 && dialog('4', 31, L"B.dll", L"") == 1 &&
+          dialog('5', 32, L" b.DLL ", L"") == 2, "distinguish dialog titles even without a caller");
+  Require(dialog('6', 33, L"Error", L"version", L"A.dll") == 1 &&
+          dialog('7', 34, L"Error", L"version", L"B.dll") == 1 &&
+          dialog('8', 35, L"Error", L"file", L"B.dll") == 1 &&
+          dialog('9', 36, L"", L"") == 0, "dialog body and named DLL distinguish generic error windows");
+  CrashHistory linked;
+  auto row = [](const char* id, const char* root, const char* episode, std::uint64_t time) {
+    CrashHistoryEntry e{};
+    e.dump_file = std::string(id) + ".dmp";
+    e.dump_identity_key = id;
+    e.root_incident_id = root;
+    e.freeze_episode_key = episode;
+    e.freeze_group_key = "FRZ1-group";
+    e.capture_unix = time;
+    return e;
+  };
+  linked.AddEntry(row("a", "incident-A", "one", 10));
+  linked.AddEntry(row("b", "incident-A", "two", 11));
+  linked.AddEntry(row("c", "", "two", 12));
+  linked.AddEntry(row("d", "", "later", 40));
+  const auto related = linked.GetFreezeRecurrence(row("e", "incident-B", "three", 30));
+  Require(related.occurrences == 2 && related.previous_capture_unix == 10,
+    "a shared incident and a shared heartbeat can link a set of copies");
+  Require(linked.GetFreezeRecurrence(row("f", "incident-A", "extra", 30)).occurrences == 1,
+    "the current incident excludes all connected observations");
+  CrashHistory noBeat;
+  noBeat.AddEntry(row("a", "hang_1", "", 10));
+  noBeat.AddEntry(row("b", "hang_1", "", 12));
+  const auto duplicated = noBeat.GetFreezeRecurrence(row("b", "", "", 12));
+  Require(duplicated.occurrences == 1 && duplicated.first_capture_unix == 10,
+          "a copy without a manifest retains its binding when the heartbeat was missing");
+  Require(noBeat.GetFreezeRecurrence(row("c", "hang_2", "", 20)).occurrences == 2,
+          "two earlier captures bound to one hang count only once");
+  CrashHistory fingerprint;
+  fingerprint.AddEntry(row("a", "hang_1", "hb", 10));
+  fingerprint.AddEntry(row("b", "hang_2", "hb2", 20));
+  fingerprint.AddEntry(row("c", "hang_3", "hb3", 30));
+  Require(fingerprint.GetFreezeRecurrence(row("b", "hang_2", "hb2", 20)).history_fingerprint == "197e2e0ce642f1ac",
+          "fingerprint agrees with the viewer and ignores future captures");
+  fs::remove_all(dir, ec);
+}
+
 // AnalyzeDump reads the history again once a lock-owner state rekeys the
 // bucket: what it holds must then be the new bucket's alone, not both.
 void TestHistoryFollowsTheRekeyedBucket()
@@ -1387,6 +1504,7 @@ int main()
     TestReportKeepsRecentEvents();
     TestFreezesGroupByTheMainThreadWait();
     TestLockOwnerFreezesGroupByTheOwner();
+    TestFreezeEpisodes();
     TestHistoryFollowsTheRekeyedBucket();
     TestHistoryThatDoesNotLoadIsKept();
     TestFailedOptionalStepLeavesNoHalfResult();

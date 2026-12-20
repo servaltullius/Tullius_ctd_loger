@@ -67,7 +67,13 @@ for i in "${!REQUIRED_WINUI_BUILD_OUTPUTS[@]}"; do
   REQUIRED_WINUI_BUILD_OUTPUTS[$i]="${REQUIRED_WINUI_BUILD_OUTPUTS[$i]%$'\r'}"
 done
 
-WINUI_BUILD_ROOT="${WIN_ROOT}/build-winui"
+OUTPUT_ROOT="$("${PYTHON_BIN}" -B "${REPO_ROOT}/scripts/build_root.py" "${WIN_ROOT}")"
+OUTPUT_ROOT="${OUTPUT_ROOT%$'\r'}"
+[[ -n "${OUTPUT_ROOT}" ]] || exit 1
+if command -v cygpath >/dev/null 2>&1; then
+  OUTPUT_ROOT="$(cygpath -u "${OUTPUT_ROOT}")"
+fi
+WINUI_BUILD_ROOT="${OUTPUT_ROOT}/build-winui"
 
 readarray -t REQUIRED_ZIP_ENTRIES <<< "${REQUIRED_ZIP_ENTRIES_TEXT}"
 for i in "${!REQUIRED_ZIP_ENTRIES[@]}"; do
@@ -84,7 +90,7 @@ PY
 NESTED_WINUI_REGEX="${NESTED_WINUI_REGEX%$'\r'}"
 
 if [[ -z "${ZIP_PATH}" ]]; then
-  ZIP_PATH="${WIN_ROOT}/dist/${DEFAULT_RELEASE_ZIP_NAME}"
+  ZIP_PATH="${OUTPUT_ROOT}/dist/${DEFAULT_RELEASE_ZIP_NAME}"
 fi
 
 if [[ -n "${ZIP_PATH}" ]] && command -v cygpath >/dev/null 2>&1 && [[ "${ZIP_PATH}" =~ ^[A-Za-z]:\\ ]]; then
@@ -138,6 +144,8 @@ else
     "dump_tool/CMakeLists.txt"
     "dump_tool_winui/SkyrimDiagDumpToolWinUI.csproj"
     "dump_tool_winui/app.manifest.in"
+    "scripts/build-path.cmd"
+    "scripts/build_root.py"
     "scripts/build-win.cmd"
     "scripts/build-winui.cmd"
     "scripts/generate_winui_manifest.py"
@@ -148,6 +156,7 @@ else
     "scripts/write_analyzer_build.py"
     "scripts/write_build_provenance.py"
     "scripts/analyze_bucket_quality.py"
+    "scripts/candidate_rows.py"
     "scripts/verify_release_gate.sh"
     "tests/CMakeLists.txt"
     "tests/minidump_fixture_writer.cpp"
@@ -205,7 +214,7 @@ verify_args=(
   "${REPO_ROOT}/scripts/verify_release_zip.py"
   --repo-root "${REPO_ROOT}"
   --zip "${ZIP_PATH}"
-  --build-dir "${WIN_ROOT}/build-win"
+  --build-dir "${OUTPUT_ROOT}/build-win"
   --winui-dir "${WINUI_BUILD_ROOT}"
   --config "${NATIVE_CONFIGURATION}"
 )
@@ -219,15 +228,16 @@ if "${PYTHON_BIN}" -c 'import os, sys; sys.exit(0 if os.name == "nt" else 1)'; t
   "${PYTHON_BIN}" "${REPO_ROOT}/scripts/smoke_release_zip.py" \
     --repo-root "${REPO_ROOT}" \
     --zip "${ZIP_PATH}" \
-    --build-dir "${WIN_ROOT}/build-win" \
+    --build-dir "${OUTPUT_ROOT}/build-win" \
     --config "${NATIVE_CONFIGURATION}"
 elif command -v python.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
   WIN_ROOT_NATIVE="$(wslpath -w "${WIN_ROOT}")"
+  OUTPUT_ROOT_NATIVE="$(wslpath -w "${OUTPUT_ROOT}")"
   ZIP_PATH_NATIVE="$(wslpath -w "${ZIP_PATH}")"
   python.exe "${WIN_ROOT_NATIVE}\\scripts\\smoke_release_zip.py" \
     --repo-root "${WIN_ROOT_NATIVE}" \
     --zip "${ZIP_PATH_NATIVE}" \
-    --build-dir "${WIN_ROOT_NATIVE}\\build-win" \
+    --build-dir "${OUTPUT_ROOT_NATIVE}\\build-win" \
     --config "${NATIVE_CONFIGURATION}"
 else
   echo "native Windows Python is required for packaged WinUI smoke"
@@ -261,10 +271,11 @@ if [[ -n "${QUALITY_CORPUS}" ]]; then
     fi
   done
   echo "  - corpus=${QUALITY_CORPUS} (external, thresholds from environment)"
-  QUALITY_REPORT="${SKYDIAG_QUALITY_REPORT:-${WIN_ROOT}/build/analysis-quality.json}"
+  QUALITY_REPORT="${SKYDIAG_QUALITY_REPORT:-${OUTPUT_ROOT}/build/analysis-quality.json}"
   mkdir -p "$(dirname "${QUALITY_REPORT}")"
   "${PYTHON_BIN}" "${REPO_ROOT}/scripts/analyze_bucket_quality.py" \
     --root "${QUALITY_CORPUS}" \
+    --require-current-incidents \
     --out-json "${QUALITY_REPORT}" \
     --min-ground-truth "${SKYDIAG_QUALITY_MIN_GROUND_TRUTH}" \
     --min-high-confidence-predictions "${SKYDIAG_QUALITY_MIN_HIGH_CONFIDENCE_PREDICTIONS}" \

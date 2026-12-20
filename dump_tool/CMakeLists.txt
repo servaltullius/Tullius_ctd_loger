@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(SkyrimDiagDumpTool VERSION ${CMAKE_PROJECT_VERSION} LANGUAGES CXX)
 
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(lz4 CONFIG REQUIRED)
 
 add_library(SkyrimDiagDumpToolCore STATIC
   src/Analyzer.cpp
@@ -44,6 +45,7 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EvidenceBuilder.cpp
   src/EvidenceBuilder.h
   src/EvidenceBuilderCandidates.cpp
+  src/EvidenceBuilderInputOrigin.cpp
   src/EvidenceBuilderEvidence.cpp
   src/EvidenceBuilderEvidencePipeline.h
   src/EvidenceBuilderEvidence.Context.cpp
@@ -58,6 +60,8 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EvidenceBuilderUtil.Timeline.cpp
   src/CandidateConsensus.cpp
   src/CandidateConsensus.h
+  src/CandidateRows.cpp
+  src/CandidateRows.h
   src/FreezeCandidateConsensus.cpp
   src/FreezeCandidateConsensus.h
   src/GameLockWait.cpp
@@ -79,6 +83,9 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/CrashLoggerParseObjects.cpp
   src/CrashLoggerParseCore.h
   src/Mo2Index.cpp
+  src/BsaIndex.cpp
+  src/ScriptEvidence.cpp
+  src/RecordedCrashLogger.cpp
   src/Mo2Index.h
   src/MinidumpUtil.cpp
   src/MinidumpUtil.h
@@ -112,6 +119,7 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/Utf.h
   src/OutputWriter.cpp
   src/OutputWriter.Summary.cpp
+  src/OutputWriter.Candidates.cpp
   src/OutputWriter.Report.cpp
   src/OutputWriter.h
   src/OutputWriterInternals.cpp
@@ -121,6 +129,7 @@ target_link_libraries(SkyrimDiagDumpToolCore
   PUBLIC
     skydiag_shared
     nlohmann_json::nlohmann_json
+    lz4::lz4
     Bcrypt
     Dbghelp
     Version

@@ -332,6 +332,9 @@ void TestExecuteConfirmedHangCapture_WritesArtifacts()
   Require(nlohmann::json::parse(wctJson)["capture"]["kind"] == "hang", "the capture block names a hang");
   const auto manifest = nlohmann::json::parse(
     ReadAllTextUtf8(FindSingleFileByPrefix(outBase, L"SkyrimDiag_Incident_Hang_", L".json")));
+  Require(manifest.at("artifacts").at("wct") ==
+    FindSingleFileByPrefix(outBase, L"SkyrimDiag_WCT_", L".json").filename().string(),
+    "The hang manifest names its WCT file");
   Require(
     manifest["context"]["seconds_since_heartbeat"] == 15.0 && manifest["context"].contains("dump_transport") &&
       !manifest["context"].contains("trigger"),
@@ -339,6 +342,7 @@ void TestExecuteConfirmedHangCapture_WritesArtifacts()
 
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
   AssertContains(log, "Hang dump written", "Confirmed hang capture must log dump creation");
+  AssertContains(log, "WCT written: ", "Confirmed hang capture must log WCT creation");
   AssertContains(log, "Incident manifest written", "Confirmed hang capture must log manifest creation");
 
   ShutdownRetentionWorker();
@@ -403,6 +407,7 @@ enum class BeforeExit
   // A load flag appears while the heartbeat stays stopped, and a hang tick
   // runs: under the 600 s loading threshold the stall is no hang any more.
   kLoadFlagThenHangTick,
+  kCloseAfterStall,
   kCrashLoggerSoftwareExceptionSkipped,
 };
 
@@ -435,7 +440,7 @@ HeldHangExit CaptureHangThenExit(
   auto proc = MakeAttachedProcessForChild(child, shared.get());
   HelperLoopState loop{};
   InitializeLoopState(proc, outBase, &loop);
-  NoteGameQuitRequest(proc, outBase, &loop.quitRequests, &loop.hangState);
+  NoteGameQuitRequest(proc, outBase, &loop.hangState);
   HangDecision decision{};
   decision.isHang = true;
   decision.isLoading = (stateFlags & skydiag::kState_Loading) != 0u;
@@ -445,7 +450,17 @@ HeldHangExit CaptureHangThenExit(
     cfg, proc, outBase, decision, stateFlags, &loop.pendingHangViewerDumpPath, &loop.hangState);
   Require(CountFilesWithExt(outBase, L".dmp") == 1u, "the hang dump is written");
   const bool heldAtCapture = !loop.hangState.heldDump.dumpPath.empty();
-  if (beforeExit == BeforeExit::kHeartbeatReturns) {
+  if (beforeExit == BeforeExit::kCloseAfterStall) {
+    shared->header.start_qpc = shared->header.last_heartbeat_qpc - shared->header.qpc_freq;
+    const std::uint32_t i = shared->header.write_index;
+    auto& e = shared->events[i % skydiag::kEventCapacity];
+    e.type = static_cast<std::uint16_t>(skydiag::EventType::kCloseRequest);
+    e.qpc = shared->header.last_heartbeat_qpc + 31u * shared->header.qpc_freq;
+    e.payload.a = static_cast<std::uint64_t>(skydiag::CloseRequestKind::kAltF4);
+    e.payload.d = static_cast<std::uint64_t>(skydiag::CloseRequestSource::kKeys);
+    e.seq = i * 2u;
+    shared->header.write_index = i + 1u;
+  } else if (beforeExit == BeforeExit::kHeartbeatReturns) {
     shared->header.last_heartbeat_qpc = QpcNow();
   } else if (beforeExit == BeforeExit::kHangTick) {
     auto oneThread = LaunchSuspendedChildProcess();
@@ -707,9 +722,18 @@ void TestHangAfterAQuitIsASlowShutdownWhateverTheFlags()
     skydiag::CloseRequestKind::kGameQuit);
   AssertContains(r.log, "The game was asked to quit (quit from the game's menu)", "the quit is logged when read");
   Require(r.heldAtCapture, "held although the load flag was set");
-  AssertContains(r.log, "the game was asked to quit before this freeze", "the hold line says why");
+  AssertContains(r.log, "the quit flag was already set at detection", "the hold line says why");
   Require(r.slowShutdownAtExit && r.dumps == 0u && r.jsonFiles == 0u, "a slow shutdown, removed with its files");
   Require(r.heldCleared && r.viewerCleared, "nothing is left to analyze or open");
+
+  const auto late = CaptureHangThenExit(MakeHangTestConfig(), 0u, L"skydiag_after_stall",
+    skydiag::kState_InMenu, BeforeExit::kCloseAfterStall);
+  Require(late.heldAtCapture && !late.slowShutdownAtExit && late.dumps == 1u,
+    "a menu freeze followed by Alt+F4 survives a normal exit");
+  const auto earlierQuit = CaptureHangThenExit(MakeHangTestConfig(), 0u, L"skydiag_before_stall",
+    skydiag::kState_InMenu, BeforeExit::kCloseAfterStall, skydiag::CloseRequestKind::kGameQuit);
+  Require(earlierQuit.slowShutdownAtExit && earlierQuit.dumps == 0u,
+    "Alt+F4 during an existing shutdown does not resurrect its dump");
 
   // forced_quit is the quit flag too (Alt+F4 that the game read itself),
   // during play.
@@ -753,33 +777,18 @@ void TestHangWithoutAQuitFlagIsNotHeld()
     "Alt+F4 from Main::quitGame holds and cleans up the slow-shutdown hang dump");
 }
 
-// The exit's hang viewer and the held dump: a viewer that opened analyzes it;
-// one that did not leaves its analysis to the helper.
+// Exit releases the held report before the viewer is started.
 void TestHeldHangDump_SettledByTheExitViewer()
 {
-  const auto outBase = MakeTempDir(L"skydiag_held_hang_exit_viewer");
-  ClearLog(outBase);
-  // AutoAnalyzeDump=0 here: the release logs, and starts no analyzer next to the test.
-  const auto cfg = MakeHangTestConfig();
-  const std::wstring dump = (outBase / L"SkyrimDiag_Hang_20261107_120000_000.dmp").wstring();
-  HelperLoopState loop{};
-  loop.pendingHangViewerDumpPath = dump;
-
-  loop.hangState.heldDump = skydiag::helper::internal::HeldHangDump{ dump, true };
-  skydiag::helper::internal::SettleHeldHangDumpAfterExitViewer(cfg, outBase, /*viewerLaunched=*/true, &loop);
-  Require(loop.hangState.heldDump.dumpPath.empty(), "an opened viewer takes it");
-  Require(
-    !std::filesystem::exists(outBase / "SkyrimDiagHelper.log") ||
-      ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log").find("Analyzing the held hang dump") == std::string::npos,
-    "and the helper does not analyze it too");
-
-  loop.hangState.heldDump = skydiag::helper::internal::HeldHangDump{ dump, true };
-  skydiag::helper::internal::SettleHeldHangDumpAfterExitViewer(cfg, outBase, /*viewerLaunched=*/false, &loop);
-  Require(loop.hangState.heldDump.dumpPath.empty(), "released");
-  AssertContains(
-    ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log"), "Analyzing the held hang dump (the hang viewer did not open)",
-    "a viewer that did not open leaves the analysis to the helper");
-  std::filesystem::remove_all(outBase);
+  auto cfg = MakeHangTestConfig();
+  cfg.autoOpenViewerOnHang = true;
+  cfg.autoOpenHangAfterProcessExit = true;
+  cfg.autoOpenHangDelayMs = 0;
+  cfg.dumpToolExe = std::filesystem::current_path().wstring();
+  const auto r = CaptureHangThenExit(
+    cfg, 1u, L"skydiag_held_hang_exit_viewer", skydiag::kState_InMenu);
+  Require(r.heldAtCapture && r.heldCleared && r.dumps == 1u, "The exit releases the held hang dump");
+  AssertContains(r.log, "Hang viewer auto-open attempt failed", "A viewer failure cannot remove the dump");
 }
 
 // A helper that stops before the game's exit settled a held dump analyzes it.
@@ -1157,7 +1166,8 @@ void TestExecuteConfirmedHangCapture_AGameEndedDuringTheCaptureIsNotClosing()
     cfg, proc, outBase, decision, skydiag::kState_None, &loop.pendingHangViewerDumpPath, &loop.hangState);
   Require(CountFilesWithExt(outBase, L".dmp") == 0u, "no dump of a process that is gone");
   Require(!loop.hangState.hangSkippedAsClosingThisEpisode, "not told as a closing game");
-  Require(loop.hangState.hangCapturedThisEpisode, "the hang stays on record for the exit");
+  Require(!loop.hangState.hangCapturedThisEpisode && loop.hangState.hangCaptureFailedThisEpisode &&
+      loop.hangState.nextHangRetryTick64 == 0u, "a failed attempt stays on record without retrying a dead target");
   Require(HandleProcessExitTick(cfg, proc, outBase, &loop), "the exit tick handles the exit");
 
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
@@ -1188,7 +1198,8 @@ void TestFailedHangDumpIsReportedAtExitAndClearedOnRecovery()
   decision.thresholdSec = 10u;
   (void)ExecuteConfirmedHangCapture(
     cfg, proc, outBase, decision, skydiag::kState_None, &loop.pendingHangViewerDumpPath, &loop.hangState);
-  Require(loop.hangState.hangCapturedThisEpisode, "a failed dump still counts as a capture attempt");
+  Require(!loop.hangState.hangCapturedThisEpisode && loop.hangState.hangDumpAttempts == 1u,
+    "a failed attempt is not a completed capture");
   Require(loop.hangState.hangCaptureFailedThisEpisode, "the failed dump is recorded in this episode");
   Require(CountFilesWithExt(outBase, L".dmp") == 0u, "the capture cannot dump an exited process");
   Require(HandleProcessExitTick(cfg, proc, outBase, &loop), "the exit tick handles the exit");
@@ -1279,6 +1290,15 @@ void TestWctHasCycle()
   Require(!WctHasCycle(nlohmann::json::parse(R"({"threads":[{"tid":1,"isCycle":false},{"tid":2}]})")), "no cycle thread");
   Require(!WctHasCycle(nlohmann::json::parse(R"({"threads":{}})")), "threads that are not a list");
   Require(!WctHasCycle(nlohmann::json::array()), "not an object");
+  const nlohmann::json cycle = {{"threads", {{{"tid", 42u}, {"isCycle", true}}}}};
+  const nlohmann::json clear = {{"threads", {{{"tid", 42u}, {"isCycle", false}}}}};
+  auto sample = cycle;
+  sample["passes"] = {cycle, clear};
+  Require(!WctHasCycle(sample), "a transient first-pass cycle cannot override hang suppression");
+  sample["passes"] = {clear, cycle};
+  Require(!WctHasCycle(sample), "a transient second-pass cycle is equivalent");
+  sample["passes"] = {cycle, cycle};
+  Require(WctHasCycle(sample), "the same cycle in both passes counts");
 }
 
 // A heartbeat stalled past the threshold is captured once per episode (dump
@@ -1517,6 +1537,9 @@ void TestManualCaptureWritesItsArtifacts()
   Require(!wct.contains("modal_dialogs"), "a manual capture does not probe dialog windows");
   const auto manifest = nlohmann::json::parse(
     ReadAllTextUtf8(FindSingleFileByPrefix(outBase, L"SkyrimDiag_Incident_Manual_", L".json")));
+  Require(manifest.at("artifacts").at("wct") ==
+    FindSingleFileByPrefix(outBase, L"SkyrimDiag_WCT_Manual_", L".json").filename().string(),
+    "The manual manifest names its WCT file");
   Require(
     manifest["context"]["trigger"] == "test hotkey" && manifest["context"].contains("dump_transport") &&
       manifest["context"].contains("in_menu"),
@@ -1528,7 +1551,7 @@ void TestManualCaptureWritesItsArtifacts()
 
 // A freeze capture whose dump cannot be written leaves no WCT file behind:
 // retention removes one only with its dump (2026-11-01, one left for good).
-void TestFreezeCaptureRemovesTheWctFileOfAFailedDump()
+void TestFailedFreezeDumpLeavesTheWctPathUntouched()
 {
   const auto outBase = MakeTempDir(L"skydiag_freeze_failed_dump");
   ClearLog(outBase);
@@ -1547,8 +1570,14 @@ void TestFreezeCaptureRemovesTheWctFileOfAFailedDump()
   const auto result = skydiag::helper::internal::CaptureFreezeDumpAndWct(
     MakeHangTestConfig(), proc, outBase, decision, skydiag::kState_None, request);
   Require(!result.dumpWritten, "the dump fails");
-  Require(!std::filesystem::exists(request.wctPath), "its WCT file is removed");
+  Require(!result.writtenWctPath, "the failed capture has no WCT sidecar");
+  Require(!std::filesystem::exists(request.wctPath), "no orphan WCT file is created");
   AssertContains(ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log"), "Hang dump failed", "the failure is logged");
+  skydiag::tests::runtime::WriteAllTextUtf8(request.wctPath, "earlier capture");
+  const auto retry = skydiag::helper::internal::CaptureFreezeDumpAndWct(
+    MakeHangTestConfig(), proc, outBase, decision, skydiag::kState_None, request);
+  Require(!retry.dumpWritten && !retry.writtenWctPath && ReadAllTextUtf8(request.wctPath) == "earlier capture",
+    "A failed dump must not overwrite or delete a pre-existing WCT file");
   CloseAttachedProcess(&proc);
   std::filesystem::remove_all(outBase);
 }
@@ -1682,7 +1711,7 @@ void TestRunHelperLoop_AFreezeAfterAQuitIsASlowShutdown()
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
   AssertContains(log, "The game was asked to quit (quit from the game's menu)", "the loop read the quit");
   AssertContains(log, "Hang dump written", "the freeze was captured");
-  AssertContains(log, "the game was asked to quit before this freeze", "and held for the quit");
+  AssertContains(log, "the quit flag was already set at detection", "and held for the quit");
   AssertContains(log, "Removed the hang dump of a slow shutdown", "the normal exit removed it");
   Require(CountFilesWithExt(outBase, L".dmp") == 0u, "no hang dump is left");
   TerminateChildProcess(&child);
@@ -1717,7 +1746,7 @@ int main()
     SKYDIAG_RUN_TEST(TestHandleHangTick_YieldsToACrashEvent);
     SKYDIAG_RUN_TEST(TestPssSnapshotWorksFromTheAttachHandle);
     SKYDIAG_RUN_TEST(TestManualCaptureWritesItsArtifacts);
-    SKYDIAG_RUN_TEST(TestFreezeCaptureRemovesTheWctFileOfAFailedDump);
+    SKYDIAG_RUN_TEST(TestFailedFreezeDumpLeavesTheWctPathUntouched);
     SKYDIAG_RUN_TEST(TestRunHelperLoop_HandlesAnExitDuringTheHangGraceWait);
     SKYDIAG_RUN_TEST(TestRunHelperLoop_HoldsHangDetectionWhileACapturedCrashFreezesTheGame);
     SKYDIAG_RUN_TEST(TestRunHelperLoop_AFreezeAfterAQuitIsASlowShutdown);

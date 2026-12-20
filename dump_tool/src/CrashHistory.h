@@ -9,6 +9,22 @@
 
 namespace skydiag::dump_tool {
 
+struct ModuleBuild
+{
+  std::string filename;
+  std::uint32_t timestamp = 0;
+  std::uint64_t image_size = 0;
+  bool operator==(const ModuleBuild&) const = default;
+};
+
+struct ModuleComparison
+{
+  std::string filename;
+  bool changed = false;
+  enum class Presence { kBoth, kAdded, kRemoved };
+  Presence presence = Presence::kBoth;
+};
+
 struct CrashHistoryEntry
 {
   std::uint32_t candidate_key_version = 2;
@@ -21,6 +37,8 @@ struct CrashHistoryEntry
   std::string signature_id;
   std::vector<std::string> all_suspects;
   std::vector<std::string> candidate_keys;
+  std::vector<ModuleBuild> matched_module_builds;
+  std::vector<std::string> captured_plugin_dlls;
   // ADR-0025: when the dump was written (MINIDUMP_HEADER, seconds since
   // 1970), 0 when unknown; timestamp_utc is when it was first analyzed.
   std::uint64_t capture_unix = 0;
@@ -29,6 +47,22 @@ struct CrashHistoryEntry
   std::string loading_save_name;    // SaveLoadInfo::name, for reading the file
   std::string loading_fault_place;  // internal::SaveLoadFailurePlace
   std::string loading_attempt_key;  // SaveLoadInfo::attempt_key; empty from older writers
+  std::string root_incident_id;     // validated helper manifest only
+  bool is_recapture = false;
+  std::vector<std::string> related_dump_keys;
+  std::string freeze_group_key;
+  std::string freeze_episode_key;  // same session and stopped heartbeat
+};
+
+struct FreezeRecurrence
+{
+  std::string key;
+  std::string match;  // mechanism / wait_site
+  std::size_t occurrences = 0;
+  std::uint64_t capture_unix = 0;
+  std::string history_fingerprint;  // earlier observations in this group, for saved reports
+  std::uint64_t first_capture_unix = 0;
+  std::uint64_t previous_capture_unix = 0;
 };
 
 struct ModuleStats
@@ -66,6 +100,8 @@ struct SaveLoadCrashQuery
   // (history order) count as later.
   std::string dump_file;
   std::string dump_identity_key;
+  std::string root_incident_id;
+  bool is_recapture = false;
 };
 
 // ADR-0025: the failed loads of one save before the capture being analyzed.
@@ -101,10 +137,14 @@ public:
   bool SaveToFile(const std::filesystem::path& path) const;
 
   void AddEntry(CrashHistoryEntry entry);
+  std::vector<ModuleComparison> ComparePreviousModules(
+    const CrashHistoryEntry& current) const;
   std::size_t RemoveEntriesForDumpFile(
     std::string_view dumpFile,
-    std::string_view dumpIdentityKey = {});
+    std::string_view dumpIdentityKey = {},
+    std::string_view rootId = {}, bool recapture = false);
   std::vector<ModuleStats> GetModuleStats(std::size_t lastN = 0) const;
+  FreezeRecurrence GetFreezeRecurrence(const CrashHistoryEntry& current) const;
   BucketStats GetBucketStats(const std::string& bucketKey) const;
   std::vector<BucketCandidateStats> GetBucketCandidateStats(const std::string& bucketKey) const;
   // An empty key counts nothing. "Earlier" is by the dumps' capture times, so
@@ -117,7 +157,8 @@ public:
   // no longer matches the history: the sum of FNV-1a 64 over each row's
   // dump_identity_key, loading_save_key, loading_fault_place,
   // loading_attempt_key and capture_unix, joined by U+001F.
-  std::string SaveLoadHistoryFingerprint(std::string_view excludeContentSha256) const;
+  std::string SaveLoadHistoryFingerprint(std::string_view excludeContentSha256,
+    std::string_view rootId = {}, bool recapture = false) const;
 
   std::size_t Size() const { return m_entries.size(); }
 

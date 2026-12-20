@@ -98,6 +98,7 @@ struct ModuleInfo
   bool is_systemish = false;
   bool is_game_exe = false;
   bool is_known_hook_framework = false;
+  bool is_primary_image = false;  // index 0 of the original module list, before sorting
 };
 
 std::vector<ModuleInfo> LoadAllModules(void* dumpBase, std::uint64_t dumpSize);

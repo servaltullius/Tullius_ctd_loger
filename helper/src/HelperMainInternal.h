@@ -17,7 +17,6 @@
 #include "CrashCapture.h"
 #include "HangCapture.h"
 #include "PendingCrashAnalysis.h"
-#include "QuitRequestWatcher.h"
 #include "SaveLoadRecord.h"
 
 namespace skydiag::helper::internal {
@@ -67,12 +66,6 @@ struct HelperLoopState
   // Set by the exit tick (IsSlowShutdownAtExit) before it settles the held
   // hang dump and launches the deferred viewers, which both follow it.
   bool slowShutdownAtExit = false;
-  // A crash viewer was opened for the dump when the game exited; it runs its
-  // own analysis of that dump.
-  bool crashViewerLaunchedAtExit = false;
-  // A released crash's dump was made the crash dump at the exit and left to
-  // the exit's crash viewer to analyze (PromoteReleasedCrashDump).
-  bool promotedDumpAwaitsViewer = false;
   // The full recapture of the captured crash, cleaned up with it.
   CrashRecaptureArtifacts crashRecapture{};
   // Where Crash Logger writes its logs (ResolveCrashLoggerLogDirs), for the
@@ -89,8 +82,6 @@ struct HelperLoopState
   // save loads (loaded_saves.json).
   SaveLoadWatcher saveLoads{};
   BlackboxCursor skippedCrashLoggerExceptions{};
-  // ADR-0035: the game's quit flag, as the plugin recorded it.
-  QuitRequestWatcher quitRequests{};
 };
 
 struct CrashArtifactRemovalResult
@@ -111,11 +102,10 @@ CrashArtifactRemovalResult RemoveCrashArtifactsForDump(
   bool preserveDumpFile = false);
 void InitializeLoopState(const AttachedProcess& proc, const std::filesystem::path& outBase, HelperLoopState* state);
 // ADR-0035: polls the blackbox for the game's quit flag; the first time it is
-// found, marks the session's hang state (gameQuitRequested) and logs it.
+// found, records its time in the session's hang state and logs it.
 void NoteGameQuitRequest(
   const AttachedProcess& proc,
   const std::filesystem::path& outBase,
-  QuitRequestWatcher* watcher,
   HangCaptureState* hang);
 // The marker files RearmFrozenCrashFromEarlierHelper leaves in the output
 // folder: <prefix><pid>_<game creation time>_<crash_seq>.marker.
@@ -202,14 +192,6 @@ void CleanupCrashArtifactsAfterZeroExit(
   const std::filesystem::path& outBase,
   HelperLoopState* state);
 void AppendExitClassificationLog(const std::filesystem::path& outBase, bool hadCapturedCrash);
-// The held hang dump (HeldHangDump) once the exit's hang viewer was started
-// for it: the viewer analyzes it, or, when the viewer did not open, its
-// analysis is started here.
-void SettleHeldHangDumpAfterExitViewer(
-  const HelperConfig& cfg,
-  const std::filesystem::path& outBase,
-  bool viewerLaunched,
-  HelperLoopState* state);
 
 // `crashOutlivesZeroExit`: DoesCapturedCrashOutliveZeroExit as the exit tick
 // read it (or a released crash the drain reported on the plugin's signal);
@@ -266,10 +248,15 @@ void ShutdownLoopState(
   const AttachedProcess& proc,
   const std::filesystem::path& outBase,
   HelperLoopState* state);
-bool DetectGrassCacheMode(
+// True only when the process ended (or its handle failed) while suppressed.
+// False enters the ordinary capture loop, including after a stale marker.
+bool WaitForGrassCacheExit(
   const HelperConfig& cfg,
   const AttachedProcess& proc,
   const std::filesystem::path& outBase);
-void RunGrassCacheLoop(const AttachedProcess& proc, const std::filesystem::path& outBase);
+bool WaitForGrassCacheExitInDirectory(
+  const AttachedProcess& proc,
+  const std::filesystem::path& outBase,
+  const std::filesystem::path& gameExeDir);
 
 }  // namespace skydiag::helper::internal

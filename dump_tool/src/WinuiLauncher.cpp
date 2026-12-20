@@ -169,7 +169,9 @@ int HandleWine(const std::filesystem::path& launcherDir, int argc, wchar_t** arg
 
   if (!args.dump.empty()) {
     const auto report = ReportPathFor(args);
-    if (!std::filesystem::is_regular_file(report)) {
+    // With the Wine viewer override, the helper may already have started
+    // the CLI that owns this report. Do not start a second writer.
+    if (!std::filesystem::is_regular_file(report) && !HasArg(argc, argv, L"--wait-analysis-pid")) {
       RunCliAnalysis(launcherDir, args);
     }
     if (std::filesystem::is_regular_file(report)) {

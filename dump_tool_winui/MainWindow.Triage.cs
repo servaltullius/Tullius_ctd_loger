@@ -8,6 +8,14 @@ namespace SkyrimDiagDumpToolWinUI;
 
 public sealed partial class MainWindow
 {
+    private readonly TriageDrafts _triageDrafts = new();
+
+    private void CaptureTriageDraft()
+    {
+        if (_vm.CurrentSummary is { } summary)
+            _triageDrafts.Capture(summary, ReadTriageEditor());
+    }
+
     private async void SaveTriageButton_Click(object sender, RoutedEventArgs e)
     {
         await RunUiEventAsync(
@@ -32,7 +40,9 @@ public sealed partial class MainWindow
         // if it is still the dump on screen.
         var dumpPath = _vm.CurrentDumpPath;
         var outDir = _vm.CurrentOutDir;
-        var reviewToSave = BuildTriageReviewFromEditor();
+        var identity = _vm.CurrentSummary?.DumpIdentity ?? DumpIdentityContract.Invalid;
+        var submitted = ReadTriageEditor();
+        var reviewToSave = BuildTriageReviewFromEditor(submitted);
         var savingStatus = T("Saving review feedback...", "검토 피드백을 저장하는 중입니다...");
         CancellationTokenSource? triageCts = null;
         try
@@ -76,6 +86,7 @@ public sealed partial class MainWindow
             {
                 return;
             }
+            _triageDrafts.Saved(identity, submitted);
             if (!IsShownTriageTarget(dumpPath, summaryPath))
             {
                 if (_analysisCts is null)
@@ -89,9 +100,11 @@ public sealed partial class MainWindow
 
             // Update only the triage state and editor fields instead of
             // reparsing the entire summary JSON and rebuilding every list.
+            var editor = ReadTriageEditor();
             _vm.UpdateCurrentTriage(savedReview);
             if (_vm.CurrentSummary is not null)
             {
+                _triageDrafts.Capture(_vm.CurrentSummary, editor == submitted ? savedReview : editor);
                 PopulateTriageEditor(_vm.CurrentSummary);
             }
             ShowBackgroundStatus(savingStatus, T(
@@ -131,12 +144,15 @@ public sealed partial class MainWindow
 
     private void PopulateTriageEditor(AnalysisSummary summary)
     {
-        SelectReviewStatus(summary.Triage.ReviewStatus);
-        VerdictBox.Text = summary.Triage.Verdict;
-        ActualCauseBox.Text = summary.Triage.ActualCause;
-        GroundTruthModBox.Text = summary.Triage.GroundTruthMod;
-        ReviewNotesBox.Text = summary.Triage.Notes;
+        var review = _triageDrafts.ForEditor(summary);
+        SelectReviewStatus(review.ReviewStatus);
+        VerdictBox.Text = review.Verdict;
+        ActualCauseBox.Text = review.ActualCause;
+        GroundTruthModBox.Text = review.GroundTruthMod;
+        ReviewNotesBox.Text = review.Notes;
         TriageMetaText.Text = FormatTriageMetadata(summary.Triage);
+        if (!ReferenceEquals(review, summary.Triage))
+            TriageMetaText.Text += T(" · Unsaved edits restored", " · 저장하지 않은 검토 내용을 복원했습니다");
         SetTriageEditorEnabled(true);
     }
 
@@ -165,12 +181,12 @@ public sealed partial class MainWindow
         ReviewStatusComboBox.SelectedIndex = 0;
     }
 
-    private TriageReview BuildTriageReviewFromEditor()
+    private TriageReview ReadTriageEditor()
     {
         var selectedStatus = ReviewStatusComboBox.SelectedItem as ComboBoxItem;
         var reviewStatus = selectedStatus?.Tag as string ?? TriageReview.UnreviewedStatus;
         var normalizedStatus = SummaryTriageStore.NormalizeReviewStatus(reviewStatus);
-        var draftReview = new TriageReview
+        return new TriageReview
         {
             ReviewStatus = normalizedStatus,
             Reviewed = normalizedStatus != TriageReview.UnreviewedStatus,
@@ -179,6 +195,11 @@ public sealed partial class MainWindow
             GroundTruthMod = GroundTruthModBox.Text ?? string.Empty,
             Notes = ReviewNotesBox.Text ?? string.Empty,
         };
+    }
+
+    private static TriageReview BuildTriageReviewFromEditor(TriageReview draftReview)
+    {
+        var normalizedStatus = draftReview.ReviewStatus;
         var effectiveReviewed = SummaryTriageStore.IsReviewed(draftReview);
         if (normalizedStatus == TriageReview.UnreviewedStatus && effectiveReviewed)
         {

@@ -3,6 +3,7 @@
 // Private header shared by EvidenceBuilder translation units.
 // Not part of the public API; only used inside dump_tool.
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -17,18 +18,21 @@
 
 namespace skydiag::dump_tool::internal {
 
-struct WctInfo
+// ADR-0034: a candidate whose only execution clue is the raw stack scan (the
+// stack walk named no suspect), with at most history or resource ownership
+// next to it, was only seen near the crash in memory.
+inline bool CandidateFromStackScanOnly(const AnalysisResult& r, const ActionableCandidate& candidate)
 {
-  int threads = 0;
-  int cycles = 0;
-  bool has_capture = false;
-  std::string capture_kind;
-  double secondsSinceHeartbeat = 0.0;
-  std::uint32_t thresholdSec = 0;
-  bool isLoading = false;
-  WctGameWindowState gameWindow{};
-  bool suggestsHang = false;
-};
+  if (r.suspects_from_stackwalk || !CandidateHasFamily(candidate, "actionable_stack")) {
+    return false;
+  }
+  return std::all_of(candidate.supporting_families.begin(), candidate.supporting_families.end(),
+    [](const std::string& family) {
+      return family == "actionable_stack" || family == "history_repeat" || family == "resource_provider";
+    });
+}
+
+using WctInfo = WctFreezeSummary;
 
 struct CaptureType
 {
@@ -49,6 +53,8 @@ struct HitchSummary
   std::uint64_t maxMs = 0;
   std::uint64_t p95Ms = 0;
 };
+
+enum class InputOrigin { kNone, kEventCaller, kSpellSource, kCastingSpell, kEffectMesh };
 
 struct EvidenceBuildContext
 {
@@ -95,6 +101,10 @@ struct EvidenceBuildContext
   // stack both land in the fault DLL. Medium when the stack is strong
   // (BuildActionableCandidates), so the outputs do not call it a lone clue.
   bool weakFaultLocationTopCandidateWithStack = false;
+  InputOrigin inputOrigin = InputOrigin::kNone;
+  std::wstring directCaller;  // adjacent on the faulting thread, even when the ranking stays put
+  std::wstring spellSource;
+  std::wstring effectMesh;
 
   HitchSummary hitch{};
   std::optional<WctInfo> wct{};
@@ -288,6 +298,7 @@ std::wstring OtherSaveLoadedSentence(const SaveLoadInfo& saveLoad, bool en);
 
 // Split parts of BuildEvidenceAndSummaryImpl.
 void BuildActionableCandidates(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
+void PrioritizeInputOrigin(AnalysisResult& r, i18n::Language lang, EvidenceBuildContext& ctx);
 void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);

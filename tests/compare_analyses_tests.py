@@ -54,6 +54,22 @@ def test_scalar_and_quick_answer_changes() -> None:
     assert any(line.startswith("quick_answer.how_it_crashed: None -> ") for line in lines), lines
 
 
+def test_candidate_order_and_explicit_abstention() -> None:
+    same = dict(BASE, candidate_rows=[{"kind": "actionable", "index": 0}])
+    assert cmp.compare(BASE, same) == ["summary keys + candidate_rows"]
+    empty = dict(BASE, candidate_rows=[])
+    lines = cmp.compare(same, empty)
+    assert "candidate_rows - actionable[0]" in lines
+    assert "ranked_candidates - ae_stellarblade_doro.esp (Low)" in lines
+    stack = [{"module_filename": name} for name in ("A.dll", "B.dll")]
+    rows = [{"kind": "suspect", "index": i} for i in range(2)]
+    a = dict(suspects=stack, candidate_rows=rows)
+    assert "ranked_candidates: same entries, new order" in cmp.compare(a, dict(a, candidate_rows=rows[::-1]))
+    refs = {"object_refs": [{"esp_name": "Earlier.esp"}]}
+    new = {"object_refs": [{"esp_name": "Later.esp"}]}
+    assert "ranked_candidates + later.esp ()" in cmp.compare({"crash_logger": refs}, {"crash_logger": new})
+
+
 def test_quick_answer_kind_change() -> None:
     base = dict(BASE, quick_answer=dict(BASE["quick_answer"], kind="crash"))
     new = copy.deepcopy(base)
@@ -291,6 +307,7 @@ if __name__ == "__main__":
     test_same_summary_reads_same()
     test_volatile_fields_are_left_out()
     test_scalar_and_quick_answer_changes()
+    test_candidate_order_and_explicit_abstention()
     test_quick_answer_kind_change()
     test_troubleshooting_title_change()
     test_troubleshooting_steps_change()

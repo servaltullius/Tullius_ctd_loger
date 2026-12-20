@@ -9,6 +9,7 @@
 
 #include "SkyrimDiagShared.h"
 #include "SkyrimDiagWctWait.h"
+#include "SkyrimDiagWctCycles.h"
 #include "SkyrimDiagUtf.h"
 
 #include <algorithm>
@@ -79,7 +80,9 @@ bool ReadLoadingSignal(const volatile std::uint32_t* stateFlags)
   return ((*stateFlags & skydiag::kState_Loading) != 0u);
 }
 
-void CaptureWctPass(HWCT session, std::uint32_t pid, const volatile std::uint32_t* captureStateFlags, WctPassResult& out)
+void CaptureWctPass(
+  HWCT session, std::uint32_t pid, const volatile std::uint32_t* captureStateFlags,
+  WctPassResult& out, HANDLE crashEvent)
 {
   out = WctPassResult{};
   out.threads = nlohmann::json::array();
@@ -88,6 +91,9 @@ void CaptureWctPass(HWCT session, std::uint32_t pid, const volatile std::uint32_
   // A walk cut short still gives the threads it reached.
   const auto tids = EnumerateProcessThreads(pid).ids;
   for (const auto tid : tids) {
+    if (crashEvent && WaitForSingleObject(crashEvent, 0) == WAIT_OBJECT_0) {
+      return;
+    }
     DWORD nodeCount = WCT_MAX_NODE_COUNT;
     WAITCHAIN_NODE_INFO nodes[WCT_MAX_NODE_COUNT]{};
     BOOL isCycle = FALSE;
@@ -185,7 +191,8 @@ bool CaptureWct(
   std::uint32_t pid,
   const volatile std::uint32_t* captureStateFlags,
   nlohmann::json& out,
-  std::wstring* err)
+  std::wstring* err,
+  HANDLE crashEvent)
 {
   out = nlohmann::json::object();
   out["pid"] = pid;
@@ -230,7 +237,7 @@ bool CaptureWct(
   passes.reserve(2);
 
   WctPassResult firstPass{};
-  CaptureWctPass(session, pid, captureStateFlags, firstPass);
+  CaptureWctPass(session, pid, captureStateFlags, firstPass, crashEvent);
   out["passes"].push_back({
     { "pass_index", 0u },
     { "capture_usable", firstPass.hasUsableData },
@@ -242,10 +249,19 @@ bool CaptureWct(
   });
   passes.push_back(std::move(firstPass));
 
-  Sleep(kConsensusCaptureDelayMs);
+  if (!crashEvent) {
+    Sleep(kConsensusCaptureDelayMs);
+  } else if (WaitForSingleObject(crashEvent, kConsensusCaptureDelayMs) == WAIT_OBJECT_0) {
+    CloseThreadWaitChainSession(session);
+    return false;
+  }
 
   WctPassResult secondPass{};
-  CaptureWctPass(session, pid, captureStateFlags, secondPass);
+  CaptureWctPass(session, pid, captureStateFlags, secondPass, crashEvent);
+  if (crashEvent && WaitForSingleObject(crashEvent, 0) == WAIT_OBJECT_0) {
+    CloseThreadWaitChainSession(session);
+    return false;
+  }
   out["passes"].push_back({
     { "pass_index", 1u },
     { "capture_usable", secondPass.hasUsableData },
@@ -300,15 +316,7 @@ bool CaptureWct(
 
 bool WctHasCycle(const nlohmann::json& wct)
 {
-  if (!wct.is_object() || !wct.contains("threads") || !wct["threads"].is_array()) {
-    return false;
-  }
-  for (const auto& thread : wct["threads"]) {
-    if (thread.is_object() && thread.value("isCycle", false)) {
-      return true;
-    }
-  }
-  return false;
+  return skydiag::AssessWctCycles(wct).cycles > 0;
 }
 
 }  // namespace skydiag::helper

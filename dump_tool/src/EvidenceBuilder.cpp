@@ -44,7 +44,7 @@ internal::CaptureType internal::ClassifyCapture(const AnalysisResult& r)
   const bool heartbeatSuggestsNotHang = hbAge && (*hbAge < internal::kNotHangHeartbeatAgeSec);
   const bool manualFromWct = wct && wct->has_capture && (wct->capture_kind == "manual");
   const bool wctSuggestsHang = wct && ((wct->cycles > 0) || wct->suggestsHang);
-  const bool manualCaptureHint = nameManual || manualFromWct;
+  const bool manualCaptureHint = nameManual || manualFromWct || r.incident_capture_kind == "manual";
 
   const bool hasException = (r.exc_code != 0u);
   const bool handledCppException = (r.exc_code == 0xE06D7363u);
@@ -56,7 +56,7 @@ internal::CaptureType internal::ClassifyCapture(const AnalysisResult& r)
     (!r.is_filtered_clean_exit &&
      (nameCrash || (hasException && !likelyHandledExceptionFalsePositive) ||
       (hasCrashEvent && !manualCaptureHint && !handledCppException)));
-  const bool nameHangEffective = nameHang && !manualFromWct && !heartbeatSuggestsNotHang;
+  const bool nameHangEffective = nameHang && !manualCaptureHint && !heartbeatSuggestsNotHang;
   // ADR-0035: a slow shutdown was judged a freeze by the analyzer
   // (DetectSlowShutdown), so the result's flags say so too.
   const bool isHangLike =
@@ -280,6 +280,30 @@ std::optional<SuspectItem> MainThreadHookWaiter(const AnalysisResult& r, const i
   return waiter;
 }
 
+// ADR-0034: the synthetic null instruction pointer at frame zero has no
+// module. It is not a possible plugin trampoline. Keep the scan as context
+// only when the faulting thread walked all the way back through the game
+// and the Windows thread start, with no independent support for a suspect.
+bool GameOnlyNullCallWithScanClues(const AnalysisResult& r)
+{
+  const auto& modules = r.stackwalk_primary_modules;
+  if (!r.is_crash_like || r.exc_addr != 0 || r.fault_instruction.verdict != "null_jump" ||
+      !r.fault_module_filename.empty() || !r.stackwalk_reached_thread_start ||
+      r.exc_tid == 0 || r.exc_tid != r.stackwalk_primary_tid ||
+      modules.size() < 2 || !modules.front().empty() || !minidump::IsGameExeModule(modules[1]) ||
+      r.suspects_from_stackwalk || r.suspects.empty() || r.earlier_exception.detected ||
+      (!r.fault_instruction.call_site.empty() && !minidump::IsGameExeModule(internal::FaultCallSiteModule(r)))) {
+    return false;
+  }
+  for (auto it = modules.begin() + 2; it != modules.end(); ++it) {
+    const auto name = minidump::WideLower(*it);
+    if (name != L"kernel32.dll" && name != L"ntdll.dll" && !minidump::IsGameExeModule(name)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
 {
   r.language = lang;
@@ -287,8 +311,35 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
 
   r.evidence.clear();
   r.recommendations.clear();
+  // Rebuilding the result may add corroborating evidence.
+  if (!r.null_jump_scan_context.empty()) {
+    r.suspects.insert(r.suspects.end(), r.null_jump_scan_context.begin(), r.null_jump_scan_context.end());
+    r.null_jump_scan_context.clear();
+    std::stable_sort(r.suspects.begin(), r.suspects.end(), [](const SuspectItem& a, const SuspectItem& b) {
+      return a.score > b.score;
+    });
+  }
   r.second_fault_lead = false;
   r.second_fault_note_last = false;
+
+  if (r.target_status == "other") {
+    r.is_crash_like = r.is_hang_like = r.is_snapshot_like = r.is_manual_capture = false;
+    r.suspects.clear();
+    r.actionable_candidates.clear();
+    r.quick_answer = {};
+    auto& answer = r.quick_answer;
+    answer.kind = "other_process";
+    answer.case_id = "other_process";
+    answer.headline = en
+      ? L"This dump is from " + r.target_image + L". No Skyrim or SKSE module was identified."
+      : r.target_image + L"의 덤프입니다. Skyrim 또는 SKSE 모듈을 확인할 수 없습니다.";
+    answer.action = en
+      ? L"Open the dump from the Skyrim session you want to diagnose. Native details are available below."
+      : L"진단할 Skyrim 세션의 덤프를 열어 주세요. 이 파일의 원본 정보는 상세 분석에서 확인할 수 있습니다.";
+    r.summary_sentence = answer.headline;
+    r.recommendations.push_back(answer.action);
+    return;
+  }
 
   // A missing master stops the game while it loads plugins at startup. A
   // session that finished loading a save or cell had its masters, so the
@@ -447,6 +498,24 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
 
   internal::BuildActionableCandidates(r, lang, ctx);
   ApplyEarlierExceptionToCandidates(r, lang);
+  if (GameOnlyNullCallWithScanClues(r)) {
+    // A different module's frame or ESP reference does not corroborate a
+    // raw address. Rebuild the ranking without just the unsupported DLLs.
+    std::erase_if(r.suspects, [&](const SuspectItem& item) {
+      const auto* candidate = FindActionableCandidateForModule(r, item.module_filename);
+      if (item.first_depth || item.confidence_level != i18n::ConfidenceLevel::kLow ||
+          (candidate && !internal::CandidateFromStackScanOnly(r, *candidate))) {
+        return false;
+      }
+      r.null_jump_scan_context.push_back(item);
+      return true;
+    });
+    if (!r.null_jump_scan_context.empty()) {
+      internal::BuildActionableCandidates(r, lang, ctx);
+    }
+  }
+  r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
+  internal::PrioritizeInputOrigin(r, lang, ctx);
   for (auto& candidate : r.actionable_candidates) {
     candidate.standalone_callstack = internal::CandidateHasStandaloneCallstackSupport(r, candidate);
   }
@@ -484,14 +553,47 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
       }
     }
   }
-  r.second_fault_lead = internal::SecondFaultEndedGame(r, ctx, nameHang);
   r.quick_answer = internal::BuildQuickAnswer(r, lang, ctx);
+  if (!r.script_evidence.file.empty() && r.quick_answer.case_id == "script_source" &&
+      r.quick_answer.suspect_file == r.script_evidence.file && r.actionable_candidates.empty()) {
+    auto& source = r.actionable_candidates.emplace_back();
+    source.primary_identifier = r.script_evidence.file;
+    source.display_name = source.primary_identifier;
+    source.mod_name = r.script_evidence.provider.mod;
+    source.status_id = "reference_clue";
+    source.supporting_families = {"script_string_table"};
+    source.family_count = 1;
+    source.confidence_level = r.script_evidence.exact ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    source.confidence = i18n::ConfidenceText(lang, source.confidence_level);
+    source.explanation = r.quick_answer.context_note + L" " + r.quick_answer.why_not_certain;
+  }
   internal::BuildEvidenceItems(r, lang, ctx);
+  if (!r.null_jump_scan_context.empty()) {
+    EvidenceItem scan{};
+    scan.confidence_level = i18n::ConfidenceLevel::kLow;
+    scan.confidence = i18n::ConfidenceText(lang, scan.confidence_level);
+    scan.title = en ? L"Addresses found only in stack memory" : L"스택 메모리에서만 발견한 주소";
+    scan.details = en
+      ? L"The game called a null pointer. These modules were absent from the recovered call stack. "
+        L"Their addresses can remain from earlier calls."
+      : L"게임이 비어 있는 함수 포인터를 호출했습니다. 복원된 호출 순서에 다음 모듈은 없었습니다. "
+        L"이전 호출에서 남은 주소일 수 있습니다.";
+    for (const auto& item : r.null_jump_scan_context) {
+      scan.details += L" " + item.module_filename;
+    }
+    r.evidence.push_back(std::move(scan));
+  }
   if (r.is_second_fault_capture) {
     internal::MarkSecondFaultDumpAnswer(r.quick_answer, en);
   }
   internal::BuildRecommendations(r, lang, ctx);
   r.summary_sentence = internal::BuildSummarySentence(r, lang, ctx);
+  if (r.freeze_close.relation == "close_after_stall" && !isManualCapture && isHangLike) {
+    r.quick_answer.context_note = en
+      ? L"The game had already stopped responding before the close request."
+      : L"종료 요청이 들어오기 전에 이미 게임이 응답을 멈췄습니다.";
+    r.summary_sentence += L" " + r.quick_answer.context_note;
+  }
   if (r.earlier_exception.detected && ctx.isCrashLike && !ctx.isFilteredCleanExit) {
     // ADR-0039: what happened first on the crashing thread, before what the
     // reported exception alone says.

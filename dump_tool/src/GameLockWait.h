@@ -176,6 +176,19 @@ std::wstring GameLockHolderFrameText(const GameLockHolderFrame& frame);
 // Final consonant of the last digit in a decimal thread ID or hexadecimal address.
 bool KoreanNumericHasBatchim(wchar_t last);
 
+// Proximity is only a clue. The object size and lock membership are unknown.
+struct NearbyLockObject
+{
+  std::wstring type;
+  std::uint64_t offset = 0;
+  bool seen_by_waiter = false;
+  bool seen_by_owner = false;
+  bool ambiguous = false;
+};
+
+NearbyLockObject FindNearbyLockObject(
+  const EngineLockDeadlockInfo::Link& link, const std::vector<FreezeThreadObjects>& threads);
+
 std::wstring DescribeConfirmedEngineLockCycle(
   const EngineLockDeadlockInfo& deadlock, bool en,
   const std::vector<FreezeThreadObjects>& objects = {});

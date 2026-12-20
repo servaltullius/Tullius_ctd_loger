@@ -140,6 +140,306 @@ ActionableCandidate Candidate(
   return c;
 }
 
+AnalysisResult InputCrash(bool event)
+{
+  auto r = CrashIn(L"Receiver.dll", L"Effect Handler");
+  r.exc_tid = r.stackwalk_primary_tid = 17;
+  r.suspects_from_stackwalk = true;
+  r.fault_instruction.verdict = "null_pointer";
+  r.fault_instruction.access = "read";
+  r.fault_instruction.address_matches = true;
+  r.fault_instruction.address = r.fault_instruction.effective_address = 24;
+  r.fault_instruction.base_register = event ? "rcx" : "rax";
+  r.stackwalk_primary_modules = { L"Receiver.dll", event ? L"Receiver.dll" : L"SkyrimSE.exe",
+                                  L"Origin.dll", L"Origin.dll" };
+  r.stackwalk_primary_frames = {
+    event ? L"Receiver.dll!RE::TESForm::As<RE::TESAmmo,void>+0x4" : L"Receiver.dll!CastHook::RequestCast+0x10",
+    event ? L"Receiver.dll!DamageSink::ProcessEvent+0x2b" : L"SkyrimSE.exe+0x200",
+    L"Origin.dll+0x31", L"Origin.dll+0x55"
+  };
+  for (const bool receiver : { true, false }) {
+    SuspectItem item{};
+    item.module_filename = receiver ? L"Receiver.dll" : L"Origin.dll";
+    item.inferred_mod_name = receiver ? L"Effect Handler" : L"Example Skills";
+    item.first_depth = receiver ? 0u : 2u;
+    item.score = receiver ? 16 : 8;
+    item.confidence_level = receiver ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
+    r.suspects.push_back(item);
+  }
+  if (!event) {
+    auto& spell = r.dump_objects.emplace_back();
+    spell.type_name = L"SpellItem";
+    spell.module = L"SkyrimSE.exe";
+    spell.is_form = true;
+    spell.form_id = 0x07000123;
+    spell.form_type = 22;
+    spell.location = L"RDX";
+    spell.source_files = { L"ORIGIN.esl" };
+  }
+  return r;
+}
+
+void TestInputOrigin()
+{
+  for (const auto lang : kLanguages) {
+    for (const bool event : { true, false }) {
+      auto r = InputCrash(event);
+      BuildEvidenceAndSummary(r, lang);
+      const auto& qa = r.quick_answer;
+      Require(qa.case_id == (event ? "event_caller" : "spell_source"), "distinguish caller and spell provider");
+      Require(qa.suspect_file == L"Origin.dll" && qa.likelihood == "low" && !qa.why_not_certain.empty(),
+              "input origin is a tentative first check");
+      Require(Contains(qa.context_note, L"Receiver.dll") && Contains(qa.context_note, L"Origin.dll") &&
+              Contains(r.summary_sentence, qa.context_note), "preserve both roles in the summary");
+      Require(event || Contains(qa.action, L"ORIGIN.esl"), "identify the actual spell file");
+      Require(r.actionable_candidates.size() == 2 && r.actionable_candidates.front().module_filename == qa.suspect_file &&
+              r.actionable_candidates.back().module_filename == r.fault_module_filename &&
+              r.actionable_candidates.front().score < r.actionable_candidates.back().score &&
+              r.suspects.front().module_filename == r.fault_module_filename, "keep raw stack and evidence weights intact");
+      Require(std::ranges::any_of(r.recommendations, [&](const auto& line) { return Contains(line, qa.action); }) &&
+              std::ranges::any_of(r.evidence, [&](const auto& item) { return Contains(item.details, qa.context_note); }),
+              "checklist and evidence must agree with the answer");
+      RequirePlainWords(qa, "plain input origin answer");
+      RequireNoDisableInstructions(qa.action);
+    }
+  }
+
+  const auto via = [](std::wstring method) {
+    auto r = InputCrash(true);
+    r.stackwalk_primary_frames.insert(r.stackwalk_primary_frames.begin() + 1, L"Receiver.dll!" + method + L"+0x20");
+    r.stackwalk_primary_modules.insert(r.stackwalk_primary_modules.begin() + 1, L"Receiver.dll");
+    r.suspects[1].first_depth = 3;
+    return r;
+  };
+  const auto checkRole = [](AnalysisResult r, const char* expected, const char* message) {
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    if (r.quick_answer.case_id != expected) {
+      std::fprintf(stderr, "%s: got %s, %zu candidates\n", message, r.quick_answer.case_id.c_str(),
+                   r.actionable_candidates.size());
+      return false;
+    }
+    return true;
+  };
+  bool valid = true;
+  auto repeated = via(L"DamageSink::CheckSourceType");
+  repeated.bucket_candidate_repeats = { { "effect-handler", 1 }, { "example-skills", 1 } };
+  valid &= checkRole(repeated, "event_caller", "history records both participants in a repeated event");
+  valid &= checkRole(via(L"Cache::Refresh"), "candidate", "the receiver accessed its own cache");
+  valid &= checkRole(via(L"DamageSink::UpdateState"), "candidate", "an internal helper need not read the event");
+  auto outer = InputCrash(true);
+  SuspectItem bystander{};
+  bystander.module_filename = L"Outer.dll";
+  bystander.first_depth = 9;
+  bystander.confidence_level = i18n::ConfidenceLevel::kLow;
+  bystander.score = 1;
+  outer.stackwalk_primary_modules.resize(9, L"SkyrimSE.exe");
+  outer.stackwalk_primary_modules.push_back(bystander.module_filename);
+  outer.suspects.push_back(bystander);
+  valid &= checkRole(outer, "event_caller", "a weak outer frame is not a competing caller");
+  outer.bucket_candidate_repeats = { { "outer", 1 } };
+  valid &= checkRole(outer, "event_caller", "a previous weak outer frame is still only context");
+  auto spaced = InputCrash(true);
+  spaced.matched_frame_functions = { L"re::tesform::as<class re::tesammo, void>", L"", L"", L"" };
+  valid &= checkRole(spaced, "event_caller", "demangler spacing does not change a type");
+  auto paired = InputCrash(false);
+  paired.crash_logger_direct_fault_module = paired.fault_module_filename;
+  paired.crash_logger_direct_fault_eligible = true;
+  auto& ref = paired.crash_logger_object_refs.emplace_back();
+  ref.esp_name = L"ORIGIN.esl";
+  ref.best_object_type = L"SpellItem*";
+  ref.best_location = L"RDX";
+  ref.relevance_score = 13;
+  valid &= checkRole(paired, "spell_source", "the same spell file can have a separate MO2 name");
+  ref.best_object_type = L"RE::SpellItem";
+  valid &= checkRole(paired, "spell_source", "older logs omit the pointer suffix");
+  paired.matched_frame_functions = { L"casthook::requestcast", L"", L"", L"" };
+  ref.form_id = L"0x07000124";
+  valid &= checkRole(paired, "candidate", "same plugin but a different form is a contradiction");
+  ref.form_id = L"0x07000123";
+  auto partial = paired;
+  partial.dump_objects.clear();
+  partial.stackwalk_primary_frames[0] = L"Receiver.dll+0x100";
+  partial.fault_instruction = {};
+  partial.matched_null_base = "rax";
+  valid &= checkRole(partial, "spell_source", "verified log can recover missing symbols, read and spell");
+  partial.ambiguous_spell_argument = true;
+  valid &= checkRole(partial, "candidate", "a second spell or a patch prevents a unique source");
+  partial.ambiguous_spell_argument = false;
+  partial.matched_frame_functions.resize(2);
+  valid &= checkRole(partial, "candidate", "prefix must reach the spell source");
+  ref.esp_name = L"Other.esl";
+  valid &= checkRole(paired, "candidate", "a different spell in the same register is contradictory");
+  Require(valid, "input evidence must distinguish competing candidates from corroboration");
+
+  auto linked = InputCrash(true);
+  linked.stackwalk_primary_frames[0] = L"Receiver.dll+0x100";
+  linked.stackwalk_primary_frames[1] = L"Receiver.dll+0x222";
+  linked.matched_frame_functions = { L"re::tesform::as<re::tesammo,void>", L"damagesink::processevent", L"", L"" };
+  linked.repeated_modules = { { "origin.dll", true }, { "receiver.dll", false } };
+  linked.mo2_providers_source = "analysis_time";
+  linked.register_resources = { { "RDX", L"scripts\\Ability.pex", { L"Scripts Patch", L"Original" } } };
+  BuildEvidenceAndSummary(linked, i18n::Language::kEnglish);
+  Require(linked.quick_answer.case_id == "event_caller" && linked.quick_answer.likelihood == "low" &&
+          std::ranges::any_of(linked.evidence, [](const auto& item) {
+            return Contains(item.details, L"Ability.pex") && Contains(item.details, L"Scripts Patch") &&
+                   Contains(item.details, L"Original") && Contains(item.details, L"current MO2");
+          }) && std::ranges::any_of(linked.evidence, [](const auto& item) {
+            return Contains(item.details, L"origin.dll") && Contains(item.details, L"receiver.dll") &&
+                   Contains(item.details, L"before the change");
+          }), "linked evidence remains contextual with no recent blackbox resources");
+
+  auto ordinary = InputCrash(true);
+  ordinary.stackwalk_primary_frames[0] = L"Receiver.dll!LocalState::Update+0x10";
+  BuildEvidenceAndSummary(ordinary, i18n::Language::kEnglish);
+  Require(ordinary.quick_answer.suspect_file == L"Receiver.dll" &&
+          Contains(ordinary.quick_answer.context_note, L"Origin.dll") &&
+          Contains(ordinary.quick_answer.context_note, L"Receiver.dll") &&
+          Contains(ordinary.summary_sentence, ordinary.quick_answer.context_note),
+          "describe adjacent callers without presuming they supplied bad data");
+
+  const auto unchanged = [](bool event, auto change) {
+    auto r = InputCrash(event);
+    change(r);
+    BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+    Require(r.quick_answer.case_id != "event_caller" && r.quick_answer.case_id != "spell_source" &&
+            (r.actionable_candidates.empty() || r.actionable_candidates.front().module_filename != L"Origin.dll"),
+            "weak or conflicting input evidence must not move the caller ahead");
+  };
+  unchanged(true, [](auto& r) { r.suspects_from_stackwalk = false; });
+  unchanged(true, [](auto& r) { r.exc_tid = 99; });
+  unchanged(true, [](auto& r) { r.is_second_fault_capture = true; });
+  unchanged(true, [](auto& r) { r.earlier_exception.detected = true; });
+  unchanged(true, [](auto& r) { r.crash_logger_pairing_ambiguous = true; });
+  unchanged(true, [](auto& r) { r.crash_logger_exception_tid = 293; });
+  unchanged(true, [](auto& r) { r.early_frame_conflict = true; });
+  unchanged(true, [](auto& r) { r.matched_frame_functions = { L"cache::refresh", L"", L"", L"" }; });
+  unchanged(true, [](auto& r) { r.matched_null_base = "rax"; });
+  unchanged(true, [](auto& r) { r.crash_logger_direct_fault_module = L"Other.dll"; });
+  unchanged(true, [](auto& r) { r.fault_instruction.base_value = 4; });
+  unchanged(true, [](auto& r) { r.fault_instruction.access = "write"; });
+  unchanged(true, [](auto& r) { r.fault_instruction.address_matches = false; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_modules.pop_back(); });
+  unchanged(true, [](auto& r) { r.suspects[1].first_depth.reset(); });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_frames[0] = L"Receiver.dll!Cache::Lookup+0x1"; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_frames[1] = L"Receiver.dll+0x20 [Sink::ProcessEvent.cpp:4]"; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_frames[1] = L"Other.dll!Sink::ProcessEvent+0x1"; });
+  unchanged(true, [](auto& r) { r.stackwalk_primary_modules[2] = L"SkyrimSE.exe"; });
+  unchanged(false, [](auto& r) { r.dump_objects.clear(); });
+  unchanged(false, [](auto& r) { r.dump_objects[0].location = L"RSP+20"; });
+  unchanged(false, [](auto& r) { r.fault_instruction.base_register = "rdx"; });
+  unchanged(false, [](auto& r) { r.dump_objects[0].source_files = { L"OriginPatch.esp" }; });
+  unchanged(false, [](auto& r) { r.dump_objects[0].source_files.push_back(L"Patch.esp"); });
+  unchanged(false, [](auto& r) { r.stackwalk_primary_modules[1] = L"ThirdParty.dll"; });
+  unchanged(false, [](auto& r) { r.stackwalk_primary_frames[0] = L"Receiver.dll!Actor::Update+0x2"; });
+}
+
+void TestMissingLogOwner()
+{
+  auto crash = [](bool mesh) {
+    auto r = CrashIn(L"SkyrimSE.exe", L"");
+    r.exc_tid = r.stackwalk_primary_tid = 12;
+    r.stackwalk_primary_modules.resize(8, L"SkyrimSE.exe");
+    r.stackwalk_primary_modules.back() = L"Distant.dll";
+    r.matched_frame_functions.resize(3);
+    r.crash_logger_first_actionable_probable_module = L"Distant.dll";
+    r.crash_logger_first_actionable_probable_depth = 7;
+    r.crash_logger_first_actionable_probable_eligible = true;
+    r.suspects_from_stackwalk = true;
+    auto& frame = r.suspects.emplace_back();
+    frame.module_filename = L"Distant.dll";
+    frame.first_depth = 7;
+    frame.confidence_level = i18n::ConfidenceLevel::kLow;
+    frame.score = 1;
+    auto& sig = r.signature_match.emplace();
+    sig.id = mesh ? "BS_PARABOLIC_CULLING_ALPHA_GROUP_OVERFLOW_1_6_1170" : "MAGICCASTER_FINISHCAST_NULL_EFFECT_1_6_1170";
+    sig.recommendations.push_back(L"Specific engine advice");
+    sig.confidence_level = i18n::ConfidenceLevel::kHigh;
+    r.fault_instruction.verdict = "null_pointer";
+    r.fault_instruction.address_matches = true;
+    r.fault_instruction.access = mesh ? "write" : "read";
+    r.fault_instruction.base_register = "rax";
+    auto& obj = r.dump_objects.emplace_back();
+    obj.module = L"SkyrimSE.exe";
+    obj.location = L"RSI";
+    if (mesh) {
+      obj.type_name = L"BSTriShape";
+      r.mo2_providers_source = "crash_time";
+      r.register_resources.push_back({ "RSI", L"meshes\\fx\\Arc.nif", { L"Arc effect" } });
+      auto& hit = r.resources.emplace_back();
+      hit.path = L"meshes\\fx\\arc.nif";
+      hit.providers = { L"Arc effect" };
+    } else {
+      obj.type_name = L"SpellItem";
+      obj.is_form = true;
+      obj.form_id = 0x02000123;
+      obj.source_files = { L"Lightning.esp" };
+      auto& caster = r.dump_objects.emplace_back();
+      caster.type_name = L"ActorMagicCaster";
+      caster.location = L"RDI";
+      caster.module = L"SkyrimSE.exe";
+    }
+    return r;
+  };
+  for (bool mesh : { true, false }) {
+    const auto verify = [mesh](AnalysisResult r, bool expected) {
+      BuildEvidenceAndSummary(r, i18n::Language::kEnglish);
+      const auto& q = r.quick_answer;
+      Require((q.case_id == (mesh ? "effect_mesh" : "casting_spell")) == expected, "require aligned game mechanism and data");
+      if (!expected) return;
+      Require(std::ranges::find(r.recommendations, L"Specific engine advice") != r.recommendations.end() &&
+              std::ranges::none_of(r.recommendations, [](const auto& rec) { return Contains(rec, L"Look at any SKSE plugin DLLs"); }),
+              "keep specific engine advice and omit generic outer DLL advice");
+      Require(q.likelihood == "low" && !q.why_not_certain.empty() && Contains(r.summary_sentence, q.context_note) &&
+              !Contains(r.summary_sentence, L"Distant.dll") &&
+              (mesh ? q.suspect_mod == L"Arc effect" && q.suspect_file == L"Arc.nif" : q.suspect_file == L"Lightning.esp") &&
+              r.suspects.front().module_filename == L"Distant.dll", "name the data source without inventing an ESP or changing the stack");
+    };
+    verify(crash(mesh), true);
+    auto changed = crash(mesh);
+    changed.bucket_candidate_repeats = { { "distant", 1 }, { mesh ? "arc effect" : "lightning", 1 } };
+    verify(changed, true);
+    changed.matched_frame_functions.clear();
+    verify(changed, false);
+    changed = crash(mesh);
+    changed.suspects.front().first_depth = 1;
+    verify(changed, false);
+    changed = crash(mesh);
+    if (mesh) changed.mo2_providers_source = "analysis_time";
+    else changed.dump_objects.pop_back();
+    verify(changed, false);
+    changed = crash(mesh);
+    if (mesh) changed.register_resources.front().providers.push_back(L"Patch");
+    else changed.dump_objects.front().source_files.push_back(L"Patch.esp");
+    verify(changed, false);
+    if (mesh) {
+      changed = crash(true);
+      auto& file = changed.register_resources.front();
+      auto& recent = changed.resources.front();
+      file.archive_providers.push_back({ L"Old version", L"Arc.bsa" });
+      recent.archive_providers = file.archive_providers;
+      verify(changed, true);
+      auto removed = changed;
+      removed.bsa_scan.incomplete_folders = true;
+      verify(removed, false);
+      auto repeated = changed;
+      repeated.register_resources.push_back({ "RAX", file.path, file.providers });
+      verify(repeated, true);
+      changed.bsa_scan.skipped = 1;
+      file.providers.clear();
+      recent.providers.clear();
+      verify(changed, false);
+      BuildEvidenceAndSummary(changed, i18n::Language::kEnglish);
+      Require(std::ranges::any_of(changed.evidence, [](const auto& clue) {
+        return Contains(clue.details, L"RSI") && Contains(clue.details, L"Old version (Arc.bsa)") &&
+               !Contains(clue.details, L"provider unknown");
+      }), "show archive-only register evidence without treating it as a captured provider");
+      Require(std::ranges::any_of(changed.evidence, [](const auto& clue) {
+        return Contains(clue.details, L"Skipped archives: 1");
+      }), "expose incomplete archive scans in report evidence");
+    }
+  }
+}
+
 void TestCrashWithHighCandidate()
 {
   for (const auto lang : kLanguages) {
@@ -714,6 +1014,8 @@ void TestFreezeConfirmedEngineLockDeadlock()
     first.held_as = "read";
     first.evidence = "read_scope";
     first.holder_frame = holder;
+    first.wants = "write";
+    first.caller = { L"SkyrimSE.exe", 0x1820EF };
     auto& second = deadlock.cycle[1];
     second.lock_rva.reset();
     second.lock_address = 0x250000100;
@@ -742,10 +1044,10 @@ void TestFreezeConfirmedEngineLockDeadlock()
               Contains(r.quick_answer.why_not_certain, L"ID 12720+0x6a"),
       "The quick answer explains the read ownership evidence");
     Require(Contains(text, en
-        ? L"thread 5096 held 0x250000100 (WriteObject+0x8) for write and waited for 0x25000002c (ReadObject+0x20); "
-          L"thread 18456 held 0x25000002c for read and waited for 0x250000100."
-        : L"스레드 5096이 0x250000100(WriteObject+0x8)을 쓰기로 쥔 채 0x25000002c(ReadObject+0x20)를 기다렸고, "
-          L"스레드 18456이 0x25000002c를 읽기로 쥔 채 0x250000100을 기다렸습니다."),
+        ? L"thread 5096 held 0x250000100 (possibly WriteObject+0x8) for write and waited for 0x25000002c (possibly ReadObject+0x20); "
+          L"thread 18456 likely held 0x25000002c for read and waited for 0x250000100."
+        : L"스레드 5096이 0x250000100(추정 위치 WriteObject+0x8)을 쓰기로 쥔 채 0x25000002c(추정 위치 ReadObject+0x20)를 기다렸고, "
+          L"스레드 18456이 0x25000002c를 읽기용으로 보유한 것으로 추정되며 0x250000100을 기다렸습니다."),
       "Each thread has its held lock and its wait, and object names appear only at first mention");
     const std::wstring bystander = en
       ? L"Thread 777 also waited for 0x250000100 but is outside the cycle, so it is not the cause."
@@ -766,6 +1068,11 @@ void TestFreezeConfirmedEngineLockDeadlock()
     Require(edge["lock_address"] == "0x25000002c" && edge["held_as"] == "read" && edge["evidence"] == "read_scope" &&
               !edge.contains("lock_rva") && edge["holder_frame"]["id"] == 12720 && edge["holder_frame"]["id_offset"] == "0x6a",
       "The cycle includes the heap address and the scope proof");
+    Require(edge["wants"] == "write" && edge["owner_inferred"] == true &&
+              edge["caller"] == "SkyrimSE.exe+0x1820ef" && edge["nearby_object"]["type"] == "ReadObject" &&
+              edge["nearby_object"]["basis"] == "address_proximity" && edge["nearby_object"]["offset"] == "0x20" &&
+              edge["nearby_object"]["seen_by_waiter"] == true && edge["nearby_object"]["seen_by_owner"] == false &&
+              cycle["cycle"][1]["owner_inferred"] == false, "wait direction, object provenance and inference");
     const auto& wait = freeze.at("game_lock_waits")[0];
     Require(wait["wait_lock"]["register"] == "RDI" && wait["wait_lock"]["function"] == "LockForWrite" &&
               wait["wait_lock"]["caller"] == "SkyrimSE.exe+0x1820ef" && !wait["wait_lock"].contains("rva") &&
@@ -2821,6 +3128,54 @@ void TestFreezeAfterQuitIsASlowShutdown()
     noQuit.events = { row(3.0, K(skydiag::CloseRequestKind::kAltF4)) };
     internal::DetectSlowShutdown(/*hangLike=*/true, noQuit);
     Require(!noQuit.quit_before_freeze.detected && !internal::KeepsOutOfCrashHistory(noQuit), "no quit flag");
+
+    auto timed = freeze;
+    timed.has_blackbox = true;
+    timed.blackbox_last_heartbeat_ms = 1000.;
+    timed.wct_json_utf8 = R"({"capture":{"kind":"hang","secondsSinceHeartbeat":33,"thresholdSec":30}})";
+    for (const auto kind : { skydiag::CloseRequestKind::kAltF4, skydiag::CloseRequestKind::kGameQuit,
+                             skydiag::CloseRequestKind::kForcedQuit, skydiag::CloseRequestKind::kWindowClose }) {
+      timed.events = { row(32000., K(kind)) };
+      internal::DetectSlowShutdown(true, timed);
+      Require(timed.freeze_close.relation == "close_after_stall" && !internal::KeepsOutOfCrashHistory(timed),
+        "close after hang threshold must keep a real freeze");
+    }
+    timed.dump_path = L"SkyrimDiag_Hang_20261219_120000_000.dmp";
+    timed.has_wct = true;
+    BuildEvidenceAndSummary(timed, i18n::Language::kEnglish);
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(timed, std::filesystem::temp_directory_path(), L"stem", false);
+    Require(timed.quick_answer.kind == "freeze" && Contains(timed.quick_answer.context_note, L"before the close request") &&
+            !Contains(timed.quick_answer.headline, L"before the close request") &&
+            summary["quick_answer"]["context_note"] == WideToUtf8(timed.quick_answer.context_note) &&
+            summary["freeze_close"]["seconds_after_heartbeat"] == 31 &&
+            summary["freeze_close"]["relation"] == "close_after_stall" && !summary.contains("quit_before_freeze"),
+      "the player and technical report both keep the freeze first");
+    timed.events.push_back(row(31000., K(skydiag::CloseRequestKind::kGameQuit)));
+    internal::DetectSlowShutdown(true, timed);
+    Require(timed.quit_before_freeze.detected && timed.freeze_close.relation == "quit_within_threshold",
+      "at the threshold the earlier quit takes precedence over a later close");
+    timed.events = { row(10000., K(skydiag::CloseRequestKind::kGameQuit)) };
+    internal::DetectSlowShutdown(true, timed);
+    Require(timed.quit_before_freeze.detected && timed.freeze_close.relation == "quit_within_threshold" &&
+            timed.freeze_close.seconds_after_heartbeat == 9.0, "the quit did not necessarily precede the stall");
+    timed.events = { row(32000., K(skydiag::CloseRequestKind::kForcedQuit)) };
+    timed.wct_json_utf8 = R"({"capture":{"kind":"hang","secondsSinceHeartbeat":3,"thresholdSec":30}})";
+    internal::DetectSlowShutdown(true, timed);
+    Require(timed.quit_before_freeze.detected && timed.freeze_close.relation == "quit_time_unknown",
+      "a stale or incomplete hang decision cannot disprove a quit");
+    timed.wct_json_utf8 = R"({"capture":{"kind":"manual","secondsSinceHeartbeat":33,"thresholdSec":30}})";
+    internal::DetectSlowShutdown(true, timed);
+    Require(!timed.quit_before_freeze.detected && timed.freeze_close.relation.empty(),
+      "a manual capture does not establish a shutdown hang");
+    timed.incident_capture_kind = "manual";
+    timed.wct_json_utf8 = "invalid";
+    EventRow mark{};
+    mark.type = static_cast<std::uint16_t>(skydiag::EventType::kHangMark);
+    timed.events.push_back(mark);
+    internal::DetectSlowShutdown(true, timed);
+    BuildEvidenceAndSummary(timed, i18n::Language::kEnglish);
+    Require(timed.is_manual_capture && !timed.quit_before_freeze.detected && timed.freeze_close.relation.empty(),
+      "a manual manifest alone prevents a shutdown classification even with a hang marker");
   }
 }
 
@@ -3801,6 +4156,100 @@ void TestNullCallSuspectTakesTheCandidateGrade()
   }
 }
 
+// A real null call in the game named Engine Fixes in the quick answer and
+// Animation Queue Fix in the ranking. Neither was in the complete walk.
+void TestGameOnlyNullCallKeepsPointerScanAsContext()
+{
+  for (const auto lang : kLanguages) {
+    AnalysisResult base{};
+    base.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261214_231919_020.dmp";
+    base.exc_code = 0xC0000005u;
+    base.exc_addr = 0;
+    base.fault_instruction.verdict = "null_jump";
+    base.exc_tid = base.stackwalk_primary_tid = 42;
+    base.stackwalk_reached_thread_start = true;
+    base.stackwalk_primary_modules = { L"", L"SkyrimSE.exe", L"SkyrimSE.exe", L"KERNEL32.DLL", L"ntdll.dll" };
+    base.stackwalk_primary_frames = { L"0x0", L"SkyrimSE.exe+0x9a1b04", L"SkyrimSE.exe+0x1448ee3" };
+    for (auto file : { L"EngineFixes.dll", L"AnimationQueueFix.dll" }) {
+      SuspectItem item{};
+      item.module_filename = file;
+      item.confidence_level = i18n::ConfidenceLevel::kLow;
+      item.confidence = i18n::ConfidenceText(lang, item.confidence_level);
+      item.score = base.suspects.empty() ? 35 : 2;
+      base.suspects.push_back(item);
+    }
+    skydiag::dump_tool::SignatureMatch sig{};
+    sig.id = "ACCESS_VIOLATION_NULL";
+    sig.scope = "mechanism";
+    sig.recommendations = { L"Reinstall the top suspect" };
+    base.signature_match = sig;
+    auto result = base;
+    for (int pass = 0; pass < 2; ++pass) {
+      BuildEvidenceAndSummary(result, lang);
+      Require(result.quick_answer.suspect_file.empty() && result.suspects.empty() &&
+                result.actionable_candidates.empty(), "a null IP does not make stale addresses into suspects");
+      Require(result.quick_answer.kind == "crash" && !result.quick_answer.how_it_crashed.empty(),
+        "preserve the crash mechanism");
+      Require(std::any_of(result.evidence.begin(), result.evidence.end(), [](const auto& row) {
+        return Contains(row.details, L"EngineFixes.dll") && Contains(row.details, L"AnimationQueueFix.dll");
+      }), "the raw observations remain in evidence after a rebuild");
+      Require(std::none_of(result.recommendations.begin(), result.recommendations.end(), [](const auto& text) {
+        return Contains(text, L"Reinstall the top suspect") || Contains(text, L"AnimationQueueFix.dll");
+      }), "do not recommend reinstalling a suspect that was not established");
+    }
+    auto object = base;
+    AnalysisResult::CrashLoggerModReference ref{};
+    ref.esp_name = L"SomeMod.esp";
+    ref.best_object_type = L"Character*";
+    ref.best_location = L"RCX";
+    ref.relevance_score = 10;
+    object.crash_logger_object_refs.push_back(ref);
+    BuildEvidenceAndSummary(object, lang);
+    Require(object.quick_answer.suspect_file.empty() && object.suspects.empty() &&
+              object.actionable_candidates.size() == 1 && object.actionable_candidates[0].plugin_name == ref.esp_name,
+      "an unrelated ESP clue must survive without promoting scan-only DLLs");
+    auto resource = base;
+    resource.suspects[1].inferred_mod_name = L"Animation Queue Fix";
+    skydiag::dump_tool::ResourceRow hit{};
+    hit.t_ms = 5000;
+    hit.kind = L"nif";
+    hit.path = L"meshes\\sample.nif";
+    hit.providers = { resource.suspects[1].inferred_mod_name };
+    resource.resources.push_back(hit);
+    BuildEvidenceAndSummary(resource, lang);
+    Require(resource.quick_answer.suspect_file.empty() && resource.suspects.empty() &&
+              resource.actionable_candidates.empty(), "a nearby resource provider is not execution evidence");
+    const auto checkKept = [&](AnalysisResult r, const char* message) {
+      BuildEvidenceAndSummary(r, lang);
+      Require(!r.suspects.empty() && r.null_jump_scan_context.empty(), message);
+    };
+    auto cut = base;
+    cut.stackwalk_reached_thread_start = false;
+    checkKept(cut, "a partial walk cannot rule out plugin frames");
+    auto other = base;
+    other.stackwalk_primary_tid++;
+    checkKept(other, "a walk from another thread is not sufficient");
+    auto hook = base;
+    hook.stackwalk_primary_modules[2].clear();
+    checkKept(hook, "another unmapped frame could be a trampoline");
+    auto plugin = base;
+    plugin.stackwalk_primary_modules[1] = L"RealCaller.dll";
+    checkKept(plugin, "a real plugin caller must stay visible");
+    auto decoded = base;
+    decoded.fault_instruction.call_site = L"EngineFixes.dll+0x123";
+    checkKept(decoded, "a decoded plugin call is independent evidence");
+    result.crash_logger_first_actionable_probable_eligible = true;
+    result.crash_logger_first_actionable_probable_module = L"AnimationQueueFix.dll";
+    result.crash_logger_first_actionable_probable_depth = 1;
+    BuildEvidenceAndSummary(result, lang);
+    Require(result.suspects.size() == 1 && result.quick_answer.suspect_file == L"AnimationQueueFix.dll",
+      "only the independently backed DLL is promoted on rebuild");
+    BuildEvidenceAndSummary(result, lang);
+    Require(result.suspects.size() == 1 && result.null_jump_scan_context.size() == 1,
+      "a second rebuild keeps both observations without duplicates");
+  }
+}
+
 // A suspect from the stack scan alone is "only seen nearby" at Low. When a
 // Crash Logger frame backs it, its candidate is Medium: the quick answer says
 // Medium and no longer calls it a weak clue seen in memory.
@@ -4204,11 +4653,14 @@ int main()
     TestRecommendationsDoNotDisableCandidates();
     TestTroubleshootingStepsDoNotDisableCandidates();
     TestEngineLockDeadlockTroubleshooting();
+    TestInputOrigin();
+    TestMissingLogOwner();
     TestCrashWithHighCandidate();
     TestCrashLoggerAutomaticFreezeExceptionAnswer();
     TestCrashLoggerFreezeDumpFaultAnswer();
     TestCrashLoggerFreezeExceptionWithSecondFault();
     TestNullCallSuspectTakesTheCandidateGrade();
+    TestGameOnlyNullCallKeepsPointerScanAsContext();
     TestScanSuspectBackedByAFrameIsNoNearbyClue();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
     TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();

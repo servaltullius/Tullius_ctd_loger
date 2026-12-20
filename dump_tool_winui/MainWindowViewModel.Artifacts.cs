@@ -13,6 +13,7 @@ internal sealed partial class MainWindowViewModel
         public int EventCount { get; set; }
         public bool HasReport { get; set; }
         public bool HasWct { get; set; }
+        public bool NeedsRegeneration { get; set; }
         public string ReportText { get; set; } = string.Empty;
         public string WctText { get; set; } = string.Empty;
     }
@@ -20,68 +21,36 @@ internal sealed partial class MainWindowViewModel
     public static string? ResolveCrashLoggerLogPath(
         string? summaryLogPath,
         string? dumpPath,
-        string? outDir)
+        string? outDir,
+        string? expectedSha256,
+        CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(summaryLogPath))
-        {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(summaryLogPath) || !AnalysisFiles.IsDigest(expectedSha256))
             return null;
-        }
 
         var trimmed = summaryLogPath.Trim();
-        if (!string.Equals(Path.GetExtension(trimmed), ".log", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        var isRedacted = trimmed.StartsWith("<redacted>", StringComparison.OrdinalIgnoreCase);
-        if (!isRedacted && File.Exists(trimmed))
-        {
-            return trimmed;
-        }
-
-        // Normalize backslashes on non-Windows test hosts as well.
         var fileName = Path.GetFileName(trimmed.Replace('\\', Path.DirectorySeparatorChar));
-        if (string.IsNullOrWhiteSpace(fileName) ||
-            !IsBareFileName(fileName))
-        {
+        if (!IsBareFileName(fileName) || !AnalysisFiles.IsCrashLoggerFile(fileName))
             return null;
+
+        IEnumerable<string> Paths()
+        {
+            if (Path.IsPathFullyQualified(trimmed))
+                yield return trimmed;
+            foreach (var dir in AnalysisFiles.CrashLoggerDirectories(dumpPath))
+                yield return Path.Combine(dir, fileName);
+            if (!string.IsNullOrWhiteSpace(outDir))
+                yield return Path.Combine(outDir, fileName);
         }
 
-        var candidateDirs = new List<string>();
-        if (!string.IsNullOrWhiteSpace(outDir))
+        // Name and search order are only hints, even for an unredacted path:
+        // the original file can have been overwritten since the analysis.
+        foreach (var path in Paths().Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            candidateDirs.Add(outDir);
-        }
-        if (!string.IsNullOrWhiteSpace(dumpPath))
-        {
-            var dumpDir = Path.GetDirectoryName(dumpPath);
-            if (!string.IsNullOrWhiteSpace(dumpDir))
-            {
-                candidateDirs.Add(dumpDir);
-            }
-        }
-        var myDocs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (!string.IsNullOrWhiteSpace(myDocs))
-        {
-            candidateDirs.Add(Path.Combine(myDocs, "My Games", "Skyrim Special Edition", "SKSE"));
-            candidateDirs.Add(Path.Combine(myDocs, "My Games", "Skyrim Special Edition GOG", "SKSE"));
-            candidateDirs.Add(Path.Combine(myDocs, "My Games", "Skyrim VR", "SKSE"));
-        }
-
-        foreach (var dir in candidateDirs)
-        {
-            try
-            {
-                var candidate = Path.Combine(dir, fileName);
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-            catch
-            {
-                // Ignore invalid or inaccessible candidate paths.
-            }
+            using var file = AnalysisFiles.OpenVerified(path, expectedSha256, cancellationToken);
+            if (file is not null)
+                return path;
         }
         return null;
     }
@@ -231,18 +200,19 @@ internal sealed partial class MainWindowViewModel
         string dumpPath,
         string outDir,
         DumpIdentityContract dumpIdentity,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AnalysisSummary? summary = null)
     {
         var data = new AdvancedArtifactsData();
 
-        var blackboxPath = dumpIdentity.IsValid
-            ? NativeAnalyzerBridge.ResolveBlackboxPath(outDir, dumpIdentity)
-            : NativeAnalyzerBridge.ResolveBlackboxPath(dumpPath, outDir);
-        if (File.Exists(blackboxPath))
+        using var file = AnalysisFiles.OpenArtifact(
+            dumpPath, outDir, dumpIdentity, summary, AnalysisArtifact.Blackbox, cancellationToken);
+        if (file is not null)
         {
+            using var reader = new StreamReader(file);
             var rawTail = new Queue<string>(capacity: 200);
             var totalEvents = 0;
-            foreach (var line in File.ReadLines(blackboxPath))
+            while (reader.ReadLine() is { } line)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(line))
@@ -293,6 +263,8 @@ internal sealed partial class MainWindowViewModel
             // The list shows the last 200; the count is the whole log.
             data.EventCount = totalEvents;
         }
+        else if (summary?.Files.BlackboxSha256.Length > 0)
+            data.NeedsRegeneration = true;
 
         return data;
     }
@@ -303,27 +275,28 @@ internal sealed partial class MainWindowViewModel
         DumpIdentityContract dumpIdentity,
         string missingReportText,
         string missingWctText,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AnalysisSummary? summary = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var data = new AdvancedArtifactsData();
-
-        var reportPath = dumpIdentity.IsValid
-            ? NativeAnalyzerBridge.ResolveReportPath(outDir, dumpIdentity)
-            : NativeAnalyzerBridge.ResolveReportPath(dumpPath, outDir);
-        data.HasReport = File.Exists(reportPath);
-        data.ReportText = data.HasReport
-            ? File.ReadAllText(reportPath)
-            : missingReportText;
-
-        cancellationToken.ThrowIfCancellationRequested();
-        var wctPath = dumpIdentity.IsValid
-            ? NativeAnalyzerBridge.ResolveWctPath(outDir, dumpIdentity)
-            : NativeAnalyzerBridge.ResolveWctPath(dumpPath, outDir);
-        data.HasWct = File.Exists(wctPath);
-        if (data.HasWct)
+        var data = new AdvancedArtifactsData { ReportText = missingReportText, WctText = missingWctText };
+        string? ReadArtifact(AnalysisArtifact kind)
         {
-            var raw = File.ReadAllText(wctPath);
+            using var file = AnalysisFiles.OpenArtifact(dumpPath, outDir, dumpIdentity, summary, kind, cancellationToken);
+            if (file is null)
+                return null;
+            using var reader = new StreamReader(file);
+            return reader.ReadToEnd();
+        }
+
+        var report = ReadArtifact(AnalysisArtifact.Report);
+        data.HasReport = report is not null;
+        data.ReportText = report ?? missingReportText;
+        var raw = ReadArtifact(AnalysisArtifact.Wct);
+        data.HasWct = raw is not null;
+        data.NeedsRegeneration = !data.HasReport || (!data.HasWct && summary?.Files.WctSha256.Length > 0);
+        if (raw is not null)
+        {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
@@ -337,11 +310,6 @@ internal sealed partial class MainWindowViewModel
                 data.WctText = raw;
             }
         }
-        else
-        {
-            data.WctText = missingWctText;
-        }
-
         return data;
     }
 

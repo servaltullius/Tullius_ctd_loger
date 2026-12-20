@@ -9,6 +9,8 @@
 
 namespace skydiag::dump_tool {
 
+void AddCandidateDataJson(nlohmann::json& summary, const AnalysisResult& r, bool redactPaths);
+
 nlohmann::json BuildSummaryJson(
   const AnalysisResult& r,
   const std::filesystem::path& outBase,

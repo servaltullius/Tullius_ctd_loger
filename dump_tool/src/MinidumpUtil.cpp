@@ -557,6 +557,7 @@ std::vector<ModuleInfo> LoadAllModules(void* dumpBase, std::uint64_t dumpSize)
     }
 
     ModuleInfo mi{};
+    mi.is_primary_image = i == 0;
     mi.base = mod.BaseOfImage;
     mi.end = mi.base + mod.SizeOfImage;
     mi.time_date_stamp = mod.TimeDateStamp;

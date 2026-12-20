@@ -54,6 +54,7 @@ bool WriteDumpWithStreams(
   std::wstring* err,
   DumpObjectMemoryStats* objectMemory,
   SecondFaultDumpInput* secondFault,
-  std::uint64_t* gameImageBase);
+  std::uint64_t* gameImageBase,
+  DWORD* writeError = nullptr);
 
 }  // namespace skydiag::helper::internal

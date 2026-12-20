@@ -12,10 +12,10 @@ namespace skydiag::dump_tool {
 struct QuickAnswer
 {
   // crash / freeze / loading / snapshot / clean_exit / forced_close /
-  // process_exit_crash / slow_shutdown / unknown. Empty when not built.
+  // process_exit_crash / slow_shutdown / other_process / unknown. Empty when not built.
   std::string kind;
   // Which part of the analysis the answer comes from, for tests and tools:
-  // candidate / suspect / fault_module / object_ref / hook_stub_race /
+  // candidate / event_caller / spell_source / effect_mesh / casting_spell / suspect / fault_module / object_ref / hook_stub_race /
   // hook_framework / external_software / known_issue / modal_dialog /
   // crash_logger_thread_dump / gpu_driver / lock_owner / blocked_thread /
   // thread_group / engine_lock_deadlock / engine_spin_nan / damaged_save / snapshot / manual_snapshot /
@@ -32,6 +32,8 @@ struct QuickAnswer
   // ADR-0019: what the faulting instruction did, in everyday words; empty
   // when it was not decoded. It says how the game crashed, never who did it.
   std::wstring how_it_crashed;
+  // Context about the incident, separate from the suspect and its likelihood.
+  std::wstring context_note;
 };
 
 // The headline with its likelihood: "... — 가능성 중간" / "... — possible".
@@ -43,7 +45,7 @@ inline std::wstring QuickAnswerHeadlineLine(const QuickAnswer& answer)
   return answer.headline + L" — " + answer.likelihood_text;
 }
 
-// The report's first block: a title and up to four indented lines.
+// The report's first block: a title, the lead and any supporting lines.
 inline std::vector<std::wstring> QuickAnswerReportLines(const QuickAnswer& answer, bool en)
 {
   std::vector<std::wstring> lines;
@@ -52,6 +54,9 @@ inline std::vector<std::wstring> QuickAnswerReportLines(const QuickAnswer& answe
   }
   lines.emplace_back(en ? L"Quick answer" : L"빠른 답");
   lines.push_back(L"  " + QuickAnswerHeadlineLine(answer));
+  if (!answer.context_note.empty()) {
+    lines.push_back(L"  " + answer.context_note);
+  }
   if (!answer.action.empty()) {
     lines.push_back((en ? L"  What to try: " : L"  해볼 일: ") + answer.action);
   }

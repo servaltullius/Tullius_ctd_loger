@@ -149,6 +149,19 @@ void WriteReportHeader(std::ostringstream& rpt, const AnalysisResult& r, bool en
     rpt << (en ? "Classification: PROCESS_EXIT_CRASH"
                : "분류: 프로세스 종료 중 오류") << "\n";
   }
+  if (const auto& group = r.freeze_recurrence; !group.key.empty()) {
+    rpt << "Freeze group " << group.key << " match=" << group.match << " occurrences=" << group.occurrences
+        << " first_capture_unix=" << group.first_capture_unix;
+    if (group.previous_capture_unix) rpt << " previous_capture_unix=" << group.previous_capture_unix;
+    rpt << "\n";
+  }
+  if (const auto& close = r.freeze_close; !close.relation.empty()) {
+    rpt << "Freeze close request " << close.kind << " relation=" << close.relation;
+    if (close.seconds_after_heartbeat) {
+      rpt << " seconds_after_heartbeat=" << *close.seconds_after_heartbeat << " threshold_sec=" << close.threshold_sec;
+    }
+    rpt << "\n";
+  }
   if (r.quit_before_freeze.detected) {
     // ADR-0035: a freeze after the game's quit flag, not a freeze in play.
     rpt << (en ? "Classification: SLOW_SHUTDOWN (not a freeze in play; " : "분류: 느린 종료 (플레이 중 프리징 아님; ")
@@ -249,6 +262,27 @@ void WriteIncidentReport(std::ostringstream& rpt, const nlohmann::json& summary,
         rpt << "RecaptureTriggered: "
             << (recapture["triggered"].get<bool>() ? "1" : "0") << "\n";
       }
+      const auto field = [&](const char* key, const char* label) {
+        const auto it = recapture.find(key);
+        if (it == recapture.end()) {
+          return;
+        }
+        if (it->is_string() && !it->get_ref<const std::string&>().empty()) {
+          rpt << label << it->get_ref<const std::string&>() << "\n";
+        } else if (it->is_boolean()) {
+          rpt << label << (it->get<bool>() ? "1" : "0") << "\n";
+        } else if (it->is_number_unsigned()) {
+          rpt << label << it->get<std::uint64_t>() << "\n";
+        }
+      };
+      field("status", "RecaptureStatus: ");
+      field("status_reason", "RecaptureStatusReason: ");
+      field("policy_matched", "RecapturePolicyMatched: ");
+      field("requested", "RecaptureRequested: ");
+      field("attempted", "RecaptureAttempted: ");
+      field("written", "RecaptureWritten: ");
+      field("dump", "RecaptureDump: ");
+      field("win32_error", "RecaptureWin32Error: ");
       if (recapture.contains("target_profile") && recapture["target_profile"].is_string()) {
         rpt << "RecaptureTargetProfile: "
             << recapture["target_profile"].get<std::string>() << "\n";
@@ -376,7 +410,9 @@ void WriteExceptionReport(std::ostringstream& rpt, const AnalysisResult& r, bool
   if (!r.inferred_mod_name.empty()) {
     const char* label = r.process_exit.detected
       ? (en ? "Cleanup fault mod: " : "정리 중 오류가 난 모드: ")
-      : (en ? "InferredMod: " : "추정 모드: ");
+      : (r.quick_answer.case_id == "event_caller" || r.quick_answer.case_id == "spell_source")
+        ? (en ? "Fault site mod: " : "오류가 난 파일의 모드: ")
+        : (en ? "InferredMod: " : "추정 모드: ");
     rpt << label << WideToUtf8(r.inferred_mod_name) << "\n";
   }
 }
@@ -395,6 +431,22 @@ void WriteCrashLoggerReport(std::ostringstream& rpt, const AnalysisResult& r, bo
         << ", process_mismatch=" << (r.crash_logger_process_mismatch ? 1 : 0)
         << ", confidence=" << r.crash_logger_pairing_confidence
         << ", later_crash=" << (r.crash_logger_later_crash ? 1 : 0) << "\n";
+  }
+  if (r.crash_logger_conflicting_reports) {
+    rpt << (en ? "Excluded the log because the crash reports in it conflict.\n"
+               : "한 로그에 섞인 사고 기록을 구분할 수 없어 제외했습니다.\n");
+    return;
+  }
+  if (r.crash_logger_report_isolated) {
+    rpt << (en ? "Only the report matching this process and exception thread was used.\n"
+               : "같은 프로세스와 예외 스레드에 해당하는 보고서 한 건만 사용했습니다.\n");
+  }
+  if (r.crash_logger_process_mismatch) {
+    // Keep the pairing diagnostics, but don't present another process's
+    // modules, objects or exception as details of this incident.
+    rpt << (en ? "Excluded the Crash Logger log because its process ID differs from the dump.\n"
+               : "덤프와 프로세스 ID가 달라 Crash Logger 로그를 제외했습니다.\n");
+    return;
   }
   if (!r.crash_logger_version.empty()) {
     rpt << (en ? "CrashLoggerVersion: " : "Crash Logger 버전: ") << WideToUtf8(r.crash_logger_version) << "\n";
@@ -467,6 +519,10 @@ void WriteCrashLoggerReport(std::ostringstream& rpt, const AnalysisResult& r, bo
     }
     rpt << "\n";
   }
+}
+
+void WriteDumpObjectsReport(std::ostringstream& rpt, const AnalysisResult& r, bool en)
+{
   if (!r.dump_objects.empty()) {
     // ADR-0010: objects read from the dump itself.
     rpt << (en ? "DumpObjects:\n" : "덤프 오브젝트:\n");
@@ -642,7 +698,7 @@ void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en
         for (std::size_t i = 0; i < deadlock.bystanders.size(); ++i) {
           rpt << (i == 0 ? "" : ",") << deadlock.bystanders[i].tid;
         }
-        rpt << " cycle=" << WideToUtf8(DescribeConfirmedEngineLockCycle(deadlock, /*en=*/true));
+        rpt << " cycle=" << WideToUtf8(DescribeConfirmedEngineLockCycle(deadlock, /*en=*/true, r.freeze_thread_objects));
       } else if (!deadlock.cycle.empty()) {
         rpt << " cycle=" << WideToUtf8(DescribeEngineLockCycle(deadlock, /*en=*/true));
       }
@@ -650,6 +706,21 @@ void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en
         rpt << " pattern=" << deadlock.known_pattern;
       }
       rpt << "\n";
+    }
+    if (confirmedCycle) {
+      for (const auto& link : deadlock.cycle) {
+        rpt << "  waiter=" << link.tid << " wants=" << link.wants << " lock=" << internal::HexLower(link.lock_address)
+            << " owner=" << link.owner_tid << " held_as=" << link.held_as << " evidence=" << link.evidence;
+        if (!link.caller.module.empty()) rpt << " caller=" << WideToUtf8(GameFrameText(link.caller));
+        if (link.holder_frame) rpt << " holder_frame=" << WideToUtf8(GameLockHolderFrameText(*link.holder_frame));
+        const auto object = FindNearbyLockObject(link, r.freeze_thread_objects);
+        if (object.ambiguous) rpt << " nearby_object=ambiguous";
+        if (!object.type.empty()) {
+          rpt << " possible_object=" << WideToUtf8(object.type) << "+" << internal::HexLower(object.offset)
+              << " seen_by=" << (object.seen_by_waiter ? (object.seen_by_owner ? "both" : "waiter") : "owner");
+        }
+        rpt << "\n";
+      }
     }
     // ADR-0010 addendum: the objects those threads pointed at (a clue).
     for (const auto& thread : r.freeze_thread_objects) {
@@ -861,6 +932,10 @@ void WriteSuspectsAndResources(std::ostringstream& rpt, const AnalysisResult& r,
         }
         rpt << " providers=" << WideToUtf8(JoinList(providers, 10, L", "));
       }
+      for (const auto& p : rr.archive_providers) {
+        rpt << (en ? " BSA (analysis time)=" : " BSA (분석 시점)=")
+            << WideToUtf8(p.mod) << " (" << WideToUtf8(p.archive) << ")";
+      }
       if (rr.is_conflict) {
         rpt << " (conflict)";
       }
@@ -977,10 +1052,25 @@ std::string BuildReportText(
   const bool en = (r.language == i18n::Language::kEnglish);
   std::ostringstream rpt;
   WriteReportHeader(rpt, r, en, redactPaths);
+  if (const auto heartbeat = summary.find("heartbeat"); heartbeat != summary.end() && heartbeat->is_object()) {
+    rpt << (en ? "Heartbeat and thread activity" : "하트비트와 스레드 활동") << "\n";
+    for (const auto& [key, value] : heartbeat->items()) {
+      if (value.is_number() || value.is_boolean()) rpt << "  " << key << "=" << value << "\n";
+    }
+    if (heartbeat->contains("task_observed") && (*heartbeat)["task_observed"] == false) {
+      rpt << (en ? "No heartbeat task was observed before capture.\n"
+                 : "캡처 시점까지 하트비트 작업 실행이 확인되지 않았습니다.\n");
+    }
+    if (heartbeat->contains("main_thread_cpu_ms")) {
+      rpt << (en ? "CPU time alone cannot establish whether the game was responding.\n"
+                 : "CPU 사용 시간만으로 게임 응답 여부를 판단할 수 없습니다.\n");
+    }
+  }
   WriteIncidentReport(rpt, summary, en);
   WriteInstallContext(rpt, r, en);
   WriteExceptionReport(rpt, r, en);
   WriteCrashLoggerReport(rpt, r, en, redactPaths);
+  WriteDumpObjectsReport(rpt, r, en);
   const auto crashLoggerReadingPath = BuildCrashLoggerReadingPath(r, en);
   if (!crashLoggerReadingPath.empty()) {
     rpt << "CrashLoggerReadingPath: "

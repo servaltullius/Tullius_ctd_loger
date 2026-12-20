@@ -1,6 +1,8 @@
 #include "Mo2Index.h"
+#include "BsaIndex.h"
 
 #include <cassert>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -287,8 +289,120 @@ void Test_FolderCacheGivesTheSameProviders()
 }
 
 
+// A minimal named index, two folders sharing a basename, two files in
+// the second folder. Store one byte per file. No payload needs decoding.
+static std::string MakeBsa(unsigned version)
+{
+  std::string out;
+  auto word = [&](unsigned value) {
+    for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<char>((value >> (8 * i)) & 255));
+  };
+  const std::string names("arc.nif\0arc.nif\0light.nif\0", 26);
+  const unsigned blocks = 36 + 2 * (version == 105 ? 24 : 16);
+  const unsigned start = blocks + 2 + 10 + 11 + 3 * 16 + static_cast<unsigned>(names.size());
+  for (unsigned v : {0x00415342u, version, 36u, 7u, 2u, 3u, 21u, 26u, 1u}) word(v);
+  auto record = [&](unsigned count, unsigned pos) {
+    word(0);
+    word(0);
+    word(count);
+    if (version == 105) word(0);
+    word(pos + static_cast<unsigned>(names.size()));
+    if (version == 105) word(0);
+  };
+  record(1, blocks);
+  record(2, blocks + 1 + 10 + 16);
+  auto file = [&](unsigned offset) {
+    word(0);
+    word(0);
+    word(0x40000001);
+    word(start + offset);
+  };
+  out.append("\x0ameshes\\fx\0", 11);
+  file(0);
+  out.append("\x0bmeshes\\sky\0", 12);
+  file(1);
+  file(2);
+  return out + names + "abc";
+}
+
+static void Test_ArchiveMembers()
+{
+  using namespace skydiag::dump_tool;
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() / ("skydiag-bsa-" + std::to_string(
+    std::chrono::steady_clock::now().time_since_epoch().count()));
+  Mo2Index idx;
+  idx.profileDir = root / "profile";
+  idx.modlistPath = idx.profileDir / "modlist.txt";
+  idx.modDirs = {root / "High", root / "Low"};
+  idx.modNames = {L"High", L"Low"};
+  idx.overwriteDir = root / "overwrite";
+  WriteTextFile(idx.modlistPath, "+High\n+Low\n");
+  WriteTextFile(idx.profileDir / "plugins.txt", "\xef\xbb\xbf*Arc.esp\r\n*Light.esl\n*Broken.esp\nOff.esp\n");
+  WriteTextFile(idx.profileDir / "archives.txt", "Off.bsa\n");
+  WriteTextFile(idx.profileDir / "Skyrim.ini", " [Archive]  \n  sResourceArchiveList2 = Stock.bsa, Other.bsa\n");
+  const auto newer = MakeBsa(105);
+  const auto older = MakeBsa(104);
+  WriteTextFile(idx.modDirs[0] / "Off.bsa", newer);
+  WriteTextFile(idx.modDirs[0] / "Light - Textures.bsa", newer);
+  WriteTextFile(idx.modDirs[1] / "light - textures.bsa", older);
+  WriteTextFile(idx.modDirs[0] / "Arc.bsa", newer);
+  WriteTextFile(idx.overwriteDir / "Arc.bsa", older);
+  WriteTextFile(idx.modDirs[0] / "Broken.bsa", newer.substr(0, newer.size() - 4));
+  WriteTextFile(idx.modDirs[1] / "Broken.bsa", newer);
+  WriteTextFile(root / "Data" / "Stock.bsa", newer);
+  WriteTextFile(root / "Skyrim.ccc", "Free.esm\n");
+  WriteTextFile(root / "Data" / "Free.bsa", older);
+  std::vector<BsaProvider> targets, duplicate, wrong, unsafe;
+  const auto scan = TraceBsaProviders(idx, root, {
+    {L"Data/Meshes/Sky/LIGHT.NIF", targets}, {L"meshes\\sky\\light.nif", duplicate},
+    {L"meshes\\fx\\light.nif", wrong}, {L"..\\meshes\\sky\\light.nif", unsafe}});
+  assert(scan.indexed == 4 && scan.skipped == 1 && !scan.limited);
+  assert(targets.size() == 4 && duplicate.size() == 4 && wrong.empty() && unsafe.empty());
+  assert(targets[1].mod == L"overwrite" && targets[1].archive == L"Arc.bsa");
+  assert(targets.front().mod == L"High" && targets.front().archive == L"Light - Textures.bsa");
+  assert(targets[2].mod == L"Data" && targets[3].mod == L"Data");
+
+  // The first member would match. Reject the whole archive when later
+  // metadata, counts or the matched extent are invalid.
+  for (const auto pos : {0u, 4u, 8u, 12u, 16u, 20u, 24u, 28u, 52u, 56u, 84u, 107u, 111u}) {
+    auto bad = newer;
+    bad[pos] = static_cast<char>(pos == 12 ? 0 : 255);
+    WriteTextFile(idx.modDirs[0] / "Broken.bsa", bad);
+    targets.clear();
+    const auto check = TraceBsaProviders(idx, root, {{L"meshes\\fx\\arc.nif", targets}});
+    assert(check.skipped == 1 && targets.size() == 4);
+  }
+  // A non-directory in place of a priority folder cannot establish that a
+  // lower archive is visible. A removed folder also invalidates attribution.
+  WriteTextFile(root / "Unreadable", "not a directory");
+  idx.modDirs.front() = root / "Unreadable";
+  targets.clear();
+  const auto blocked = TraceBsaProviders(idx, root, {{L"meshes\\sky\\light.nif", targets}});
+  assert(blocked.incomplete_folders && targets.size() == 1 && targets[0].mod == L"overwrite");
+  std::error_code linkError;
+  fs::create_directory_symlink(root / "High", root / "Redirect", linkError);
+  if (!linkError) {
+    idx.modDirs.front() = root / "Redirect";
+    targets.clear();
+    const auto redirected = TraceBsaProviders(idx, root, {{L"meshes\\sky\\light.nif", targets}});
+    assert(redirected.incomplete_folders && targets.size() == 1 && targets[0].mod == L"overwrite");
+  }
+  idx.modDirs.front() = root / "Removed";
+  targets.clear();
+  const auto removed = TraceBsaProviders(idx, root, {{L"meshes\\sky\\light.nif", targets}});
+  assert(removed.incomplete_folders);
+  idx.modlistPath.clear();
+  targets.clear();
+  TraceBsaProviders(idx, root, {{L"meshes\\sky\\light.nif", targets}});
+  assert(targets.empty());
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
 int main()
 {
+  Test_ArchiveMembers();
   Test_FolderCacheGivesTheSameProviders();
   Test_CleanMo2ModFolderName();
   Test_InferModName_StandardPath();

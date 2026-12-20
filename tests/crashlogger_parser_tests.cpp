@@ -2049,8 +2049,82 @@ static void Test_ParseObjectRefs_RegisterUserDataExtractsOwnerAndSkipsParentCell
   assert(distinctRefs[1].esp_name == "SecondBlock.esp" && distinctRefs[1].form_id == "0xBB000002");
 }
 
+static void Test_ProcessHeadersAndMergedReports()
+{
+  using skydiag::dump_tool::crashlogger_core::SelectCrashLoggerReportAscii;
+  const std::string a =
+    "CRASH TIME: 2097-07-13 12:00:01\r\nCrashLoggerSSE v1.27.0\r\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000123 Other.dll+123\r\n"
+    "Exception Thread ID: 33\r\nPROCESS INFO:\r\nProcess ID: 101\r\n\r\n";
+  const std::string b =
+    "CRASH TIME: 2097-07-13 12:00:02\r\nCrashLoggerSSE v1.27.0\r\n"
+    "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000123 Right.dll+123\r\n"
+    "Exception Thread ID: 23\r\nPROCESS INFO:\r\nProcess ID: 202\r\n\r\n";
+  const auto both = a + b;
+  const auto selected = SelectCrashLoggerReportAscii(both, 202, 23);
+  assert(selected.isolated && selected.text == b && !selected.ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(both, 101, 33).text == a);
+  assert(SelectCrashLoggerReportAscii(both, 303, 23).ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(both, 202, 22).ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(b + b, 202, 23).ids.conflicting_reports);
+  assert(SelectCrashLoggerReportAscii(b + "Process ID: 203\r\n", 202, 23).ids.conflicting_reports);
+  assert(!SelectCrashLoggerReportAscii("CrashLoggerSSE\nPROBABLE CALL STACK:\n", 202, 23).ids.conflicting_reports);
+}
+
+static void TestMatchedFrameInputs()
+{
+  using namespace skydiag::dump_tool::crashlogger_core;
+  const auto parsed = ParseCrashLoggerFrameSignalsAscii(
+    "CALL STACK ([P]robable / [S]tack scan):\n"
+    "[0][P] 0x1010 Receiver.dll+0010 cmp byte ptr [rcx+0x1A], 0x29 | C:\\src\\f.h:15 int RE::TESForm::As<RE::Weapon,void>(void) [??]\n"
+    "[1][S] 0x1000 Fake.dll+0000 | void Never::ProcessEvent()\n"
+    "[2][P] 0x1020 Receiver.dll+0020 | C:\\src\\Foo::ProcessEvent.cpp:4 void Sink::ProcessEvent(void*) | params\n"
+    "[3][P] 0x2010 Caller.dll+0010 | C:\\src\\Sink::ProcessEvent.cpp:4\n"
+    "REGISTERS:\n");
+  assert(parsed.probable_frames.size() == 3);
+  assert(parsed.probable_frames[0].address == 0x1010);
+  assert(parsed.probable_frames[0].function == "RE::TESForm::As<RE::Weapon,void>");
+  assert(parsed.probable_frames[1].function == "Sink::ProcessEvent");
+  assert(parsed.probable_frames[2].function.empty());
+  const auto spaced = ParseCrashLoggerFrameSignalsAscii(
+    "PROBABLE CALL STACK:\n[0] 0x1234 R.dll+0010 | void RE::TESForm::As<class RE::Ammo, void>(void)\n");
+  assert(spaced.probable_frames.front().function == "RE::TESForm::As<class RE::Ammo, void>");
+  bool ambiguous = false;
+  ParseCrashLoggerObjectRefsAscii("REGISTERS:\n\tRCX 0x100 (SpellItem*) (\"Skyrim.esm\")\n"
+                                 "\tRDX 0x200 (SpellItem*) (\"Origin.esl\")\n", &ambiguous);
+  assert(ambiguous);
+  ParseCrashLoggerObjectRefsAscii("REGISTERS:\n\tRDX 0x200 (SpellItem*) (\"Origin.esl\")\n"
+                                 "\t\tModified by: Origin.esl -> Patch.esp\n", &ambiguous);
+  assert(ambiguous);
+  ParseCrashLoggerObjectRefsAscii("REGISTERS:\n\tRDX 0x200 (SpellItem*) (\"Origin.esl\")\n", &ambiguous);
+  assert(!ambiguous);
+  assert(NullReadBaseAscii("cmp byte ptr [rcx+0x1A], 0x29 | code", 26) == "rcx");
+  assert(NullReadBaseAscii("mov rcx, [rax+0x10]", 16) == "rax");
+  assert(NullReadBaseAscii("mov rcx, [rax+0x10]", 17).empty());
+  assert(NullReadBaseAscii("mov [rcx+0x10], rax", 16).empty());
+  assert(NullReadBaseAscii("mov rcx, [rax+rdx+0x10]", 16).empty());
+  const auto assets = ParseRegisterAssetsAscii(
+    "REGISTERS:\nRBP 0x100 (char*) \"Example.pex\"\n"
+    "RSI 0x200 (BSTriShape*) \"S\" (\"FX/Whirl.nif\")\n"
+    "  File: \"fx\\whirl.nif\"\n  EffectTexture[Source]: \"textures\\FX\\Whirl.dds\"\n"
+    "  File: \"..\\bad.nif\"\n  File: \"C:\\Users\\Private.nif\"\n  File: \"\\\\server\\bad.nif\"\n"
+    "  File: \"Scripts\\.. \\bad.pex\"\n  File: \"file:stream.pex\"\n"
+    "STACK:\nRDX 0x400 \"ignored.pex\"\n");
+  assert(assets.size() == 3 && assets.front().path == "scripts\\Example.pex");
+  assert(assets[1].location == "RSI" && assets[1].path == "meshes\\FX\\Whirl.nif");
+  assert(assets[2].path == "textures\\FX\\Whirl.dds");
+  const auto repeated = ParseRegisterAssetsAscii(
+    "REGISTERS:\nRAX 0x100 (BSFadeNode*) \"FX/Whirl.nif\"\nRSI 0x200 (BSTriShape*) \"FX/Whirl.nif\"\n");
+  assert(repeated.size() == 2 && repeated[0].location == "RAX" && repeated[1].location == "RSI");
+  const auto data = ParseRegisterAssetsAscii(
+    "REGISTERS:\nRDX 0x200 \"Data\\meshes\\a.nif\"\n  Texture: \"Data\\textures\\a.dds\"\n");
+  assert(data.size() == 2 && data[0].path == "meshes\\a.nif" && data[1].path == "textures\\a.dds");
+}
+
 int main()
 {
+  TestMatchedFrameInputs();
+  Test_ProcessHeadersAndMergedReports();
   Test_ExtractEspRefs_LongHostileLinesStayLinear();
   Test_ThreadDumpProgress_TruncatedAndComplete();
   Test_CrashLoggerLocationContradictsDumpFault();

@@ -55,6 +55,8 @@ internal sealed partial class AnalysisSummary
     public required bool IsHangLike { get; init; }
     public required bool IsSnapshotLike { get; init; }
     public DumpIdentityContract DumpIdentity { get; init; } = DumpIdentityContract.Invalid;
+    public required AnalysisFiles Files { get; init; }
+    public required AnalysisInputs Inputs { get; init; }
     public bool PathRedactionApplied { get; init; }
     public bool IsFilteredCleanExit { get; init; }
     // ADR-0022: a crash right after the player asked the game to close: an
@@ -72,7 +74,6 @@ internal sealed partial class AnalysisSummary
         QuickAnswer is { IsFreezeKind: true, Case: not "none" } quickAnswer &&
         (string.IsNullOrWhiteSpace(quickAnswer.SuspectFile) || quickAnswer.Case == "gpu_driver");
 
-    public required IReadOnlyList<SuspectItem> Suspects { get; init; }
     public required IReadOnlyList<string> Recommendations { get; init; }
     // The analyzer's group and tag id for each entry of Recommendations (same
     // order); empty in summaries written before recommendation_classes.
@@ -88,8 +89,18 @@ internal sealed partial class AnalysisSummary
     public required IReadOnlyList<ActionableCandidateItem> ActionableCandidates { get; init; }
     public required TriageReview Triage { get; set; }
     public int HistoryCorrelationCount { get; init; }
+    public bool RepeatedWaitOnly { get; init; }
+    internal string FreezeGroupKey { get; init; } = string.Empty;
+    internal ulong FreezeCaptureUnix { get; init; }
+    internal bool FreezeHistoryPending { get; init; }
+    internal string FreezeHistoryFingerprint { get; init; } = string.Empty;
     public bool HasRecaptureEvaluation { get; init; }
     public bool RecaptureTriggered { get; init; }
+    public string RecaptureStatus { get; init; } = string.Empty;
+    public string RecaptureStatusReason { get; init; } = string.Empty;
+    public bool RecaptureWritten { get; init; }
+    public string RecaptureDump { get; init; } = string.Empty;
+    public int RecaptureWriteError { get; init; }
     public string RecaptureKind { get; init; } = string.Empty;
     public string RecaptureTargetProfile { get; init; } = string.Empty;
     public int RecaptureEscalationLevel { get; init; }
@@ -100,11 +111,13 @@ internal sealed partial class AnalysisSummary
     // The paired log may be another crash's (crash_logger.pairing.ambiguous): its
     // refs stay a low clue and name no culprit, as in the analyzer.
     public bool CrashLoggerPairingAmbiguous { get; init; }
+    public bool CrashLoggerProcessMismatch { get; init; }
+    public bool CrashLoggerEvidenceExcluded { get; init; }
     // The most relevant ref that can name a culprit plugin (not a cell or worldspace),
     // none from an ambiguous pairing (the analyzer's FirstCulpritObjectRef).
-    public CrashLoggerRefItem? CulpritRef =>
-        CrashLoggerPairingAmbiguous ? null : CrashLoggerRefs.FirstOrDefault(r => !r.IsLocation);
+    public CrashLoggerRefItem? CulpritRef { get; init; }
     public string CrashLoggerLogPath { get; init; } = string.Empty;
+    public string CrashLoggerLogSha256 { get; init; } = string.Empty;
     public string SecondFaultDumpFilename { get; init; } = string.Empty;
     public string CrashLoggerDirectFaultModule { get; init; } = string.Empty;
     public string CrashLoggerFirstActionableProbableModule { get; init; } = string.Empty;
@@ -140,28 +153,35 @@ internal sealed partial class AnalysisSummary
             ? modalNode
             : default;
 
-        var suspects = ParseSuspects(root);
+        var rawSuspects = ParseSuspects(root);
 
-        var crashLoggerNode = root.TryGetProperty("crash_logger", out var clNode) ? clNode : default;
+        var crashLogger = root.TryGetProperty("crash_logger", out var clNode) ? clNode : default;
+        var pairingNode = crashLogger.ValueKind == JsonValueKind.Object &&
+                          crashLogger.TryGetProperty("pairing", out var pairing) ? pairing : default;
+        // Older summaries can have both process IDs without the mismatch flag.
+        // Retain the exclusion itself, but don't offer this log, its frames or
+        // its references as part of the selected incident.
+        var dumpPid = ReadUInt64(root, "pid");
+        var logPid = ReadUInt64(crashLogger, "process_id");
+        var crashLoggerProcessMismatch = ReadBool(pairingNode, "process_mismatch") ||
+            (dumpPid != 0 && logPid != 0 && dumpPid != logPid);
+        var crashLoggerEvidenceExcluded = crashLoggerProcessMismatch ||
+            ReadBool(pairingNode, "conflicting_reports") || ReadBool(pairingNode, "evidence_excluded");
+        var crashLoggerPairingAmbiguous = crashLoggerEvidenceExcluded || ReadBool(pairingNode, "ambiguous");
+        var crashLoggerNode = crashLoggerEvidenceExcluded ? default : crashLogger;
         var hasCrashLoggerFrameEligibilityMetadata =
             crashLoggerNode.ValueKind == JsonValueKind.Object &&
             (crashLoggerNode.TryGetProperty("direct_fault_eligible", out _) ||
              crashLoggerNode.TryGetProperty("first_actionable_probable_eligible", out _) ||
              crashLoggerNode.TryGetProperty("probable_streak_eligible", out _));
-        var crashLoggerRefs = ParseObjectArray(crashLoggerNode, "object_refs", item => new CrashLoggerRefItem(
-            ReadString(item, "esp_name"),
+        var rawRefs = ParseObjectArray(crashLoggerNode, "object_refs", item => new CrashLoggerRefItem(
+            ReadString(item, "esp_name").Trim(),
             ReadString(item, "best_object_type"),
             ReadString(item, "best_location"),
             ReadString(item, "object_name"),
             ReadString(item, "form_id"),
             ReadInt32(item, "ref_count"),
             ReadInt32(item, "relevance_score")));
-        var pairingNode = crashLoggerNode.ValueKind == JsonValueKind.Object &&
-                          crashLoggerNode.TryGetProperty("pairing", out var pairing) &&
-                          pairing.ValueKind == JsonValueKind.Object
-            ? pairing
-            : default;
-        var crashLoggerPairingAmbiguous = ReadBool(pairingNode, "ambiguous");
 
         var recommendations = ParseStringArray(root, "recommendations");
         var recommendationClasses = ParseRecommendationClasses(root);
@@ -172,7 +192,7 @@ internal sealed partial class AnalysisSummary
             ReadString(item, "title"),
             ReadString(item, "details")));
 
-        var actionableCandidates = ParseActionableCandidates(root);
+        var rawCandidates = ParseActionableCandidates(root);
 
         var resourceItems = ParseResources(root);
 
@@ -195,6 +215,38 @@ internal sealed partial class AnalysisSummary
         var isHangLike = ReadBool(analysis, "is_hang_like");
         var isSlowShutdown = ReadBool(analysis, "is_slow_shutdown");
         var hasFreezeQuickAnswer = quickAnswer?.IsFreezeKind == true;
+        // New analyses count episodes at a specific wait site. Fall back to
+        // the legacy bucket only for reports without the recurrence field.
+        JsonElement recurrence = default;
+        var correlationCount = hasFreezeQuickAnswer && freezeAnalysis.ValueKind == JsonValueKind.Object &&
+                               freezeAnalysis.TryGetProperty("recurrence", out recurrence)
+            ? ReadInt32(recurrence, "occurrences")
+            : root.TryGetProperty("history_correlation", out var history) ? ReadInt32(history, "count") : 0;
+        var cleanExit = ReadBool(analysis, "is_filtered_clean_exit") && ReadBool(cleanExitEvidence, "validated");
+        var processExit = ReadBool(analysis, "is_process_exit_crash");
+        var hasRows = root.TryGetProperty("candidate_rows", out var rows);
+        var candidateRows = ParseCandidateRows(rows, rawCandidates, rawRefs, rawSuspects, quickAnswer, cleanExit || processExit);
+        // The short answer and its guidance follow the first eligible row. A
+        // later actionable group or ESP must not displace a selected module.
+        var primary = candidateRows.FirstOrDefault(row => row.Kind != "stack_context" &&
+            !(crashLoggerPairingAmbiguous && row.Kind == "object_ref"));
+        var actionableCandidates = primary?.Actionable is null
+            ? Array.Empty<ActionableCandidateItem>()
+            : candidateRows.Select(row => row.Actionable).OfType<ActionableCandidateItem>().ToArray();
+        var suspects = candidateRows.Where(row => row.Kind == "suspect").Select(row => row.Stack!).ToArray();
+        // Older summaries also use references as supporting context alongside
+        // actionable candidates. An explicit selection supersedes that fallback.
+        var crashLoggerRefs = !hasRows && actionableCandidates.Length > 0
+            ? rawRefs.Where(r => r.EspName.Length > 0).ToArray()
+            : candidateRows.Select(row => CandidateReference(row, rawRefs)).OfType<CrashLoggerRefItem>().ToArray();
+        var supportsAction = actionableCandidates.Any(c => c.SupportingFamilies.Contains("crash_logger_object_ref"));
+        var culpritRef = crashLoggerPairingAmbiguous || primary?.Kind == "suspect" ||
+            (hasRows && primary?.Actionable is not null && !supportsAction)
+            ? null : crashLoggerRefs.FirstOrDefault(r => !r.IsLocation);
+        var faultLocation = ReadString(exception, "module_plus_offset");
+        var faultMod = ReadString(exception, "inferred_mod_name");
+        if (hasRows && primary?.MatchesFault(faultMod, faultLocation) != true)
+            faultMod = string.Empty;
 
         return new AnalysisSummary
         {
@@ -203,24 +255,31 @@ internal sealed partial class AnalysisSummary
             AnalyzerBuild = ReadString(root, "analyzer_build"),
             QuickAnswer = quickAnswer,
             CrashBucketKey = ReadString(root, "crash_bucket_key"),
-            ModulePlusOffset = ReadString(exception, "module_plus_offset"),
+            ModulePlusOffset = faultLocation,
             InferredModName = FirstNonEmpty(
-                (crashLoggerPairingAmbiguous ? null : crashLoggerRefs.FirstOrDefault(r => !r.IsLocation)?.EspName) ?? string.Empty,
-                ReadString(exception, "inferred_mod_name"),
-                hasFreezeQuickAnswer ? string.Empty : suspects.FirstOrDefault()?.Module ?? string.Empty),
+                culpritRef?.EspName ?? string.Empty,
+                faultMod,
+                !hasFreezeQuickAnswer && primary?.Kind == "suspect" ? primary.Stack!.Module : string.Empty),
             IsCrashLike = isCrashLike,
             IsHangLike = isHangLike,
             IsSnapshotLike = ReadBool(analysis, "is_snapshot_like"),
             DumpIdentity = DumpIdentityContract.FromJson(root),
+            Files = AnalysisFiles.Parse(root, summaryPath),
+            Inputs = new AnalysisInputs(root),
             PathRedactionApplied = ParsePathRedactionApplied(root),
             SaveLoadHistoryFingerprint = root.TryGetProperty("save_load", out var saveLoadNode)
                 ? ReadString(saveLoadNode, "history_fingerprint")
                 : string.Empty,
-            IsFilteredCleanExit = ReadBool(analysis, "is_filtered_clean_exit") &&
-                                  ReadBool(cleanExitEvidence, "validated"),
+            IsFilteredCleanExit = cleanExit,
             IsForcedClose = ReadBool(analysis, "is_forced_close"),
-            IsProcessExitCrash = ReadBool(analysis, "is_process_exit_crash"),
+            IsProcessExitCrash = processExit,
             IsSlowShutdown = isSlowShutdown,
+            HasExplicitCandidateRows = hasRows,
+            CandidateRows = candidateRows,
+            SelectedFreezeModule = primary?.Kind == "freeze_module" ? quickAnswer : null,
+            RawActionableCandidates = rawCandidates,
+            RawSuspects = rawSuspects,
+            RawCrashLoggerRefs = rawRefs,
             Suspects = suspects,
             Recommendations = recommendations,
             RecommendationClasses = recommendationClasses.Count == recommendations.Count
@@ -233,8 +292,12 @@ internal sealed partial class AnalysisSummary
             EvidenceItems = evidenceItems,
             ActionableCandidates = actionableCandidates,
             CrashLoggerRefs = crashLoggerRefs,
+            CulpritRef = culpritRef,
             CrashLoggerPairingAmbiguous = crashLoggerPairingAmbiguous,
+            CrashLoggerProcessMismatch = crashLoggerProcessMismatch,
+            CrashLoggerEvidenceExcluded = crashLoggerEvidenceExcluded,
             CrashLoggerLogPath = ReadString(crashLoggerNode, "log_path"),
+            CrashLoggerLogSha256 = ReadString(crashLoggerNode, "log_sha256"),
             SecondFaultDumpFilename = ReadString(secondFaultElement, "dump_filename"),
             CrashLoggerDirectFaultModule = ReadString(crashLoggerNode, "direct_fault_module"),
             CrashLoggerFirstActionableProbableModule = ReadString(crashLoggerNode, "first_actionable_probable_module"),
@@ -247,10 +310,12 @@ internal sealed partial class AnalysisSummary
             CrashLoggerFrameSignalStrength = ReadInt32(crashLoggerNode, "frame_signal_strength"),
             ResourceItems = resourceItems,
             Triage = ParseTriage(triageElement),
-            HistoryCorrelationCount = root.TryGetProperty("history_correlation", out var histCorr)
-                && histCorr.ValueKind == JsonValueKind.Object
-                && histCorr.TryGetProperty("count", out var countNode)
-                && countNode.TryGetInt32(out var hcCount) ? hcCount : 0,
+            HistoryCorrelationCount = correlationCount,
+            RepeatedWaitOnly = ReadString(recurrence, "match") == "wait_site",
+            FreezeHistoryPending = ReadBool(freezeAnalysis, "history_pending"),
+            FreezeGroupKey = ReadString(recurrence, "key"),
+            FreezeCaptureUnix = ReadUInt64(recurrence, "capture_unix"),
+            FreezeHistoryFingerprint = ReadString(recurrence, "history_fingerprint"),
             TroubleshootingTitle = tsElement.ValueKind != JsonValueKind.Undefined
                 ? ReadString(tsElement, "title") : string.Empty,
             TroubleshootingSteps = tsElement.ValueKind != JsonValueKind.Undefined
@@ -258,6 +323,11 @@ internal sealed partial class AnalysisSummary
                 : new List<string>(),
             HasRecaptureEvaluation = recaptureElement.ValueKind != JsonValueKind.Undefined,
             RecaptureTriggered = ReadBool(recaptureElement, "triggered"),
+            RecaptureStatus = ReadString(recaptureElement, "status"),
+            RecaptureStatusReason = ReadString(recaptureElement, "status_reason"),
+            RecaptureWritten = ReadBool(recaptureElement, "written"),
+            RecaptureDump = ReadString(recaptureElement, "dump"),
+            RecaptureWriteError = ReadInt32(recaptureElement, "win32_error"),
             RecaptureKind = ReadString(recaptureElement, "kind"),
             RecaptureTargetProfile = ReadString(recaptureElement, "target_profile"),
             RecaptureEscalationLevel = ReadInt32(recaptureElement, "escalation_level"),
@@ -354,6 +424,8 @@ internal sealed partial class AnalysisSummary
             !root.TryGetProperty(propertyName, out var node) ||
             node.ValueKind != JsonValueKind.Array)
             return result;
+        // candidate_rows uses the original array positions. Even malformed
+        // entries must keep a slot here. Their blank data is skipped later.
         foreach (var item in node.EnumerateArray())
             result.Add(mapper(item));
         return result;
@@ -372,6 +444,10 @@ internal sealed partial class AnalysisSummary
         return child.ValueKind == JsonValueKind.True ||
                (child.ValueKind == JsonValueKind.Number && child.TryGetInt32(out var n) && n != 0);
     }
+
+    private static ulong ReadUInt64(JsonElement node, string name) =>
+        node.ValueKind == JsonValueKind.Object && node.TryGetProperty(name, out var child) &&
+        child.ValueKind == JsonValueKind.Number && child.TryGetUInt64(out var id) ? id : 0;
 
     private static int ReadInt32(JsonElement node, string name)
     {
@@ -411,9 +487,11 @@ public sealed record QuickAnswerItem(
     string Action,
     string WhyNotCertain,
     // What the faulting instruction did (ADR-0019); empty when not decoded.
-    string HowItCrashed)
+    string HowItCrashed,
+    string ContextNote = "")
 {
     public bool IsFreezeKind => Kind is "freeze" or "loading";
+    public bool HasInputOrigin => Kind == "crash" && Case is "event_caller" or "spell_source" or "casting_spell" or "effect_mesh" or "script_source";
     public bool HasFreezeModuleCause =>
         IsFreezeKind && Case != "gpu_driver" && !string.IsNullOrWhiteSpace(SuspectFile);
 
@@ -423,7 +501,17 @@ public sealed record QuickAnswerItem(
         : Headline + " — " + LikelihoodText;
 }
 public sealed record EvidenceViewItem(string Confidence, string Title, string Details);
-public sealed record ResourceViewItem(string Kind, string Path, string Providers, string Conflict);
+public sealed record ResourceViewItem(string Kind, string Path, string Providers, string Conflict)
+{
+    public string Archives { get; init; } = "";
+
+    public string ProviderText(bool korean)
+    {
+        if (Archives.Length == 0) return Providers;
+        var prefix = Providers == "-" ? "" : Providers + " · ";
+        return prefix + (korean ? "분석 시점의 BSA: " : "BSA at analysis time: ") + Archives;
+    }
+}
 public sealed record RecommendationGroupItem(string Title, IReadOnlyList<string> Items);
 // Group: "immediate", "verify" or "recapture"; Kind: the leading tag's id
 // ("known_cause", "actionable_candidate", ...) or empty.
@@ -446,7 +534,10 @@ public sealed record ActionableCandidateItem(
     // written before it (they are re-analyzed, NeedsReanalysisFor).
     bool StandaloneCallstack,
     IReadOnlyList<string> SupportingFamilies,
-    IReadOnlyList<string> ConflictingFamilies);
+    IReadOnlyList<string> ConflictingFamilies)
+{
+    public string Label => AnalysisSummary.FirstNonEmpty(PrimaryIdentifier, DisplayName, PluginName, ModName, ModuleFilename);
+}
 public sealed record TriageReview
 {
     public const string UnreviewedStatus = "unreviewed";
@@ -466,9 +557,16 @@ public sealed record CrashLoggerRefItem(
     string EspName, string ObjectType, string Location,
     string ObjectName, string FormId, int RefCount, int RelevanceScore)
 {
-    // A cell or worldspace only says where the player was; like the native
-    // analyzer, never present the plugin defining it as the culprit.
-    public bool IsLocation =>
-        ObjectType.Contains("TESObjectCELL", StringComparison.OrdinalIgnoreCase) ||
-        ObjectType.Contains("TESWorldSpace", StringComparison.OrdinalIgnoreCase);
+    // Keep in step with CrashLoggerParseObjects::IsLocationObjectTypeAscii.
+    public bool IsLocation
+    {
+        get
+        {
+            var type = ObjectType.Trim().TrimEnd('*', ' ');
+            return type.Contains("TESObjectCELL", StringComparison.OrdinalIgnoreCase) ||
+                   type.Contains("TESWorldSpace", StringComparison.OrdinalIgnoreCase) ||
+                   type.Equals("BGSLocation", StringComparison.OrdinalIgnoreCase) ||
+                   type.Equals("TESRegion", StringComparison.OrdinalIgnoreCase);
+        }
+    }
 }

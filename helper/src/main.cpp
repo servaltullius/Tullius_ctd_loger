@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "SkyrimDiagHelperProgress.h"
 
 #include <cstdint>
 #include <cwchar>
@@ -111,10 +112,14 @@ static int RunHelper(int argc, wchar_t** argv)
     return 4;
   }
 
+  skydiag::progress::Publisher progressChannel(proc.pid);
   // The session's start time tells the kept session logs apart.
   skydiag::helper::internal::SetHelperSessionLogMarker(
     L"Attached to pid=" + std::to_wstring(proc.pid) + L" at " + SessionStartTimeText());
   skydiag::helper::internal::StartHelperLogSession(outBase);
+  if (!progressChannel.Available()) {
+    AppendLogLine(outBase, L"Helper progress reporting unavailable. Capture remains enabled.");
+  }
   std::wcout << L"[SkyrimDiagHelper] Attached to pid=" << proc.pid << L", output=" << outBase.wstring() << L"\n";
   if (!configWarning.empty()) {
     AppendLogLine(outBase, L"Config warning: " + configWarning);
@@ -163,14 +168,8 @@ static int RunHelper(int argc, wchar_t** argv)
     }
   }
 
-  const bool grassCacheMode = skydiag::helper::internal::DetectGrassCacheMode(cfg, proc, outBase);
-
-  if (grassCacheMode) {
-    ApplyRetentionFromConfig(cfg, outBase);
-    skydiag::helper::internal::RunGrassCacheLoop(proc, outBase);
-  } else {
-    ApplyRetentionFromConfig(cfg, outBase);
-
+  ApplyRetentionFromConfig(cfg, outBase);
+  if (!skydiag::helper::internal::WaitForGrassCacheExit(cfg, proc, outBase)) {
     skydiag::helper::LoadStats loadStats;
     std::uint32_t adaptiveLoadingThresholdSec = cfg.hangThresholdLoadingSec;
     const auto loadStatsPath = outBase / L"SkyrimDiag_LoadStats.json";
@@ -223,6 +222,7 @@ static int RunHelper(int argc, wchar_t** argv)
       &adaptiveLoadingThresholdSec,
       attachNowQpc,
       &loopState);
+    skydiag::progress::Publish(skydiag::progress::Stage::Shutdown);
     skydiag::helper::internal::DisplayChanges().Stop();
     skydiag::helper::internal::ShutdownLoopState(cfg, proc, outBase, &loopState);
   }

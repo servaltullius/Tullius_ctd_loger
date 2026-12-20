@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -50,6 +51,44 @@ std::string NormalizeStoredCandidateKey(std::string_view value)
   return key;
 }
 
+// Filesystem timestamps distinguish cache generations, not crash events.
+// Recognize only the persisted SHA256.size.FILETIME shape. Short legacy
+// identities remain opaque and are never matched by prefix.
+bool IsContentKey(std::string_view key)
+{
+  if (key.size() != 98 || key[64] != '.' || key[81] != '.') return false;
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    if (i != 64 && i != 81 && !std::isxdigit(static_cast<unsigned char>(key[i]))) return false;
+  }
+  return true;
+}
+
+bool SameContent(std::string_view a, std::string_view b)
+{
+  return !a.empty() && (a == b || (IsContentKey(a) && IsContentKey(b) && a.substr(0, 81) == b.substr(0, 81)));
+}
+
+bool IncludesDump(const CrashHistoryEntry& row, std::string_view identity)
+{
+  return SameContent(row.dump_identity_key, identity) ||
+    std::any_of(row.related_dump_keys.begin(), row.related_dump_keys.end(),
+      [&](const auto& key) { return SameContent(key, identity); });
+}
+
+void KeepRelatedDump(CrashHistoryEntry& row, const std::string& key)
+{
+  // One original plus at most a richer and a full recapture. Keep enough
+  // aliases for reanalysis of a copy with no accompanying manifest.
+  if (row.related_dump_keys.size() < 2 && IsContentKey(key) && !IncludesDump(row, key)) {
+    row.related_dump_keys.push_back(key);
+  }
+}
+
+bool SameIncident(const CrashHistoryEntry& row, std::string_view rootId, bool recapture)
+{
+  return !rootId.empty() && row.root_incident_id == rootId && (row.is_recapture || recapture);
+}
+
 void UpsertHistoryEntry(std::vector<CrashHistoryEntry>* entries, CrashHistoryEntry entry)
 {
   // Old writers emitted an exception code with three empty fields, or a
@@ -65,32 +104,69 @@ void UpsertHistoryEntry(std::vector<CrashHistoryEntry>* entries, CrashHistoryEnt
   }
 
   const auto dumpKey = NormalizeStoredCandidateKey(entry.dump_file);
-  const auto existing = std::find_if(entries->begin(), entries->end(), [&](const CrashHistoryEntry& row) {
-    if (!entry.dump_identity_key.empty()) {
-      return !row.dump_identity_key.empty() &&
-        row.dump_identity_key == entry.dump_identity_key;
+  auto matches = [&](const CrashHistoryEntry& row) {
+    if (entry.dump_identity_key.empty()) {
+      return row.dump_identity_key.empty() && NormalizeStoredCandidateKey(row.dump_file) == dumpKey;
     }
-    return row.dump_identity_key.empty() &&
-      NormalizeStoredCandidateKey(row.dump_file) == dumpKey;
-  });
+    return IncludesDump(row, entry.dump_identity_key) ||
+      SameIncident(row, entry.root_incident_id, entry.is_recapture);
+  };
+  const auto existing = std::find_if(entries->begin(), entries->end(), matches);
   if (existing == entries->end()) {
     entries->push_back(std::move(entry));
     return;
   }
 
-  // Reanalysis refreshes the diagnosis for the same incident without turning it
-  // into a second crash. Keep the original observation time and list position.
-  if (!existing->timestamp_utc.empty()) {
-    entry.timestamp_utc = existing->timestamp_utc;
+  // Keep the first observation and list position. Prefer a recapture's
+  // diagnosis even when the original happens to be opened last.
+  const auto firstSeen = existing->timestamp_utc;
+  auto merge = [&](const CrashHistoryEntry& row) {
+    if (row.is_recapture && !entry.is_recapture && !SameContent(row.dump_identity_key, entry.dump_identity_key)) {
+      auto richer = row;
+      KeepRelatedDump(richer, entry.dump_identity_key);
+      for (const auto& key : entry.related_dump_keys) KeepRelatedDump(richer, key);
+      entry = std::move(richer);
+    } else {
+      // Do not rename the recorded capture to a later copy or churn the
+      // saved-load fingerprint when only the file time changed.
+      if (SameContent(row.dump_identity_key, entry.dump_identity_key) && entry.bucket_key == row.bucket_key) {
+        if (entry.matched_module_builds.empty()) entry.matched_module_builds = row.matched_module_builds;
+        if (entry.captured_plugin_dlls.empty()) entry.captured_plugin_dlls = row.captured_plugin_dlls;
+      }
+      if (SameContent(row.dump_identity_key, entry.dump_identity_key) &&
+          (!row.root_incident_id.empty() || entry.root_incident_id.empty())) {
+        entry.dump_file = row.dump_file;
+        entry.dump_identity_key = row.dump_identity_key;
+      }
+      if (entry.root_incident_id.empty()) {
+        entry.root_incident_id = row.root_incident_id;
+        entry.is_recapture = row.is_recapture;
+      }
+      KeepRelatedDump(entry, row.dump_identity_key);
+      for (const auto& key : row.related_dump_keys) KeepRelatedDump(entry, key);
+    }
+  };
+  merge(*existing);
+  // A previously unbound copy can acquire a manifest later, linking two
+  // old rows. Collapse them in one pass when the link becomes available.
+  if (!entry.root_incident_id.empty()) {
+    entries->erase(std::remove_if(std::next(existing), entries->end(), [&](const CrashHistoryEntry& row) {
+      if (!matches(row) && !IncludesDump(entry, row.dump_identity_key)) return false;
+      merge(row);
+      return true;
+    }), entries->end());
   }
+  if (!firstSeen.empty()) entry.timestamp_utc = firstSeen;
   *existing = std::move(entry);
 }
 
 // The rows RemoveEntriesForDumpFile removes for a dump (dumpKey normalized).
-bool IsEntryForDump(const CrashHistoryEntry& row, std::string_view dumpKey, std::string_view dumpIdentityKey)
+bool IsEntryForDump(const CrashHistoryEntry& row, std::string_view dumpKey, std::string_view dumpIdentityKey,
+  std::string_view rootId, bool recapture)
 {
+  if (SameIncident(row, rootId, recapture)) return true;
   if (!dumpIdentityKey.empty() && !row.dump_identity_key.empty()) {
-    return row.dump_identity_key == dumpIdentityKey;
+    return IncludesDump(row, dumpIdentityKey);
   }
   // Legacy rows have no identity. Exclude same-basename legacy evidence
   // conservatively for current-incident correlation, but never merge it
@@ -169,6 +245,15 @@ CrashHistoryLoad CrashHistory::Load(const std::filesystem::path& path)
       row.timestamp_utc = JsonValueOr(e, "timestamp_utc", std::string{});
       row.dump_file = JsonValueOr(e, "dump_file", std::string{});
       row.dump_identity_key = JsonValueOr(e, "dump_identity_key", std::string{});
+      row.freeze_group_key = JsonValueOr(e, "freeze_group_key", std::string{});
+      row.freeze_episode_key = JsonValueOr(e, "freeze_episode_key", std::string{});
+      row.root_incident_id = JsonValueOr(e, "root_incident_id", std::string{});
+      row.is_recapture = !row.root_incident_id.empty() && JsonValueOr(e, "is_recapture", false);
+      if (const auto keys = e.find("related_dump_keys"); keys != e.end() && keys->is_array()) {
+        for (const auto& key : *keys) {
+          if (key.is_string()) KeepRelatedDump(row, key.get_ref<const std::string&>());
+        }
+      }
       row.bucket_key = JsonValueOr(e, "bucket_key", std::string{});
       row.top_suspect = JsonValueOr(e, "top_suspect", std::string{});
       row.confidence = JsonValueOr(e, "confidence", std::string{});
@@ -182,6 +267,33 @@ CrashHistoryLoad CrashHistory::Load(const std::filesystem::path& path)
         for (const auto& s : e["all_suspects"]) {
           if (s.is_string()) {
             row.all_suspects.push_back(s.get<std::string>());
+          }
+        }
+      }
+      if (e.contains("captured_plugin_dlls") && e["captured_plugin_dlls"].is_array() &&
+          e["captured_plugin_dlls"].size() <= 1024) {
+        for (const auto& item : e["captured_plugin_dlls"]) {
+          if (!item.is_string()) {
+            row.captured_plugin_dlls.clear();
+            break;
+          }
+          const auto name = item.get<std::string>();
+          if (!name.ends_with(".dll") || name.size() > 255 || name.find_first_of("/\\:") != name.npos) {
+            row.captured_plugin_dlls.clear();
+            break;
+          }
+          row.captured_plugin_dlls.push_back(name);
+        }
+      }
+      if (e.contains("matched_module_builds") && e["matched_module_builds"].is_array()) {
+        for (const auto& build : e["matched_module_builds"]) {
+          if (row.matched_module_builds.size() >= 32) break;
+          if (!build.is_object()) continue;
+          const auto name = JsonValueOr(build, "filename", std::string{});
+          const auto stamp = JsonValueOr(build, "timestamp", std::uint32_t{});
+          const auto size = JsonValueOr(build, "image_size", std::uint64_t{});
+          if (name.ends_with(".dll") && name.size() <= 255 && name.find_first_of("/\\:") == name.npos && stamp && size) {
+            row.matched_module_builds.push_back({ name, stamp, size });
           }
         }
       }
@@ -226,6 +338,19 @@ bool CrashHistory::SaveToFile(const std::filesystem::path& path) const
         { "all_suspects", e.all_suspects },
         { "candidate_keys", e.candidate_keys },
       };
+      if (!e.captured_plugin_dlls.empty()) row["captured_plugin_dlls"] = e.captured_plugin_dlls;
+      for (const auto& build : e.matched_module_builds) {
+        row["matched_module_builds"].push_back({
+          { "filename", build.filename }, { "timestamp", build.timestamp }, { "image_size", build.image_size }
+        });
+      }
+      if (!e.freeze_group_key.empty()) row["freeze_group_key"] = e.freeze_group_key;
+      if (!e.freeze_episode_key.empty()) row["freeze_episode_key"] = e.freeze_episode_key;
+      if (!e.root_incident_id.empty()) {
+        row["root_incident_id"] = e.root_incident_id;
+        row["is_recapture"] = e.is_recapture;
+      }
+      if (!e.related_dump_keys.empty()) row["related_dump_keys"] = e.related_dump_keys;
       // ADR-0025: only a crash while loading a save has the loading fields.
       if (e.capture_unix != 0u) {
         row["capture_unix"] = e.capture_unix;
@@ -303,9 +428,56 @@ void CrashHistory::AddEntry(CrashHistoryEntry entry)
   }
 }
 
+std::vector<ModuleComparison> CrashHistory::ComparePreviousModules(const CrashHistoryEntry& current) const
+{
+  if (current.bucket_key.empty() || !current.capture_unix || current.dump_identity_key.empty() ||
+      (current.matched_module_builds.empty() && current.captured_plugin_dlls.empty())) return {};
+  const CrashHistoryEntry* previous = nullptr;
+  bool tied = false;
+  for (const auto& row : m_entries) {
+    if (row.bucket_key != current.bucket_key || row.dump_identity_key.empty() ||
+        !row.capture_unix || row.capture_unix >= current.capture_unix ||
+        IncludesDump(row, current.dump_identity_key) ||
+        (!current.root_incident_id.empty() && row.root_incident_id == current.root_incident_id)) continue;
+    if (!previous || previous->capture_unix < row.capture_unix) {
+      previous = &row;
+      tied = false;
+    } else if (previous->capture_unix == row.capture_unix) {
+      tied = true;
+    }
+  }
+  if (!previous || tied) return {};
+  std::vector<ModuleComparison> result;
+  for (const auto& build : current.matched_module_builds) {
+    for (const auto& old : previous->matched_module_builds) {
+      if (old.filename != build.filename) continue;
+      result.push_back({ build.filename, old != build });
+      break;
+    }
+  }
+  // A short stack cannot prove that a DLL was absent. Compare the loaded
+  // SKSE plugin inventories and restrict output to the observed paths.
+  if (!previous->captured_plugin_dlls.empty() && !current.captured_plugin_dlls.empty()) {
+    const auto changes = [&](const CrashHistoryEntry& from, const CrashHistoryEntry& to,
+                             ModuleComparison::Presence presence) {
+      for (const auto& mod : from.matched_module_builds) {
+        if (std::ranges::find(from.captured_plugin_dlls, mod.filename) != from.captured_plugin_dlls.end() &&
+            std::ranges::find(to.captured_plugin_dlls, mod.filename) == to.captured_plugin_dlls.end() &&
+            std::ranges::none_of(to.matched_module_builds, [&](const auto& entry) { return entry.filename == mod.filename; })) {
+          result.push_back({ mod.filename, false, presence });
+        }
+      }
+    };
+    changes(current, *previous, ModuleComparison::Presence::kAdded);
+    changes(*previous, current, ModuleComparison::Presence::kRemoved);
+  }
+  return result;
+}
+
 std::size_t CrashHistory::RemoveEntriesForDumpFile(
   std::string_view dumpFile,
-  std::string_view dumpIdentityKey)
+  std::string_view dumpIdentityKey,
+  std::string_view rootId, bool recapture)
 {
   const auto dumpKey = NormalizeStoredCandidateKey(dumpFile);
   if (dumpKey.empty() && dumpIdentityKey.empty()) {
@@ -314,7 +486,7 @@ std::size_t CrashHistory::RemoveEntriesForDumpFile(
   const auto oldSize = m_entries.size();
   m_entries.erase(
     std::remove_if(m_entries.begin(), m_entries.end(), [&](const CrashHistoryEntry& row) {
-      return IsEntryForDump(row, dumpKey, dumpIdentityKey);
+      return IsEntryForDump(row, dumpKey, dumpIdentityKey, rootId, recapture);
     }),
     m_entries.end());
   return oldSize - m_entries.size();
@@ -383,6 +555,74 @@ std::vector<ModuleStats> CrashHistory::GetModuleStats(std::size_t lastN) const
   return result;
 }
 
+FreezeRecurrence CrashHistory::GetFreezeRecurrence(const CrashHistoryEntry& current) const
+{
+  FreezeRecurrence result{};
+  if (current.freeze_group_key.empty() || current.capture_unix == 0 || current.dump_identity_key.empty()) {
+    return result;
+  }
+  result.key = current.freeze_group_key;
+  result.occurrences = 1;
+  result.capture_unix = current.capture_unix;
+  result.first_capture_unix = current.capture_unix;
+  // A capture can have both a helper incident and a heartbeat. Group by
+  // either, even when an intervening copy has lost its incident manifest.
+  std::vector<const CrashHistoryEntry*> rows{ &current };
+  std::uint64_t fingerprint = 0;
+  for (const auto& row : m_entries) {
+    if (row.freeze_group_key != result.key || row.dump_identity_key.empty() || row.is_recapture) continue;
+    if (IncludesDump(row, current.dump_identity_key)) {
+      // Upsert retained the verified binding when a copy lost its manifest.
+      if (current.root_incident_id.empty() && !row.root_incident_id.empty()) rows[0] = &row;
+      continue;
+    }
+    if (!row.capture_unix || row.capture_unix >= current.capture_unix) continue;
+    rows.push_back(&row);
+    // WinUI checks the same inputs before reusing a report. Neither a new
+    // capture in the future nor a different wait site can affect this count.
+    fingerprint += skydiag::hash::Fnv1a64(row.dump_identity_key + '\x1f' + row.root_incident_id +
+      '\x1f' + row.freeze_episode_key + '\x1f' + std::to_string(row.capture_unix));
+  }
+  char hex[17]{};
+  std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(fingerprint));
+  result.history_fingerprint = hex;
+  std::vector<std::size_t> parent(rows.size());
+  std::unordered_map<std::string, std::size_t> seen;
+  const auto root = [&](std::size_t i) {
+    while (parent[i] != i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    parent[i] = i;
+    const auto join = [&](std::string_view prefix, const std::string& key) {
+      if (key.empty()) return;
+      const auto [it, inserted] = seen.emplace(std::string(prefix) + key, i);
+      if (!inserted) parent[root(i)] = root(it->second);
+    };
+    join("incident:", rows[i]->root_incident_id);
+    join("heartbeat:", rows[i]->freeze_episode_key);
+  }
+  std::unordered_map<std::size_t, std::uint64_t> episodes;
+  for (std::size_t i = 1; i < rows.size(); ++i) {
+    if (root(i) == root(0)) {
+      result.first_capture_unix = (std::min)(result.first_capture_unix, rows[i]->capture_unix);
+      continue;
+    }
+    auto& earliest = episodes[root(i)];
+    const auto t = rows[i]->capture_unix;
+    if (!earliest || t < earliest) earliest = t;
+  }
+  result.occurrences += episodes.size();
+  for (const auto& episode : episodes) {
+    result.first_capture_unix = (std::min)(result.first_capture_unix, episode.second);
+    result.previous_capture_unix = (std::max)(result.previous_capture_unix, episode.second);
+  }
+  return result;
+}
+
 BucketStats CrashHistory::GetBucketStats(const std::string& bucketKey) const
 {
   BucketStats result{};
@@ -446,15 +686,19 @@ std::vector<BucketCandidateStats> CrashHistory::GetBucketCandidateStats(const st
   return result;
 }
 
-std::string CrashHistory::SaveLoadHistoryFingerprint(std::string_view excludeContentSha256) const
+std::string CrashHistory::SaveLoadHistoryFingerprint(std::string_view excludeContentSha256,
+  std::string_view rootId, bool recapture) const
 {
   std::uint64_t sum = 0;
   for (const auto& e : m_entries) {
     if (e.loading_save_key.empty()) {
       continue;
     }
-    const std::string_view identity(e.dump_identity_key);
-    if (!excludeContentSha256.empty() && identity.substr(0, identity.find('.')) == excludeContentSha256) {
+    const auto excluded = [&](std::string_view key) {
+      return !excludeContentSha256.empty() && key.substr(0, key.find('.')) == excludeContentSha256;
+    };
+    if (excluded(e.dump_identity_key) || SameIncident(e, rootId, recapture) ||
+        std::any_of(e.related_dump_keys.begin(), e.related_dump_keys.end(), excluded)) {
       continue;
     }
     std::string row = e.dump_identity_key;
@@ -483,7 +727,7 @@ SaveLoadCrashStats CrashHistory::GetSaveLoadCrashStats(const SaveLoadCrashQuery&
   std::size_t own = m_entries.size();
   if (!dumpKey.empty() || !query.dump_identity_key.empty()) {
     for (std::size_t i = 0; i < m_entries.size(); ++i) {
-      if (IsEntryForDump(m_entries[i], dumpKey, query.dump_identity_key)) {
+      if (IsEntryForDump(m_entries[i], dumpKey, query.dump_identity_key, query.root_incident_id, query.is_recapture)) {
         own = i;
         break;
       }
@@ -510,6 +754,7 @@ SaveLoadCrashStats CrashHistory::GetSaveLoadCrashStats(const SaveLoadCrashQuery&
     return it != captureByContent.end() ? it->second : std::uint64_t{0};
   };
   const auto isEarlier = [&](std::size_t i) {
+    if (i == own) return false;
     const auto captured = captureOf(m_entries[i]);
     if (query.capture_unix != 0u && captured != 0u) {
       return captured < query.capture_unix;

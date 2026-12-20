@@ -102,6 +102,7 @@ struct Case
   bool dump_time_from_last_write = false;
   bool log_time_from_last_write = false;
   std::string_view manifest;
+  ULONG32 flags = 0;
   ULONG32 dump_pid = kPid;
   ULONG32 dump_tid = kDumpTid;
   bool unhandled = true;
@@ -119,6 +120,7 @@ struct Case
   std::string_view exception_type = "EXCEPTION_ACCESS_VIOLATION";
   std::optional<MINIDUMP_MISC_INFO> misc_info;
   std::wstring_view fault_module_path = kEarlierModule;
+  std::string_view log_tail;
 };
 
 constexpr std::uint64_t kTimelineStart = 1000;
@@ -196,6 +198,7 @@ void WriteDump(const fs::path& path, const Case& input)
   d->blackbox.magic = skydiag::kMagic;
   d->blackbox.version = skydiag::kVersion;
   d->blackbox.pid = input.dump_pid;
+  d->blackbox.state_flags = input.flags;
   static_assert(offsetof(DumpFixture, events) - offsetof(DumpFixture, blackbox) ==
                 offsetof(skydiag::SharedLayout, events));
   static_assert(offsetof(DumpFixture, resources) - offsetof(DumpFixture, blackbox) ==
@@ -295,7 +298,7 @@ AnalysisResult Analyze(
         << "\t " << input.process_section << " \t\r\n"
         << "\t " << input.process_line << " \t\r\n\r\n"
         << input.section_tail << "\r\n"
-        << "PROBABLE CALL STACK:\r\n";
+        << "PROBABLE CALL STACK:\r\n" << input.log_tail;
     log.close();
     Require(static_cast<bool>(log), "write synthetic Crash Logger log");
     if (input.log_time_from_last_write) {
@@ -349,6 +352,82 @@ void TestCppExceptionCrashLoggerProcess(i18n::Language lang)
   Require(summary["crash_logger"]["pairing"].value("process_mismatch", false) &&
           BuildReportText(mismatch, summary, true).find("process_mismatch=1") != std::string::npos,
           "record the PID mismatch in the summary and report");
+}
+
+void TestPluginAvailabilityDiagnostics(i18n::Language lang)
+{
+  const bool en = lang == i18n::Language::kEnglish;
+  for (const auto& [flag, expected] : {
+    std::pair{skydiag::kState_MessagingMissing, en ? L"SKSE messaging" : L"SKSE 메시지"},
+    std::pair{skydiag::kState_ListenerRejected, en ? L"listener registration" : L"리스너 등록"},
+    std::pair{skydiag::kState_MenuSinkUnavailable, en ? L"Menu event" : L"메뉴 이벤트"},
+    std::pair{skydiag::kState_HelperProgressDelayed, en ? L"capture loop" : L"수집 처리"}}) {
+    TempDirectory temp;
+    auto result = Analyze(temp.path, Case{.log_name = L"", .flags = flag}, lang);
+    Require(result.is_crash_like && std::any_of(result.diagnostics.begin(), result.diagnostics.end(),
+      [&](const std::wstring& line) { return line.find(expected) != std::wstring::npos; }),
+      "diagnose each degraded capture stage without losing the crash");
+  }
+}
+
+void TestExcludeBeforeRanking(i18n::Language lang)
+{
+  TestPluginAvailabilityDiagnostics(lang);
+  TempDirectory temp;
+  const auto wrong = temp.path / L"crash-2097-07-13-12-00-01.log";
+  std::ofstream(wrong, std::ios::binary)
+    << "CRASH TIME: 2097-07-13 12:00:01\r\nCrashLoggerSSE v1.27.0\r\n"
+       "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000123 Other.dll+123\r\n"
+       "Exception Thread ID: 56\r\nPROCESS INFO:\r\nProcess ID: 786\r\n\r\n"
+       "PROBABLE CALL STACK:\r\n\t[ 0] 0x180000123 Other.dll+123\r\n";
+  const auto paired = Analyze(temp.path, Case{
+    .location = "Earlier.dll+123", .thread_line = "Exception Thread ID: 35", .address = "0x180000123"
+  }, lang);
+  Require(fs::path(paired.crash_logger_log_path).filename() == Case{}.log_name &&
+          paired.crash_logger_pairing_eligible_candidate_count == 1 &&
+          !paired.crash_logger_pairing_ambiguous && paired.crash_logger_process_id == kPid,
+          "skip a nearer wrong PID before counting competitors");
+  Require(paired.crash_logger_log_sha256.size() == 64 && paired.crash_logger_candidates.size() >= 2,
+          "fingerprint both the selected log and changed nearby inputs");
+
+  TempDirectory conflict;
+  const auto mixed = Analyze(conflict.path, Case{
+    .section_tail = "Unhandled exception \"EXCEPTION_ACCESS_VIOLATION\" at 0x180000123 Other.dll+123"
+  }, lang);
+  const auto summary = BuildSummaryJson(mixed, conflict.path, L"fixture", true);
+  Require(mixed.crash_logger_conflicting_reports && mixed.crash_logger_pairing_confidence == "low" &&
+          mixed.crash_logger_top_modules.empty() && mixed.crash_logger_object_refs.empty() &&
+          summary["crash_logger"]["pairing"]["evidence_excluded"] == true,
+          "an unresolved duplicate exception header must not yield frame or object evidence");
+}
+
+void TestObjectRefsStayWithTheirProcess(i18n::Language lang)
+{
+  Case input{
+    .location = "Earlier.dll+123", .address = "0x180000123",
+    .log_tail = "\t[ 0] 0x180000123 Earlier.dll+123\r\n\r\n"
+                "POSSIBLE RELEVANT OBJECTS:\r\n"
+                "\tRSI: (Character*) [0xABCD0001] (\"OnlyInLog.esp\")\r\n\r\nREGISTERS:\r\n",
+  };
+  TempDirectory matchingDir;
+  const auto matching = Analyze(matchingDir.path, input, lang);
+  const auto paired = BuildSummaryJson(matching, matchingDir.path, L"fixture", true);
+  Require(BuildReportText(matching, paired, true).find("OnlyInLog.esp") != std::string::npos,
+          "a correctly paired ESP remains visible in the report");
+
+  input.process_line = "Process ID: 786";
+  TempDirectory mismatchDir;
+  const auto mismatch = Analyze(mismatchDir.path, input, lang);
+  const auto summary = BuildSummaryJson(mismatch, mismatchDir.path, L"fixture", true);
+  Require(summary["crash_logger"]["object_refs"][0]["esp_name"] == "OnlyInLog.esp",
+          "preserve raw references for inspecting the pairing decision");
+  Require(summary["candidate_rows"].dump().find("object_ref") == std::string::npos &&
+          summary["actionable_candidates"].dump().find("OnlyInLog.esp") == std::string::npos,
+          "a rejected log contributes no ESP to either candidate list");
+  const auto report = BuildReportText(mismatch, summary, true);
+  Require(report.find("process_mismatch=1") != std::string::npos &&
+          report.find("OnlyInLog.esp") == std::string::npos,
+          "keep the PID exclusion and omit the rejected log's ESP in the text report");
 }
 
 void TestCrashLoggerFaultWithDifferentLogPid(i18n::Language lang)
@@ -1409,6 +1488,8 @@ int main(int argc, char* argv[])
       return 0;
     }
     TestPairingTime();
+    TestExcludeBeforeRanking(i18n::Language::kEnglish);
+    TestExcludeBeforeRanking(i18n::Language::kKorean);
     TestUnhandledSignal();
     TestExceptionModules();
     TestSameDll(i18n::Language::kKorean);
@@ -1424,6 +1505,8 @@ int main(int argc, char* argv[])
     TestOutputExclusions();
     TestCppExceptionCrashLoggerProcess(i18n::Language::kEnglish);
     TestCppExceptionCrashLoggerProcess(i18n::Language::kKorean);
+    TestObjectRefsStayWithTheirProcess(i18n::Language::kEnglish);
+    TestObjectRefsStayWithTheirProcess(i18n::Language::kKorean);
     TestCrashLoggerFaultWithDifferentLogPid(i18n::Language::kEnglish);
     TestCrashLoggerFaultWithDifferentLogPid(i18n::Language::kKorean);
   } catch (const std::exception& error) {

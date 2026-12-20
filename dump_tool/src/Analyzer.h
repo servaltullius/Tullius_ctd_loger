@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bucket.h"
+#include "BsaIndex.h"
 #include "CrashHistory.h"
 #include "DisplayChanges.h"
 #include "DumpIdentity.h"
@@ -206,14 +207,21 @@ struct ProcessExitInfo
   bool during_startup = false;
 };
 
-// ADR-0035: the blackbox recorded the game's quit flag (game_quit: Quit in a
-// menu or the console's qqq; forced_quit) before this freeze. The main loop
-// ends then, so the freeze is the game's shutdown taking long, not a freeze
-// in play: kept out of the crash history like a forced close.
+// ADR-0035: a quit flag counts as shutdown unless the stall already
+// crossed the capture threshold before the flag appeared.
 struct QuitBeforeFreezeInfo
 {
   bool detected = false;
   std::string kind;  // game_quit / forced_quit (CloseRequestKindId)
+};
+
+struct FreezeCloseContext
+{
+  std::string relation;  // quit_within_threshold / quit_time_unknown / close_after_stall / close_only
+  std::string kind;
+  bool quit_flag = false;
+  std::optional<double> seconds_after_heartbeat;
+  std::uint32_t threshold_sec = 0;
 };
 
 // ADR-0025: the save the newest load started with (SaveLoadStart), and the
@@ -367,6 +375,7 @@ struct MainThreadWaitInfo
   bool blocked_thread_wct_running = false;
   // engine_call_path only: the plugin DLLs on that thread's stack, innermost first.
   std::vector<std::wstring> blocked_path_modules;
+  std::uint64_t wait_site_rva = 0;  // return into the module that called the wait
 };
 
 // engine_spin_nan: a thread (the one the main thread waits on, or the main
@@ -525,6 +534,7 @@ struct EngineLockDeadlockInfo
     std::string evidence;
     std::optional<GameLockHolderFrame> holder_frame;
     GameFrameRef caller;  // bucket location for a heap lock
+    std::string wants;  // requested read/write access, independent of held_as
   };
   struct Bystander
   {
@@ -590,6 +600,7 @@ struct ResourceRow
   std::wstring kind;  // e.g. "nif/hkx/tri"
   std::vector<std::wstring> providers;  // MO2 providers (mods/overwrite) best-effort
   bool is_conflict = false;  // providers.size() >= 2
+  std::vector<BsaProvider> archive_providers;
 };
 
 struct BucketCorrelation
@@ -665,6 +676,18 @@ struct GpuDriverLog
   std::vector<GpuDriverEventRow> events;  // oldest first
 };
 
+struct ScriptEvidence
+{
+  std::wstring file;
+  BsaProvider provider;
+  std::size_t examined = 0;
+  std::size_t skipped = 0;
+  std::size_t identifiers = 0;
+  bool exact = false;
+  bool ambiguous = false;
+  bool limited = false;
+};
+
 struct AnalysisResult
 {
   i18n::Language language = i18n::DefaultLanguage();
@@ -694,6 +717,7 @@ struct AnalysisResult
   ForcedCloseInfo forced_close;
   ProcessExitInfo process_exit;
   QuitBeforeFreezeInfo quit_before_freeze;
+  FreezeCloseContext freeze_close;
   SaveLoadInfo save_load;
 
   std::uint32_t exc_code = 0;
@@ -723,6 +747,16 @@ struct AnalysisResult
   std::wstring fault_module_external_software;
 
   // Optional: Crash Logger SSE/AE integration (best-effort)
+  bool use_crash_logger = true;
+  bool crash_logger_searched = false;
+  bool crash_logger_recorded = false;
+  std::string recorded_log_sha256;
+  bool crash_logger_conflicting_reports = false;
+  bool crash_logger_report_isolated = false;
+  std::string crash_logger_log_sha256;
+  std::string crash_logger_report_sha256;
+  std::vector<AnalysisInputFile> crash_logger_candidates;
+  std::string crash_logger_inventory_sha256;
   std::wstring crash_logger_log_path;
   std::wstring crash_logger_version;
   std::uint64_t crash_logger_pairing_time_delta_ms = 0;
@@ -798,6 +832,24 @@ struct AnalysisResult
     std::uint32_t relevance_score = 0;
   };
   std::vector<CrashLoggerModReference> crash_logger_object_refs;
+  // Same PID, exception thread, instruction address and walked prefix.
+  // Missing symbols retain a slot. No addresses or source paths are exported.
+  std::vector<std::wstring> matched_frame_functions;
+  std::string matched_null_base;
+  bool early_frame_conflict = false;
+  bool ambiguous_spell_argument = false;
+  std::vector<std::string> captured_plugin_dlls;
+  struct RegisterResource {
+    std::string location;
+    std::wstring path;
+    std::vector<std::wstring> providers;
+    std::vector<BsaProvider> archive_providers;
+  };
+  BsaScan bsa_scan;
+  ScriptEvidence script_evidence;
+  std::vector<RegisterResource> register_resources;
+  std::vector<ModuleBuild> matched_module_builds;
+  std::vector<ModuleComparison> repeated_modules;
   // Crash Logger's own exception line: the original exception when the dump
   // holds a secondary one (for example from Crash Logger's memory probes).
   std::wstring crash_logger_exception_type;      // "EXCEPTION_BREAKPOINT"
@@ -818,6 +870,9 @@ struct AnalysisResult
 
   // Heuristic: suspects inferred from stack/module scanning
   std::vector<SuspectItem> suspects;
+  // Raw stack addresses retained for the evidence section, outside the mod
+  // ranking, when a complete game-only walk starts with a null call.
+  std::vector<SuspectItem> null_jump_scan_context;
   bool suspects_from_stackwalk = false;
   std::optional<SignatureMatch> signature_match;
   std::unordered_map<std::uint64_t, std::string> resolved_functions;
@@ -855,6 +910,7 @@ struct AnalysisResult
   // shown window.
   bool stackwalk_reached_thread_start = false;
   std::vector<std::wstring> stackwalk_primary_modules;
+  std::vector<std::uint64_t> stackwalk_primary_pcs;
   std::uint32_t stackwalk_total_frames = 0;
   std::uint32_t stackwalk_symbolized_frames = 0;
   std::uint32_t stackwalk_source_line_frames = 0;
@@ -895,6 +951,7 @@ struct AnalysisResult
   bool symbol_cache_ready = false;
   bool symbol_runtime_degraded = false;
   bool incident_capture_profile_present = false;
+  std::optional<IncidentSnapshot> incident_snapshot;
   std::string incident_capture_kind;               // crash / hang / manual / crash_recapture
   bool incident_unhandled_exception_signal = false;
   std::optional<bool> incident_process_exited_during_dump;
@@ -928,14 +985,18 @@ struct AnalysisResult
   std::uint64_t second_fault_qpc = 0;
   std::optional<double> second_fault_time_ms;  // On the blackbox clock.
   std::vector<EventRow> events;
-  // Last main-thread heartbeat on the event clock (-1 = unknown). In a freeze
-  // this is when the main thread stopped.
+  // Last SKSE UI task on the event clock (-1 = unknown). On AE this
+  // can be a worker, so it need not be the last main-thread activity.
   double blackbox_last_heartbeat_ms = -1.0;
-  // The plugin's heartbeat starts when the game's data is loaded.
+  std::string freeze_episode_key;
+  FreezeRecurrence freeze_recurrence;
+  bool freeze_history_pending = false;
+  // The initialized counter has not moved since the plugin started.
   bool blackbox_heartbeat_not_started = false;
 
   // Optional: recent resource loads (best-effort; nif/hkx/tri)
   std::vector<ResourceRow> resources;
+  std::vector<ResourceRow> recent_scripts;
   // Where the MO2 providers in `resources` come from: "crash_time" (profile
   // and mod list captured while the game ran), "analysis_time" (read from disk
   // at analysis, may not match the crash), or empty (no MO2 index).
@@ -965,6 +1026,8 @@ struct AnalysisResult
   bool has_wct = false;
   std::string wct_json_utf8;
 
+  std::string target_status;  // skyrim / other / unknown (incomplete module list)
+  std::wstring target_image;  // filename only
   bool is_crash_like = false;
   bool is_hang_like = false;
   bool is_snapshot_like = false;

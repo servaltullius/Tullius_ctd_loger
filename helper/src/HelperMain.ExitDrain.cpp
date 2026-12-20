@@ -109,6 +109,7 @@ bool PromoteReleasedCrashDump(
   // Held as SkyrimDiag_Released_<ts>.dmp: it is a crash dump again.
   if (const std::wstring crashPath = CrashDumpPathForReleased(dumpPath); crashPath != dumpPath) {
     if (MoveFileExW(dumpPath.c_str(), crashPath.c_str(), 0)) {
+      RecordSessionDump(crashPath);
       dumpPath = crashPath;
     } else {
       AppendLogLine(
@@ -138,8 +139,9 @@ bool PromoteReleasedCrashDump(
     if (!pluginScanJson.empty()) {
       const std::filesystem::path dumpFs(dumpPath);
       const auto pluginScanPath = dumpFs.parent_path() / (dumpFs.stem().wstring() + L"_PluginScan.json");
-      WriteTextFileUtf8(pluginScanPath, pluginScanJson);
-      AppendLogLine(outBase, L"Plugin scan sidecar written: " + pluginScanPath.wstring());
+      const bool written = WriteTextFileUtf8(pluginScanPath, pluginScanJson);
+      AppendLogLine(outBase,
+        (written ? L"Plugin scan sidecar written: " : L"Plugin scan sidecar write failed: ") + pluginScanPath.wstring());
     }
     // As a kept crash gets (ProcessValidCrashDump).
     WriteGpuDriverEventsSidecar(outBase, std::filesystem::path(dumpPath), releasedContext->pid);
@@ -147,6 +149,7 @@ bool PromoteReleasedCrashDump(
   // Its incident manifest, as a kept crash gets one: the analyzer reads the
   // capture profile from it. No ETW trace was started for a released
   // exception.
+  std::filesystem::path writtenManifestPath;
   if (cfg.enableIncidentManifest && releasedContext && !releasedContext->timestamp.empty()) {
     nlohmann::json ctx = nlohmann::json::object();
     ctx["reason"] = "released_exception_reported_at_exit";
@@ -174,29 +177,27 @@ bool PromoteReleasedCrashDump(
       cfg.incidentManifestIncludeConfigSnapshot,
       &dumpCompleteness);
     const auto manifestPath = outBase / (L"SkyrimDiag_Incident_Crash_" + releasedContext->timestamp + L".json");
-    WriteTextFileUtf8(manifestPath, DumpJsonForFile(manifest));
-    AppendLogLine(outBase, L"Incident manifest written: " + manifestPath.wstring());
+    if (WriteIncidentManifest(outBase, manifestPath, manifest)) {
+      writtenManifestPath = manifestPath;
+    }
   }
-  // The game has exited, so a queued viewer opens right after this
-  // (LaunchDeferredViewersAfterExit) and analyzes the dump itself.
+  // Start the report independently of the exit viewer's startup.
   // ADR-0022: no viewer for an error while the game was being closed.
   if (cfg.autoOpenViewerOnCrash && crash.releasedForcedClose.matched()) {
     AppendLogLine(outBase, L"Skipped viewer auto-open: " + DescribeForcedCloseForLog(crash.releasedForcedClose) + L".");
   }
   const bool viewerQueued = cfg.autoOpenViewerOnCrash && !crash.releasedForcedClose.matched() &&
     QueueDeferredCrashViewer(dumpPath, &state->pendingCrashViewerDumpPath);
-  if (ShouldRunHeadlessDumpAnalysis(cfg, viewerQueued, /*analysisRequired=*/false)) {
+  if (viewerQueued) {
+    AppendLogLine(outBase, L"Queued the released crash's dump for the crash viewer.");
+  }
+  if (cfg.autoAnalyzeDump) {
     std::wstring analyzeErr;
-    if (StartPendingCrashAnalysisTask(cfg, dumpPath, outBase, &state->pendingCrashAnalysis, &analyzeErr)) {
+    if (StartPendingCrashAnalysisTask(cfg, dumpPath, outBase, writtenManifestPath, &state->pendingCrashAnalysis, &analyzeErr)) {
       AppendLogLine(outBase, L"Crash headless analysis queued for the released crash's dump.");
     } else {
       AppendLogLine(outBase, L"Crash headless analysis queue failed: " + analyzeErr);
     }
-  } else if (viewerQueued) {
-    // Nothing else analyzes it: LaunchDeferredViewersAfterExit starts the
-    // analysis itself when the viewer does not open.
-    state->promotedDumpAwaitsViewer = true;
-    AppendLogLine(outBase, L"Queued the released crash's dump for the crash viewer.");
   }
   return true;
 }
@@ -258,7 +259,7 @@ bool DrainCrashEventBeforeExit(
     const bool abandonedRearm = crash.releasedByAbandonedRearm;
     // A frozen game that was closed, not a crash handler that ended it.
     const bool frozeAfterRelease = !abandonedRearm &&
-      (state->hangState.hangCapturedThisEpisode || exitCode == kExitCodeClosedAsNotResponding ||
+      (state->hangState.HangCaptureAttempted() || exitCode == kExitCodeClosedAsNotResponding ||
        ReadHeartbeatAtExit(cfg, proc, state->adaptiveLoadingThresholdSec).stalled);
     // ADR-0032: the plugin reported it as not handled after the release.
     const bool reportedUnhandled = !abandonedRearm && ShouldReportReleasedCrashOnUnhandledSignal(

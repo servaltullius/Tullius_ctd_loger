@@ -15,14 +15,14 @@ internal sealed partial class AnalysisSummary
     {
         return ParseObjectArray(root, "suspects", item =>
         {
-            var filename = ReadString(item, "module_filename");
-            var path = ReadString(item, "module_path");
+            var path = ReadString(item, "module_path").Trim();
+            var filename = FirstNonEmpty(ReadString(item, "module_filename"), Path.GetFileName(path.Replace('\\', '/')));
             return new SuspectItem(
                 ReadString(item, "confidence"),
-                FirstNonEmpty(filename, path, ReadString(item, "inferred_mod_name")),
+                FirstNonEmpty(filename, ReadString(item, "inferred_mod_name")),
                 ReadString(item, "reason"))
             {
-                ModuleFilename = FirstNonEmpty(filename, Path.GetFileName(path.Replace('\\', '/'))),
+                ModuleFilename = filename,
             };
         });
     }
@@ -52,12 +52,21 @@ internal sealed partial class AnalysisSummary
         return ParseObjectArray(root, "resources", item =>
         {
             var providers = ParseStringArray(item, "providers");
+            var archives = ParseObjectArray(item, "archive_providers", entry =>
+            {
+                var mod = ReadString(entry, "mod").Trim();
+                var archive = ReadString(entry, "archive").Trim();
+                return mod.Length > 0 && archive.Length > 0 ? $"{mod} ({archive})" : "";
+            });
             var kind = ReadString(item, "kind");
             return new ResourceViewItem(
                 string.IsNullOrWhiteSpace(kind) ? "resource" : kind,
                 ReadString(item, "path"),
                 providers.Count == 0 ? "-" : string.Join(", ", providers),
-                ReadBool(item, "is_conflict") ? "conflict" : "");
+                ReadBool(item, "is_conflict") ? "conflict" : "")
+            {
+                Archives = string.Join(", ", archives.Where(a => a.Length != 0).Take(8)),
+            };
         });
     }
 
@@ -68,16 +77,17 @@ internal sealed partial class AnalysisSummary
         return quickAnswerElement.ValueKind == JsonValueKind.Object &&
                !string.IsNullOrWhiteSpace(ReadString(quickAnswerElement, "headline"))
             ? new QuickAnswerItem(
-                ReadString(quickAnswerElement, "kind"),
-                ReadString(quickAnswerElement, "case"),
-                ReadString(quickAnswerElement, "suspect_mod"),
-                ReadString(quickAnswerElement, "suspect_file"),
+                ReadString(quickAnswerElement, "kind").Trim(),
+                ReadString(quickAnswerElement, "case").Trim(),
+                ReadString(quickAnswerElement, "suspect_mod").Trim(),
+                ReadString(quickAnswerElement, "suspect_file").Trim(),
                 ReadString(quickAnswerElement, "likelihood"),
                 ReadString(quickAnswerElement, "likelihood_text"),
                 ReadString(quickAnswerElement, "headline"),
                 ReadString(quickAnswerElement, "action"),
                 ReadString(quickAnswerElement, "why_not_certain"),
-                ReadString(quickAnswerElement, "how_it_crashed"))
+                ReadString(quickAnswerElement, "how_it_crashed"),
+                ReadString(quickAnswerElement, "context_note"))
             : null;
     }
 }

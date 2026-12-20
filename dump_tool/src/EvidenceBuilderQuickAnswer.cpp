@@ -131,20 +131,6 @@ static std::wstring CandidateName(const ActionableCandidate& candidate)
   return !candidate.display_name.empty() ? candidate.display_name : candidate.module_filename;
 }
 
-// ADR-0034: a candidate whose only execution clue is the raw stack scan (the
-// stack walk named no suspect), with at most history or resource ownership
-// next to it, was only seen near the crash in memory.
-static bool CandidateFromStackScanOnly(const AnalysisResult& r, const ActionableCandidate& candidate)
-{
-  if (r.suspects_from_stackwalk || !CandidateHasFamily(candidate, "actionable_stack")) {
-    return false;
-  }
-  return std::all_of(candidate.supporting_families.begin(), candidate.supporting_families.end(),
-    [](const std::string& family) {
-      return family == "actionable_stack" || family == "history_repeat" || family == "resource_provider";
-    });
-}
-
 // The module of a null_jump's decoded call (ADR-0019: the call is proven).
 static std::wstring NullCallSiteModule(const AnalysisResult& r)
 {

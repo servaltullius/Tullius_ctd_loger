@@ -7,13 +7,14 @@ MSBuild run left two empty folders and a `Microsoft.NET.Workload_*.log` in the
 temp folder: about 80 folders and 40 logs per suite run, never removed. Here
 the project is built once into a fixed folder under its own bin folder, with a
 private temp folder under its obj folder that is removed right after the build.
-Under WSL `dotnet` starts the Windows dotnet.exe, so that folder is handed over
+With a Windows SDK under WSL we start dotnet.exe, so that folder is handed over
 as a Windows path through WSLENV. Running the built program leaves nothing.
 """
 from __future__ import annotations
 
 import os
 import shutil
+import sys
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,14 +22,17 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from build_root import build_root
 
-def _in_wsl() -> bool:
-    return bool(os.environ.get("WSL_DISTRO_NAME"))
+# Non-login WSL shells may have dotnet.exe but no "dotnet" wrapper.
+WINDOWS_DOTNET = shutil.which("dotnet.exe") if os.environ.get("WSL_DISTRO_NAME") else None
+DOTNET = WINDOWS_DOTNET or "dotnet"
 
 
 def dotnet_path(path: Path) -> str:
     # Under WSL `dotnet` may be the Windows host SDK, which needs Windows paths.
-    if _in_wsl():
+    if WINDOWS_DOTNET:
         return subprocess.run(
             ["wslpath", "-w", str(path)],
             cwd=str(REPO_ROOT),
@@ -43,7 +47,7 @@ def _build_env(temp: Path) -> dict[str, str]:
     env = dict(os.environ)
     temp_arg = dotnet_path(temp)
     env.update(TEMP=temp_arg, TMP=temp_arg, TMPDIR=temp_arg)
-    if _in_wsl():
+    if WINDOWS_DOTNET:
         # The values are Windows paths already; /w passes them to Windows
         # programs only, unchanged.
         shared = [entry for entry in env.get("WSLENV", "").split(":") if entry]
@@ -61,7 +65,7 @@ class Harness:
     def run(self, *args: str) -> subprocess.CompletedProcess[str]:
         program = self._build()
         return subprocess.run(
-            ["dotnet", dotnet_path(program), *args],
+            [DOTNET, dotnet_path(program), *args],
             cwd=str(REPO_ROOT),
             text=True,
             encoding="utf-8",
@@ -75,16 +79,22 @@ class Harness:
         # A failed build fails every case the same way; report it, not rebuild.
         if self._failure is not None:
             raise self._failure
-        obj = self._project.parent / "obj"
+        outputs = build_root(REPO_ROOT) / self._project.parent.relative_to(REPO_ROOT)
+        # MSBuild excludes the entire artifacts tree from default source globs.
+        # Standalone checkouts (including CI) already build in the project;
+        # passing its own folder here would exclude Program.cs.
+        artifacts = [] if outputs == self._project.parent else ["--artifacts-path", dotnet_path(outputs)]
+        obj = outputs / "obj"
         obj.mkdir(parents=True, exist_ok=True)
         temp = Path(tempfile.mkdtemp(prefix="harness_temp_", dir=obj))
-        out = self._project.parent / "bin" / "harness" / self._framework
+        out = outputs / "bin" / "harness" / self._framework
         try:
             completed = subprocess.run(
                 [
-                    "dotnet",
+                    DOTNET,
                     "build",
                     dotnet_path(self._project),
+                    *artifacts,
                     "--framework",
                     self._framework,
                     # Named, not derived: a `Platform` variable (set by the

@@ -286,6 +286,36 @@ void TestAbbaCycle()
 // Only the lock function's own frame is read: a value further up the stack
 // (a caller's stale pointer to a lock it let go, now held by another waiter)
 // adds no wait, and without the frame's end only the registers are read.
+void TestNearbyLockObject()
+{
+  using namespace skydiag::dump_tool;
+  EngineLockDeadlockInfo::Link link{};
+  link.tid = 10;
+  link.owner_tid = 20;
+  link.lock_address = 0x5018;
+  const auto thread = [](std::uint32_t tid, std::uint64_t address, const wchar_t* type) {
+    FreezeThreadObjects t{};
+    t.tid = tid;
+    DumpObject obj{};
+    obj.address = address;
+    obj.type_name = type;
+    t.objects.push_back(obj);
+    return t;
+  };
+  const auto owner = thread(20, 0x5000, L"BaseExtraList");
+  const auto waiter = thread(10, 0x5000, L"BaseExtraList");
+  const auto bystander = thread(30, 0x5010, L"Unrelated");
+  auto match = FindNearbyLockObject(link, { bystander, waiter, owner });
+  Require(match.type == L"BaseExtraList" && match.offset == 0x18 && match.seen_by_owner && match.seen_by_waiter,
+    "only endpoints of this link identify a nearby object");
+  match = FindNearbyLockObject(link, { owner, thread(10, 0x5000, L"DifferentType") });
+  Require(match.type.empty() && match.ambiguous, "conflicting types at the same address remain unresolved");
+  Require(FindNearbyLockObject(link, { bystander, thread(10, 0x4917, L"Far"), thread(20, 0x5020, L"After") }).type.empty(),
+    "neither a bystander nor an out-of-range address identifies the object");
+  link.lock_rva = 42;
+  Require(FindNearbyLockObject(link, { owner }).type.empty(), "static lock has no inferred heap object");
+}
+
 void TestOnlyTheLockFunctionsFrame()
 {
   Memory memory;
@@ -944,6 +974,7 @@ void TestConfirmedCycleAddsOnlyParticipantsAndBystanders()
 int main()
 {
   try {
+    TestNearbyLockObject();
     TestOnlyTheLockFunctionsFrame();
     TestWritableSections();
     TestSelectWindows();
