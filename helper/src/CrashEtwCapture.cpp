@@ -59,6 +59,12 @@ void MaybeStopPendingCrashEtwCapture(
     procExited = (w == WAIT_OBJECT_0);
   }
 
+  // Neither -stop nor -cancel worked. Each wpr call can hold the main loop for
+  // seconds, so only the forced cleanups, such as at the game's exit, try again.
+  if (!force && pending->stopAttempts >= kMaxCrashEtwStopAttempts) {
+    return;
+  }
+
   const ULONGLONG nowTick = GetTickCount64();
   if (pending->cleanupPending &&
       !force &&
@@ -130,9 +136,6 @@ void MaybeStopPendingCrashEtwCapture(
     return;
   }
 
-  pending->active = true;
-  pending->cleanupPending = true;
-  pending->nextCleanupAttemptTick64 = GetTickCount64() + kCrashEtwRetryDelayMs;
   AppendLogLine(
     outBase,
     L"ETW crash capture cleanup remains unconfirmed after bounded stop retries and wpr -cancel: "

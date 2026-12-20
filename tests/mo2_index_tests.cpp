@@ -10,6 +10,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "SkyrimDiagLongPath.h"
+
 using skydiag::dump_tool::FindMo2ProvidersForDataPath;
 using skydiag::dump_tool::InferMo2ModNameFromPath;
 using skydiag::dump_tool::TryBuildMo2IndexFromModulePaths;
@@ -288,6 +290,47 @@ void Test_FolderCacheGivesTheSameProviders()
   std::filesystem::remove_all(base, ec);
 }
 
+// A file is found in a mod and in overwrite when its path passes MAX_PATH. A
+// folder with the name of the file provides nothing.
+static void Test_ProvidersPastMaxPath()
+{
+  const auto base = std::filesystem::temp_directory_path() / "skydiag_mo2_long_paths";
+  std::error_code ec;
+  skydiag::RemoveAllForIo(skydiag::ExtendedLengthPath(base), ec);
+
+  const std::string longName = "Winner " + std::string(140, 'w');
+  const std::string deepFolder = "variants " + std::string(90, 'v');
+  const auto rel = std::filesystem::path("meshes") / "animations" / deepFolder / "attack.hkx";
+  const auto touch = [&](const std::filesystem::path& file) {
+    const bool made = skydiag::CreateDirectoriesForIo(file.parent_path(), ec);
+    assert(made);
+    std::ofstream out(skydiag::PathForIo(file), std::ios::binary);
+    out << "x";
+    assert(out.good());
+  };
+
+  skydiag::dump_tool::Mo2Index idx{};
+  idx.overwriteDir = base / ("overwrite " + std::string(200, 'o'));
+  for (const std::string& name : { longName, std::string("Loser"), longName + " folder" }) {
+    idx.modDirs.push_back(base / "mods" / name);
+    idx.modNames.push_back(std::filesystem::path(name).wstring());
+  }
+  touch(idx.overwriteDir / rel);
+  touch(idx.modDirs[0] / rel);
+  touch(idx.modDirs[1] / rel);
+  touch(idx.modDirs[2] / rel / "other.nif");
+  assert((idx.modDirs[0] / rel).native().size() >= 260);
+
+  skydiag::dump_tool::Mo2FolderCache cache;
+  for (auto* folders : { static_cast<skydiag::dump_tool::Mo2FolderCache*>(nullptr), &cache }) {
+    const auto providers = FindMo2ProvidersForDataPath(idx, rel.wstring(), 8, folders);
+    assert(providers.size() == 3);
+    assert(providers[0] == L"overwrite");
+    assert(providers[1] == idx.modNames[0]);
+    assert(providers[2] == L"Loser");
+  }
+  skydiag::RemoveAllForIo(skydiag::ExtendedLengthPath(base), ec);
+}
 
 // A minimal named index, two folders sharing a basename, two files in
 // the second folder. Store one byte per file. No payload needs decoding.
@@ -404,6 +447,7 @@ int main()
 {
   Test_ArchiveMembers();
   Test_FolderCacheGivesTheSameProviders();
+  Test_ProvidersPastMaxPath();
   Test_CleanMo2ModFolderName();
   Test_InferModName_StandardPath();
   Test_InferModName_CaseInsensitive();
