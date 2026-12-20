@@ -38,7 +38,7 @@ internal sealed partial class MainWindowViewModel
         {
             if (Path.IsPathFullyQualified(trimmed))
                 yield return trimmed;
-            foreach (var dir in AnalysisFiles.CrashLoggerDirectories(dumpPath))
+            foreach (var dir in AnalysisFiles.CrashLoggerDirectories(dumpPath).Concat(AnalysisFiles.SkseDirectoriesAbove(dumpPath)))
                 yield return Path.Combine(dir, fileName);
             if (!string.IsNullOrWhiteSpace(outDir))
                 yield return Path.Combine(outDir, fileName);

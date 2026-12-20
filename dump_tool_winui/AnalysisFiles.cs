@@ -97,6 +97,28 @@ internal sealed record AnalysisFiles(
     public static bool IsCrashLoggerFile(string name) =>
         Path.GetExtension(name).ToLowerInvariant() is ".log" or ".txt";
 
+    // Crash Logger can be set to write into the game's Data folder, which MO2
+    // keeps in overwrite. The dump is below the same SKSE folder by default.
+    // Only for opening a log already chosen by its digest: the analyzer does
+    // not count these folders among the inputs the viewer can check.
+    public static string[] SkseDirectoriesAbove(string? dumpPath)
+    {
+        var dir = string.IsNullOrWhiteSpace(dumpPath) ? null : Path.GetDirectoryName(dumpPath);
+        while (dir is { Length: > 0 } && !string.Equals(Path.GetFileName(dir), "SKSE", StringComparison.OrdinalIgnoreCase))
+            dir = Path.GetDirectoryName(dir);
+        if (dir is not { Length: > 0 })
+            return [];
+        try
+        {
+            // The folder for the logs can have any name (CrashLogger.ini).
+            return [dir, .. Directory.GetDirectories(dir)];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [dir];
+        }
+    }
+
     public static IEnumerable<string> CrashLoggerDirectories(string? dumpPath)
     {
         if (!string.IsNullOrWhiteSpace(dumpPath) && Path.GetDirectoryName(dumpPath) is { Length: > 0 } dir)

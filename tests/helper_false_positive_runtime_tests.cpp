@@ -509,7 +509,7 @@ void TestLaunchDeferredViewersAfterExit_SuppressesOnNormalExit()
     cfg,
     outBase,
     /*exitCode=*/0,
-    /*capturedCrashStillUnhandled=*/false,
+    /*crashOutlivesZeroExit=*/false,
     &state);
 
   Require(state.pendingCrashViewerDumpPath.empty(), "Normal exit must suppress deferred crash viewer");
@@ -3161,7 +3161,7 @@ void TestLaunchDeferredViewersAfterExit_SkipsTheHangViewerForASlowShutdown()
   state.pendingHangViewerDumpPath = L"C:\\Temp\\SyntheticHang.dmp";
   state.hangState.hangCapturedThisEpisode = true;
   state.slowShutdownAtExit = true;  // the exit tick's IsSlowShutdownAtExit
-  LaunchDeferredViewersAfterExit(cfg, outBase, /*exitCode=*/0, /*capturedCrashStillUnhandled=*/false, &state);
+  LaunchDeferredViewersAfterExit(cfg, outBase, /*exitCode=*/0, /*crashOutlivesZeroExit=*/false, &state);
 
   const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
   AssertContains(log, "Suppressed hang viewer launch", "the skipped viewer is logged");
@@ -4528,13 +4528,13 @@ void TestSecondFaultDumpsWhileHelperHeapIsBusy()
   std::atomic<unsigned> workersReady{0};
   std::vector<std::jthread> heapWorkers;
   for (int i = 0; i < 4; ++i) {
-    heapWorkers.emplace_back([&](std::stop_token stop) {
-      void* block = HeapAlloc(heap, 0, 64 * 1024);
+    heapWorkers.emplace_back([&](const std::stop_token& stop) {
+      void* block = HeapAlloc(heap, 0, SIZE_T{64} * 1024);
       Require(block != nullptr, "The heap worker can allocate a block");
       workersReady.fetch_add(1);
       do {
         HeapFree(heap, 0, block);
-        block = HeapAlloc(heap, 0, 64 * 1024);
+        block = HeapAlloc(heap, 0, SIZE_T{64} * 1024);
         Require(block != nullptr, "The heap worker can allocate a block");
       } while (!stop.stop_requested());
       HeapFree(heap, 0, block);
@@ -4755,7 +4755,7 @@ void TestFirstOccurrenceRecoveryAndFallbacks()
       skydiag::helper::internal::NoteRecoveredFault(&crash.signalLeftSetFaults, harness.kCodeA, harness.kAddressA);
       SetEvent(proc.unhandledEvent);
     }
-    std::jthread heartbeat([&](std::stop_token stop) {
+    std::jthread heartbeat([&](const std::stop_token& stop) {
       while (!stop.stop_requested()) {
         header.last_heartbeat_qpc = QpcNow();
         Sleep(25);
@@ -4786,7 +4786,7 @@ void TestRepeatedNoncontinuableChecksRecoveryBeforeDump()
     for (unsigned i = 0; i < skydiag::helper::internal::kRepeatedRecoveredFaultMinCount; ++i) {
       skydiag::helper::internal::NoteRecoveredFault(&crash.recoveredFaults, harness.kCodeA, harness.kAddressA);
     }
-    std::jthread heartbeat([&](std::stop_token stop) {
+    std::jthread heartbeat([&](const std::stop_token& stop) {
       while (!stop.stop_requested()) {
         header.last_heartbeat_qpc = QpcNow();
         Sleep(25);
@@ -4815,7 +4815,7 @@ void TestSecondFaultAtRecoveryRelease()
       skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
       skydiag::helper::internal::NoteRecoveredFault(&history, harness.kCodeA, harness.kAddressA);
     }
-    std::jthread heartbeat([&](std::stop_token stop) {
+    std::jthread heartbeat([&](const std::stop_token& stop) {
       while (!stop.stop_requested()) {
         harness.shared->header.last_heartbeat_qpc = QpcNow();
         Sleep(25);
@@ -5330,9 +5330,10 @@ void TestSecondFaultSurvivesReleaseAndPromotion()
     harness.state.capturedCrashDumpPath, harness.faultA.tid(), threadError);
   Require(promoted && promoted->count > 0 && promoted->hasCrashThread,
     "The promoted dump contains A's thread");
+  const auto promotedThreads = promoted ? promoted->count : 0u;
   Require(diagnostics.at("process_exited_during_dump") == false &&
             !diagnostics.contains("exit_code_after_dump") &&
-            diagnostics.at("dump_thread_count") == promoted->count &&
+            diagnostics.at("dump_thread_count") == promotedThreads &&
             diagnostics.at("checked_thread_id") == harness.faultA.tid() &&
             diagnostics.at("dump_has_crash_thread") == true,
           "The promoted manifest combines the original process observation with the check of A's thread");
@@ -5533,7 +5534,7 @@ void TestRecapturePolicyAndPublication(const std::filesystem::path& dir)
         evaluation.at("bucket_seen_count") == 1u && evaluation.at("supported") == false &&
         evaluation.at("requested") == false && evaluation.at("attempted") == false &&
         evaluation.at("written") == false && evaluation.at("triggered") == false &&
-        evaluation.at("dump") == "" && evaluation.at("status") == "skipped",
+        evaluation.at("dump").get<std::string>().empty() && evaluation.at("status") == "skipped",
         "A freeze policy match never claims a second capture");
     }
   }
@@ -5563,7 +5564,7 @@ void TestRecapturePolicyAndPublication(const std::filesystem::path& dir)
   const auto failure = evaluate();
   const auto failed = result();
   Require(failure.dump.empty() && failed.at("requested") == true && failed.at("attempted") == true &&
-    failed.at("written") == false && failed.at("dump") == "" && failed.at("status") == "failed" &&
+    failed.at("written") == false && failed.at("dump").get<std::string>().empty() && failed.at("status") == "failed" &&
     failed.at("win32_error") != 0u, "Record a write error without announcing a nonexistent dump");
   Require(std::filesystem::remove(blocked), "Restore the temporary folder");
   const auto saved = evaluate();

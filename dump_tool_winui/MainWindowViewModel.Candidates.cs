@@ -21,7 +21,7 @@ internal sealed partial class MainWindowViewModel
             return rows;
         }
 
-        foreach (var candidate in summary.ActionableCandidates.Take(2))
+        foreach (var candidate in new[] { summary.ActionableCandidates[0], summary.ConflictPeer! })
         {
             rows.Add(new ConflictComparisonRow(
                 candidate.Label,
@@ -57,7 +57,10 @@ internal sealed partial class MainWindowViewModel
         }
         else if (primary?.Label is { Length: > 0 } name)
         {
-            mentionedOther = candidates.Where(c => !ReferenceEquals(c, primary))
+            var others = candidates.Where(c => !ReferenceEquals(c, primary));
+            if (ShouldCompareCandidates(summary) && ReferenceEquals(primary, candidates[0]))
+                others = others.Prepend(summary.ConflictPeer!);
+            mentionedOther = others
                 .Select(c => c.Label)
                 .FirstOrDefault(n => n.Length > 0 && !string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
             PlainClueItems.Add(BuildPlainCandidateClue(primary, name, mentionedOther, includeConflictSentence: true));
@@ -370,7 +373,7 @@ internal sealed partial class MainWindowViewModel
         }
         if (ShouldCompareCandidates(summary))
         {
-            return BuildConflictAgreementSummary(primaryCandidate, summary.ActionableCandidates[1]);
+            return BuildConflictAgreementSummary(primaryCandidate, summary.ConflictPeer!);
         }
 
         return DescribeEvidenceAgreement(primaryCandidate);
@@ -378,7 +381,7 @@ internal sealed partial class MainWindowViewModel
 
     private static bool ShouldCompareCandidates(AnalysisSummary summary)
     {
-        if (summary.ActionableCandidates.Count < 2)
+        if (summary.ConflictPeer is null)
         {
             return false;
         }
@@ -590,7 +593,7 @@ internal sealed partial class MainWindowViewModel
         var primaryCandidate = summary.ActionableCandidates[0];
         if (ShouldCompareCandidates(summary))
         {
-            return $"{primaryCandidate.Label} / {summary.ActionableCandidates[1].Label}";
+            return $"{primaryCandidate.Label} / {summary.ConflictPeer!.Label}";
         }
 
         return primaryCandidate.Label;

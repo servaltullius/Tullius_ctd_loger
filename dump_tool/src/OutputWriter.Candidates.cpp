@@ -1,6 +1,7 @@
 #include "OutputWriterPipeline.h"
 
 #include "CandidateRows.h"
+#include "EvidenceBuilderPrivate.h"
 #include "OutputWriterInternals.h"
 #include "Utf.h"
 
@@ -54,6 +55,13 @@ void AddCandidateDataJson(nlohmann::json& summary, const AnalysisResult& r, bool
       { "supporting_families", c.supporting_families },
       { "conflicting_families", c.conflicting_families },
     });
+  }
+  // The candidate that the summary sentence weighs against the first one. The
+  // viewer cannot repeat the choice, which depends on stack weights.
+  if (!r.actionable_candidates.empty() && r.actionable_candidates.front().status_id == "conflicting") {
+    if (const auto* peer = internal::FindConflictPeer(r.actionable_candidates)) {
+      summary["conflict_peer_index"] = peer - r.actionable_candidates.data();
+    }
   }
   summary["candidate_rows"] = BuildCandidateRows(summary);
 }

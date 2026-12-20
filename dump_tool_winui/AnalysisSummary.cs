@@ -87,6 +87,9 @@ internal sealed partial class AnalysisSummary
     public required IReadOnlyList<EvidenceViewItem> EvidenceItems { get; init; }
     public required IReadOnlyList<ResourceViewItem> ResourceItems { get; init; }
     public required IReadOnlyList<ActionableCandidateItem> ActionableCandidates { get; init; }
+    // The candidate to compare with the first one: the analyzer's choice, or
+    // the next one in summaries without it. Null with fewer than two.
+    public ActionableCandidateItem? ConflictPeer { get; init; }
     public required TriageReview Triage { get; set; }
     public int HistoryCorrelationCount { get; init; }
     public bool RepeatedWaitOnly { get; init; }
@@ -233,6 +236,11 @@ internal sealed partial class AnalysisSummary
         var actionableCandidates = primary?.Actionable is null
             ? Array.Empty<ActionableCandidateItem>()
             : candidateRows.Select(row => row.Actionable).OfType<ActionableCandidateItem>().ToArray();
+        var peerIndex = ReadInt32(root, "conflict_peer_index");
+        var conflictPeer = peerIndex > 0 && peerIndex < rawCandidates.Count && rawCandidates[peerIndex].Label.Length > 0 &&
+                           ReferenceEquals(actionableCandidates.FirstOrDefault(), rawCandidates[0])
+            ? rawCandidates[peerIndex]
+            : actionableCandidates.ElementAtOrDefault(1);
         var suspects = candidateRows.Where(row => row.Kind == "suspect").Select(row => row.Stack!).ToArray();
         // Older summaries also use references as supporting context alongside
         // actionable candidates. An explicit selection supersedes that fallback.
@@ -291,6 +299,7 @@ internal sealed partial class AnalysisSummary
             CallstackFrames = callstackFrames,
             EvidenceItems = evidenceItems,
             ActionableCandidates = actionableCandidates,
+            ConflictPeer = conflictPeer,
             CrashLoggerRefs = crashLoggerRefs,
             CulpritRef = culpritRef,
             CrashLoggerPairingAmbiguous = crashLoggerPairingAmbiguous,

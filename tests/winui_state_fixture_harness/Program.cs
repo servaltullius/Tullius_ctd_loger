@@ -360,6 +360,8 @@ internal static partial class Program
             await CheckAdvancedArtifactIdentityAndTailParsing(root, dumpA, dumpB, identityA);
             await CheckCrashLoggerLogPathResolution(root);
             await CheckCrashLoggerLogPathExtensions(root);
+            CheckNativeExceptionDetails(root);
+            CheckBootstrapLogSize();
             await CheckSecondFaultAndHelperLogResolution(root);
             await CheckLateHelperLogWatch(root);
             await CheckCrashShareWithHangBucket(root);
@@ -1025,12 +1027,56 @@ internal static partial class Program
             "the analyzed input wins over an unrelated same-name output");
         Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, HashFile(other)) == other,
             "the digest, not directory order, chooses the original");
+
+        // Crash Logger can be set to write into the game's Data folder, which
+        // MO2 keeps in overwrite. The dump is below the same SKSE folder.
+        var skse = Path.Combine(root, "overwrite", "SKSE");
+        var nested = Path.Combine(skse, "Plugins", "Tullius Ctd Logs", "nested.dmp");
+        Require(MainWindowViewModel.ResolveCrashLoggerLogPath(
+                    "<redacted>\\crash-2026-11-21-01-00-00.log", nested, outDir, digest) is null, "a missing SKSE folder has no logs");
+        foreach (var folder in new[] { skse, Path.Combine(skse, "CrashLogger"), Path.Combine(skse, "MyLogs") })
+        {
+            Directory.CreateDirectory(folder);
+            var log = Path.Combine(folder, "crash-2026-11-21-01-00-00.log");
+            await File.WriteAllTextAsync(log, folder);
+            Require(string.Equals(MainWindowViewModel.ResolveCrashLoggerLogPath(
+                        "<redacted>\\crash-2026-11-21-01-00-00.log", nested, outDir, HashFile(log)), log, StringComparison.OrdinalIgnoreCase),
+                "a redacted log beside the dump's SKSE folder must resolve");
+            File.Delete(log);
+        }
+
         await File.WriteAllTextAsync(directLog, "Replaced log");
         Require(MainWindowViewModel.ResolveCrashLoggerLogPath(redacted, dump, outDir, digest) is null &&
                 MainWindowViewModel.ResolveCrashLoggerLogPath(directLog, dump, outDir, digest) is null,
             "replacing an original invalidates both redacted and absolute links");
         using var afterReplacement = AnalysisFiles.OpenVerified(directLog, digest, CancellationToken.None);
         Require(afterReplacement is null, "the click-time check must reject a replacement after rendering");
+    }
+
+    private static void CheckNativeExceptionDetails(string root)
+    {
+        var dump = Path.Combine(root, "a.dmp");
+        var details = NativeAnalyzerBridge.DescribeNativeException(new InvalidOperationException("broken"), dump, root);
+        var log = Path.Combine(root, "a_SkyrimDiagNativeException.log");
+        Require(details.Contains("broken") && details.EndsWith("Log: " + log, StringComparison.Ordinal) && File.Exists(log),
+            "a written exception log must be named");
+        details = NativeAnalyzerBridge.DescribeNativeException(
+            new InvalidOperationException("broken"), dump, Path.Combine(root, "no-such-folder"));
+        Require(details.Contains("broken") && !details.Contains("Log:"), "a log that was not written must not be named");
+    }
+
+    private static void CheckBootstrapLogSize()
+    {
+        var log = HeadlessBootstrapLog.PathOnDisk;
+        File.Delete(log);
+        HeadlessBootstrapLog.Write("first");
+        HeadlessBootstrapLog.Write("second");
+        Require(File.ReadAllLines(log).Length == 2, "the start log keeps earlier lines");
+        File.WriteAllText(log, new string('x', 2 * 1024 * 1024));
+        HeadlessBootstrapLog.Write("latest");
+        Require(new FileInfo(log).Length < 1024 && File.ReadAllText(log).Contains("[latest]"),
+            "a start log that has grown large must start over with the latest line");
+        File.Delete(log);
     }
 
     private static async Task CheckCrashLoggerLogPathExtensions(string root)
@@ -1507,6 +1553,35 @@ internal static partial class Program
                         community.Contains("⚖️ " + secondLine) && clipboard.Contains(conflictAgreement) &&
                         clipboard.Contains(clipboardLabel + firstLine) && clipboard.Contains(clipboardLabel + secondLine),
                     "the usual conflicting candidates must retain both conflict lines in each share text");
+            }
+
+            // The analyzer names the candidate it compared. The list order
+            // alone would name the one in between.
+            candidates.Add(new JsonObject
+            {
+                ["status_id"] = "related",
+                ["primary_identifier"] = "Rival.dll",
+                ["has_conflict"] = true,
+                ["supporting_families"] = new JsonArray("crash_logger_object_ref"),
+            });
+            node["conflict_peer_index"] = 2;
+            await File.WriteAllTextAsync(path, node.ToJsonString());
+            vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+            foreach (var text in new[] { vm.BuildCommunityShareText()!, vm.BuildSummaryClipboardText()! })
+            {
+                Require(text.Contains($"{module} / Rival.dll") && text.Contains("Rival.dll <- ") && !text.Contains("SmoothCam.dll <- "),
+                    "both share texts must compare the pair the analyzer compared");
+            }
+            Require(vm.ConflictComparisonRows.Count == 2 && vm.ConflictComparisonRows[1].Candidate == "Rival.dll" &&
+                    vm.PlainClueItems.Any(clue => clue.Contains("Rival.dll")) && !vm.PlainClueItems.Any(clue => clue.Contains("SmoothCam.dll")),
+                "the comparison and the plain clue must name the same pair");
+            candidates.Add(new JsonObject { ["has_conflict"] = true });  // index 3 has no name
+            foreach (var bad in new[] { 0, 3, 4, -1 })
+            {
+                node["conflict_peer_index"] = bad;
+                await File.WriteAllTextAsync(path, node.ToJsonString());
+                vm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+                Require(vm.BuildCommunityShareText()!.Contains("SmoothCam.dll <- "), "an unusable index falls back to the next candidate");
             }
         }
     }
