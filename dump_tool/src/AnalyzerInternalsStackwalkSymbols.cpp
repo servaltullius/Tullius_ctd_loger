@@ -251,7 +251,10 @@ std::wstring ResolveSymbolSearchPath(
 SymSession::SymSession(const std::vector<ModuleInfo>& modules, bool allowOnlineSymbols)
 {
   dbghelp_lock = std::unique_lock<std::mutex>(DbgHelpGlobalMutex());
-  process = GetCurrentProcess();
+  // Any unique value, but not this process: DbgHelp reads a module's headers
+  // from the process's memory first, so one of the analyzer's own DLLs at the
+  // same base address would name the dump's module.
+  process = reinterpret_cast<HANDLE>(this);
 
   dbghelpPath = ResolveRuntimeDllPath(L"dbghelp.dll");
   if (!dbghelpPath.empty()) {

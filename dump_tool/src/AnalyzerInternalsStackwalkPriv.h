@@ -186,7 +186,7 @@ private:
 
 struct SymSession
 {
-  HANDLE process = nullptr;
+  HANDLE process = nullptr;  // identifies the DbgHelp session; no real process
   HMODULE ownedMsdiaModule = nullptr;
   bool ok = false;
   std::wstring searchPath;
