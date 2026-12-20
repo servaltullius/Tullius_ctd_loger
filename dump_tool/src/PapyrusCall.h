@@ -2,12 +2,18 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace skydiag::dump_tool {
 
 struct AnalysisResult;
 
 namespace internal {
+
+// The engine function that runs every native function a script calls, as the
+// game's address table labels its frame. The frames below it are the script
+// engine's.
+inline constexpr std::wstring_view kPapyrusNativeCallLabel = L"BSScript::NF_util::NativeFunctionBase::Call+0x";
 
 // A Papyrus script called a native function that the faulting DLL registered,
 // and the crash occurred inside that call. The dump holds neither the name of

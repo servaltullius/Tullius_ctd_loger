@@ -7,6 +7,7 @@
 // - the SKSE runtime, the path SKSE tasks take, came up as a candidate and as
 //   a "nearby DLL" to compare.
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -20,6 +21,7 @@
 #include "Analyzer.h"
 #include "AnalyzerInternals.h"
 #include "AnalyzerPipeline.h"
+#include "Bucket.h"
 #include "EvidenceBuilder.h"
 #include "EvidenceBuilderPrivate.h"
 #include "FreezeCandidateConsensus.h"
@@ -56,6 +58,12 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
   std::uint32_t* totalFrames,
   std::uint32_t* symbolizedFrames,
   std::uint32_t* sourceLineFrames);
+
+std::vector<CrashBucketFrame> BuildCanonicalCallstackFrames(
+  const std::vector<minidump::ModuleInfo>& modules,
+  std::vector<std::uint64_t> pcs,
+  std::size_t maxFrames,
+  const std::vector<std::wstring>& frameLabels);
 }
 
 namespace {
@@ -411,6 +419,74 @@ void TestCrashStackIsShownFromTheTop()
   const auto cutKo = sw::FormatCrashCallstackForReport(
     nullptr, modules, deep, 12u, nullptr, false, deepWindow, nullptr, nullptr, nullptr);
   Require(cutKo[4] == L"... 프레임 6개 생략", "in Korean too");
+}
+
+// 2026-12-18: one crash inside a native function got two bucket keys, because
+// the script engine had called the function on two paths. Whatever lies below
+// the engine's native-call frame must not change the key; whatever lies above
+// it must.
+void TestScriptEnginePathDoesNotSplitTheCrashBucket()
+{
+  using skydiag::dump_tool::minidump::ModuleInfo;
+  std::vector<ModuleInfo> modules(3);
+  modules[0].filename = L"SkyrimSE.exe";
+  modules[0].base = 0x10000;
+  modules[0].end = 0x20000;
+  modules[0].is_game_exe = true;
+  modules[1].filename = L"Armor.dll";
+  modules[1].base = 0x30000;
+  modules[1].end = 0x40000;
+  modules[2].filename = L"ScriptEngine.dll";
+  modules[2].base = 0x50000;
+  modules[2].end = 0x60000;
+  constexpr std::uint64_t kNativeCall = 0x10205;
+
+  const auto key = [&](const std::vector<std::uint64_t>& above, const std::vector<std::uint64_t>& below, bool labeled) {
+    std::vector<std::uint64_t> pcs = above;
+    pcs.push_back(kNativeCall);
+    pcs.insert(pcs.end(), below.begin(), below.end());
+    std::vector<std::wstring> labels(pcs.size());
+    if (labeled) {
+      labels[above.size()] = L"BSScript::NF_util::NativeFunctionBase::Call+0x205, ID 104651";
+    }
+    const auto frames = skydiag::dump_tool::internal::stackwalk::BuildCanonicalCallstackFrames(modules, pcs, 12u, labels);
+    return skydiag::dump_tool::ComputeCrashBucketKey(0xC0000005u, L"Armor.dll", 0x100, frames);
+  };
+
+  const std::vector<std::vector<std::uint64_t>> paths = {
+    {},                                           // the walk ended here
+    { 0x50100, 0x50200, 0x10300 },                // through AttemptFunctionCall
+    { 0x50300, 0x10300, 0x10400 },                // straight from Update
+    { 0x10500, 0x10600, 0x10700, 0x10800 },       // the game's own script engine
+    { 0x10500, 0x10600, 0x10700, 0x10800, 0x50100 },  // another plugin far below
+  };
+  const std::vector<std::vector<std::uint64_t>> crashes = {
+    { 0x30100 },
+    { 0x30100, 0x30200, 0x30300 },
+    { 0x30100, 0x30200, 0x30400 },                // another native function
+    { 0x10900, 0x10A00 },                         // a native function of the game itself
+    { 0x10900, 0x10A00, 0x10B00, 0x30300 },       // in game code that a plugin's function called
+    // Deep in game code that three native functions of the game share.
+    { 0x10900, 0x10A00, 0x10B00, 0x10C00, 0x10D00, 0x10E00, 0x11000, 0x12000 },
+    { 0x10900, 0x10A00, 0x10B00, 0x10C00, 0x10D00, 0x10E00, 0x11100, 0x12000 },
+    { 0x10900, 0x10A00, 0x10B00, 0x10C00, 0x10D00, 0x10E00, 0x11000, 0x12100 },
+  };
+  std::vector<std::wstring> keys;
+  for (const auto& crash : crashes) {
+    keys.push_back(key(crash, paths.front(), true));
+    for (const auto& path : paths) {
+      Require(key(crash, path, true) == keys.back(), "the script engine's path must not change the key");
+    }
+  }
+  std::sort(keys.begin(), keys.end());
+  Require(std::adjacent_find(keys.begin(), keys.end()) == keys.end(), "different crashes keep different keys");
+  // A plugin's own crash is told by its innermost frames, as without a script.
+  const std::vector<std::uint64_t> inPlugin = { 0x30100, 0x30200, 0x30300, 0x30400, 0x30500, 0x30600, 0x30700 };
+  const std::vector<std::uint64_t> otherCaller = { 0x30100, 0x30200, 0x30300, 0x30400, 0x30500, 0x30600, 0x30800 };
+  Require(key(inPlugin, paths[1], true) == key(otherCaller, paths[1], true),
+    "a deep plugin crash is one crash whichever of its functions the script called");
+  Require(key(crashes[1], paths[1], false) != key(crashes[1], paths[2], false),
+    "without the native-call frame the callers still count");
 }
 
 const skydiag::dump_tool::EvidenceItem* FindEvidence(const AnalysisResult& r, std::wstring_view titlePart)
@@ -1107,6 +1183,7 @@ int main()
     TestConfirmedCppExceptionIsARealCrash();
     TestSkseRuntimeIsThePathNotASuspect();
     TestCrashStackIsShownFromTheTop();
+    TestScriptEnginePathDoesNotSplitTheCrashBucket();
     TestCallstackEvidenceTitleSaysWhereItStarts();
     TestStackCutInHookCodeIsExplained();
     TestHookStubRaceNamesTheHookOwner();

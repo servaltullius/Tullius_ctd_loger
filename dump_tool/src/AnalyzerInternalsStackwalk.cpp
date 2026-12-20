@@ -316,8 +316,9 @@ std::vector<SuspectItem> ComputeCallstackSuspectsFromAddrs(
 
 std::vector<CrashBucketFrame> BuildCanonicalCallstackFrames(
   const std::vector<ModuleInfo>& modules,
-  const std::vector<std::uint64_t>& pcs,
-  std::size_t maxFrames);
+  std::vector<std::uint64_t> pcs,
+  std::size_t maxFrames,
+  const std::vector<std::wstring>& frameLabels);
 
 std::vector<ModalStackFrame> BuildModalProbeFrames(
   HANDLE process,
@@ -903,12 +904,13 @@ bool TryComputeStackwalkSuspects(
       const auto index = FindModuleIndexForAddress(modules, pc);
       out.stackwalk_primary_modules.push_back(index ? modules[*index].filename : std::wstring{});
     }
+    const auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);
     out.stackwalk_primary_bucket_frames = stackwalk::BuildCanonicalCallstackFrames(
       modules,
       candidate.pcs,
-      kCrashStackWindowFrames);
+      kCrashStackWindowFrames,
+      labels);
     const bool fromTop = modalProbeTid != 0u && candidate.tid == modalProbeTid;
-    const auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);
     EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, candidate.pcs, loadedVirtualExportBases);
     out.stackwalk_primary_frames = stackwalk::FormatCallstackForDisplay(
       sym.process,
