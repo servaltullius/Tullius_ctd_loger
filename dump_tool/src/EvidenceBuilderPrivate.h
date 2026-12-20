@@ -56,6 +56,16 @@ struct HitchSummary
 
 enum class InputOrigin { kNone, kEventCaller, kSpellSource, kCastingSpell, kEffectMesh };
 
+// A Papyrus script called a native function that the faulting DLL registered,
+// and the crash occurred inside that call. The dump holds neither the name of
+// the script nor the argument values.
+struct PapyrusNativeCall
+{
+  std::wstring function;   // the DLL's C++ function on the call path; empty without symbols
+  std::wstring arguments;  // "Actor, TESObjectARMO"; empty when the types are unknown
+  bool symbolized = false;  // the running method was named, not only an object on the stack
+};
+
 struct EvidenceBuildContext
 {
   bool en = false;
@@ -105,6 +115,7 @@ struct EvidenceBuildContext
   std::wstring directCaller;  // adjacent on the faulting thread, even when the ranking stays put
   std::wstring spellSource;
   std::wstring effectMesh;
+  std::optional<PapyrusNativeCall> papyrusCall;  // explains the crash; never changes the ranking
 
   HitchSummary hitch{};
   std::optional<WctInfo> wct{};
@@ -303,6 +314,9 @@ void BuildEvidenceItems(AnalysisResult& r, i18n::Language lang, const EvidenceBu
 void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 // The lead BuildSummarySentence follows, in everyday words (QuickAnswer.h).
+// "A Papyrus script called a function in X.dll, and the crash occurred inside
+// it ... The script may have passed None."
+std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCall& call, bool en);
 QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 // A second-fault dump's quick answer says first what the dump is (ADR-0036 addendum).
 void MarkSecondFaultDumpAnswer(QuickAnswer& answer, bool en);

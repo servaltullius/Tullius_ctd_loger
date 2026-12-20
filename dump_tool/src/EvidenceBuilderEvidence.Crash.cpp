@@ -382,6 +382,25 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     r.evidence.push_back(std::move(history));
   }
 
+  if (ctx.papyrusCall) {
+    EvidenceItem call{};
+    call.confidence_level = i18n::ConfidenceLevel::kMedium;
+    call.confidence = ConfidenceText(lang, call.confidence_level);
+    call.title = en ? L"Crash inside a function called by a Papyrus script" : L"Papyrus 스크립트가 호출한 함수 안에서 난 오류";
+    call.details = DescribePapyrusCall(r, *ctx.papyrusCall, en);
+    if (!ctx.papyrusCall->function.empty()) {
+      call.details += (en ? L" Function on the call path: " : L" 호출 경로의 함수: ") + ctx.papyrusCall->function + L".";
+    }
+    if (!ctx.papyrusCall->arguments.empty()) {
+      call.details += (ctx.papyrusCall->symbolized
+        ? (en ? L" Argument types: " : L" 인자 형식: ")
+        : (en ? L" Argument types of the function object found on the stack: " : L" 스택에 남은 함수 객체의 인자 형식: ")) +
+        ctx.papyrusCall->arguments + L".";
+    }
+    call.details += en ? L" The dump does not hold the argument values." : L" 인자 값은 덤프에 없습니다.";
+    r.evidence.push_back(std::move(call));
+  }
+
   if (ctx.inputOrigin != InputOrigin::kNone) {
     EvidenceItem roles{};
     roles.confidence_level = i18n::ConfidenceLevel::kLow;
