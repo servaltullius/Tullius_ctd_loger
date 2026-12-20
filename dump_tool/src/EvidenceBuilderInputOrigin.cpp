@@ -377,10 +377,10 @@ std::optional<PapyrusNativeCall> FindPapyrusNativeCall(const AnalysisResult& r)
   while (engine < modules.size() && SameFile(modules[engine], modules.front())) {
     ++engine;
   }
-  // The game runs every native function through this one. Its name comes from
-  // the game's address table, so the DLL's symbols are not needed.
+  // The label comes from the game's address table, so the DLL's symbols are
+  // not needed.
   if (engine >= modules.size() || engine >= frames.size() || !minidump::IsGameExeModule(modules[engine]) ||
-      frames[engine].find(L"(BSScript::NF_util::NativeFunctionBase::Call+0x") == std::wstring::npos) {
+      frames[engine].find(L"(" + std::wstring(kPapyrusNativeCallLabel)) == std::wstring::npos) {
     return std::nullopt;
   }
   // A DLL that hooks the engine function runs in the same place. Require the

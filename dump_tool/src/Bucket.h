@@ -72,16 +72,14 @@ inline std::wstring ComputeCrashBucketKey(
   std::uint32_t exceptionCode,
   std::wstring_view faultModule,
   std::uint64_t faultModuleOffset,
-  const std::vector<CrashBucketFrame>& frames,
-  std::size_t maxFrames = 6)
+  const std::vector<CrashBucketFrame>& frames)
 {
   std::ostringstream canonical;
   canonical << "v=3|exc=0x" << std::hex << std::nouppercase << exceptionCode << "|mod=";
   canonical << bucket::NarrowAsciiFallback(bucket::LowerTrimmed(faultModule));
   canonical << "|off=0x" << std::hex << std::nouppercase << faultModuleOffset;
 
-  const std::size_t n = std::min<std::size_t>(frames.size(), maxFrames);
-  for (std::size_t i = 0; i < n; i++) {
+  for (std::size_t i = 0; i < frames.size(); i++) {
     canonical << "|f" << i << "=";
     canonical << bucket::NarrowAsciiFallback(bucket::LowerTrimmed(frames[i].module_filename));
     canonical << "+0x" << std::hex << std::nouppercase << frames[i].module_offset;
