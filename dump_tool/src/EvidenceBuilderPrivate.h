@@ -12,6 +12,7 @@
 
 #include "Analyzer.h"
 #include "CandidateConsensus.h"
+#include "PapyrusCall.h"
 #include "WctTypes.h"
 #include "Utf.h"
 #include "TextFormat.h"
@@ -55,16 +56,6 @@ struct HitchSummary
 };
 
 enum class InputOrigin { kNone, kEventCaller, kSpellSource, kCastingSpell, kEffectMesh };
-
-// A Papyrus script called a native function that the faulting DLL registered,
-// and the crash occurred inside that call. The dump holds neither the name of
-// the script nor the argument values.
-struct PapyrusNativeCall
-{
-  std::wstring function;   // the DLL's C++ function on the call path; empty without symbols
-  std::wstring arguments;  // "Actor, TESObjectARMO"; empty when the types are unknown
-  bool symbolized = false;  // the running method was named, not only an object on the stack
-};
 
 struct EvidenceBuildContext
 {

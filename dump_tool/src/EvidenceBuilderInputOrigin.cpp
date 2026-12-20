@@ -328,6 +328,42 @@ std::wstring OwnFunctionName(std::wstring_view symbol)
   return std::wstring(name);
 }
 
+std::wstring ArgumentText(const std::optional<std::vector<std::wstring>>& types)
+{
+  if (!types) return {};
+  std::vector<std::wstring> names(types->size());
+  std::ranges::transform(*types, names.begin(), PlainTypeName);
+  return JoinList(names, names.size(), L", ");
+}
+
+// "void __cdecl(StaticFunctionTag, Actor)" in one spelling for the class name
+// of an object and for a symbol. Empty without a function type.
+std::wstring FunctionType(std::wstring_view type)
+{
+  const auto list = type.find(L'<', type.find(L"NativeFunction"));
+  const auto open = list == type.npos ? type.npos : type.find(L'(', list);
+  if (open == type.npos) return {};
+  auto end = open;
+  for (int depth = 0; end < type.size(); ++end) {
+    if (type[end] == L'(') ++depth;
+    if (type[end] == L')' && !--depth) break;
+  }
+  // The base class has a flag in front: "0,void __cdecl(...)".
+  const auto start = type.find_first_not_of(L"01,", list + 1);
+  auto text = PlainTypeName(std::wstring(type.substr(start, end - start)));
+  std::erase(text, L' ');
+  return text;
+}
+
+}  // namespace
+
+std::wstring PapyrusFunctionName(const PapyrusNativeCall& call)
+{
+  if (!call.name.empty()) return call.name;
+  const auto scope = call.function.rfind(L"::");
+  return scope == call.function.npos ? call.function : call.function.substr(scope + 2);
+}
+
 std::optional<PapyrusNativeCall> FindPapyrusNativeCall(const AnalysisResult& r)
 {
   const auto& fault = r.fault_instruction;
@@ -354,18 +390,28 @@ std::optional<PapyrusNativeCall> FindPapyrusNativeCall(const AnalysisResult& r)
   const auto methodName = method.find(L"::MarshallAndDispatch+0x");
   const bool named = method.find(L"NativeFunction") != method.npos && methodName != method.npos;
   // The method's own name tells which function was running. An object on the
-  // stack can also be left by an earlier call, so it counts only without it.
+  // stack can also be left by an earlier call, so with the name only one of
+  // the same function type counts.
   std::vector<std::wstring> types;
   if (named) {
     types.emplace_back(method.substr(0, methodName));
-  } else {
-    for (const auto& object : r.dump_objects) {
-      if (object.type_name.starts_with(L"?$NativeFunction") && SameFile(object.module, modules.front()) &&
-          std::ranges::find(types, object.type_name) == types.end()) {
-        types.push_back(object.type_name);
-      }
+  }
+  const auto running = named ? FunctionType(types.front()) : std::wstring{};
+  std::vector<std::wstring> registered;
+  for (const auto& object : r.dump_objects) {
+    if (!object.type_name.starts_with(L"?$NativeFunction") || !SameFile(object.module, modules.front())) {
+      continue;
     }
-    std::ranges::transform(types, types.begin(), UndecorateClassName);
+    auto type = UndecorateClassName(object.type_name);
+    if (named && FunctionType(type) != running) {
+      continue;
+    }
+    if (std::ranges::find(registered, object.name) == registered.end()) {
+      registered.push_back(object.name);
+    }
+    if (!named && std::ranges::find(types, type) == types.end()) {
+      types.push_back(std::move(type));
+    }
   }
   if (types.empty()) {
     return std::nullopt;
@@ -373,19 +419,24 @@ std::optional<PapyrusNativeCall> FindPapyrusNativeCall(const AnalysisResult& r)
   PapyrusNativeCall call{};
   call.symbolized = named;
   for (const auto& type : types) {
-    auto arguments = ScriptArgumentTypes(type);
+    const auto arguments = ScriptArgumentTypes(type);
     if (!arguments) {
       continue;
     }
-    const auto mayBeNone = [](const std::wstring& item) {
-      return item.find(L'*') != item.npos || item.find(L"BSScript::") != item.npos;
-    };
-    if (std::ranges::none_of(*arguments, mayBeNone)) {
+    if (std::ranges::none_of(*arguments, [](const std::wstring& item) {
+          return item.find(L'*') != item.npos || item.find(L"BSScript::") != item.npos;
+        })) {
       return std::nullopt;
     }
     if (types.size() == 1) {
-      std::ranges::transform(*arguments, arguments->begin(), PlainTypeName);
-      call.arguments = JoinList(*arguments, arguments->size(), L", ");
+      call.arguments = ArgumentText(arguments);
+    }
+  }
+  // Two names do not tell which function was running.
+  if (registered.size() == 1) {
+    if (const auto dot = registered.front().find(L'.'); dot != std::wstring::npos) {
+      call.script = registered.front().substr(0, dot);
+      call.name = registered.front().substr(dot + 1);
     }
   }
   if (named && engine >= 2) {
@@ -393,8 +444,6 @@ std::optional<PapyrusNativeCall> FindPapyrusNativeCall(const AnalysisResult& r)
   }
   return call;
 }
-
-}  // namespace
 
 void PrioritizeInputOrigin(AnalysisResult& r, i18n::Language lang, EvidenceBuildContext& ctx)
 {
@@ -413,6 +462,7 @@ void PrioritizeInputOrigin(AnalysisResult& r, i18n::Language lang, EvidenceBuild
       !r.suspects_from_stackwalk || !r.exc_tid ||
       r.stackwalk_primary_tid != r.exc_tid || modules.size() < 3 ||
       !SameFile(modules.front(), r.fault_module_filename)) {
+    r.script_callers = {};  // searched before these checks were possible
     return;
   }
   if (ctx.isGameExe) {
