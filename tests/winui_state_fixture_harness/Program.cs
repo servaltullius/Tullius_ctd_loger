@@ -810,6 +810,19 @@ internal static partial class Program
                 "the first check and the receiving mod must remain distinct in copied text");
         }
 
+        // The suspect is the faulting file itself. The recorded action names
+        // the mods that call it, so it must replace the viewer's own advice.
+        input["quick_answer"]!["case"] = "papyrus_call";
+        input["quick_answer"]!["suspect_file"] = "Example.dll";
+        input["quick_answer"]!["context_note"] = "A Papyrus script called a function in Example.dll.";
+        await File.WriteAllTextAsync(path, input.ToJsonString());
+        safetyVm.PopulateSummary(AnalysisSummary.LoadFromSummaryFile(path));
+        var scriptCall = safetyVm.BuildSummaryClipboardText()!;
+        Require(scriptCall.Contains("Fault site mod: Receiver") && scriptCall.Contains("Next action: Recorded action") &&
+                safetyVm.QuickAnswerModFile == "Example.dll" &&
+                safetyVm.BuildCommunityShareText()!.Contains("A Papyrus script called a function in Example.dll."),
+            "a script call must keep the recorded action and its explanation in copied text");
+
         input["exception"]!["module_plus_offset"] = "SkyrimSE.exe+0x123";
         foreach (var (role, source) in new[] { ("casting_spell", "Example.esp"), ("effect_mesh", "Arc.nif") })
         {

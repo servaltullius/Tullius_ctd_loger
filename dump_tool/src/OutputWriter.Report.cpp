@@ -410,7 +410,8 @@ void WriteExceptionReport(std::ostringstream& rpt, const AnalysisResult& r, bool
   if (!r.inferred_mod_name.empty()) {
     const char* label = r.process_exit.detected
       ? (en ? "Cleanup fault mod: " : "정리 중 오류가 난 모드: ")
-      : (r.quick_answer.case_id == "event_caller" || r.quick_answer.case_id == "spell_source")
+      : (r.quick_answer.case_id == "event_caller" || r.quick_answer.case_id == "spell_source" ||
+         r.quick_answer.case_id == "papyrus_call")
         ? (en ? "Fault site mod: " : "오류가 난 파일의 모드: ")
         : (en ? "InferredMod: " : "추정 모드: ");
     rpt << label << WideToUtf8(r.inferred_mod_name) << "\n";
