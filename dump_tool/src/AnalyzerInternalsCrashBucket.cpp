@@ -124,8 +124,7 @@ void ComputeCrashBucket(AnalysisResult& out)
 
   std::vector<CrashBucketFrame> bucketFrames;
   if (!out.stackwalk_primary_bucket_frames.empty()) {
-    const std::size_t n = std::min<std::size_t>(out.stackwalk_primary_bucket_frames.size(), 6);
-    bucketFrames.assign(out.stackwalk_primary_bucket_frames.begin(), out.stackwalk_primary_bucket_frames.begin() + n);
+    bucketFrames = out.stackwalk_primary_bucket_frames;
   } else if (!out.suspects.empty()) {
     const std::size_t n = std::min<std::size_t>(out.suspects.size(), 4);
     bucketFrames.reserve(n);

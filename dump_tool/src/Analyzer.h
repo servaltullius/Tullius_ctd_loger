@@ -925,7 +925,7 @@ struct AnalysisResult
   {
     return stackwalk_display_frames.empty() ? stackwalk_primary_frames : stackwalk_display_frames;
   }
-  std::vector<CrashBucketFrame> stackwalk_primary_bucket_frames;
+  std::vector<CrashBucketFrame> stackwalk_primary_bucket_frames;  // the ones the bucket key uses
   // ADR-0045: whether the shown thread's walk ended at the thread start, and
   // the module of every walked frame (empty when none), all of them, not the
   // shown window.
