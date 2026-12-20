@@ -762,6 +762,20 @@ void TestConflictingCandidatesNameBoth()
   Require(qa.suspect_mod == L"First Mod", "the first candidate leads");
   Require(Contains(qa.why_not_certain, L"Second Mod"), "the doubt names the other mod");
 
+  // The viewer compares the same pair, whatever stands between them.
+  const auto peerIndex = [](const AnalysisResult& result) {
+    const auto json = skydiag::dump_tool::BuildSummaryJson(result, std::filesystem::temp_directory_path(), L"stem", false);
+    return json.value("conflict_peer_index", -1);
+  };
+  auto between = r;
+  between.actionable_candidates[0].has_conflict = between.actionable_candidates[1].has_conflict = true;
+  between.actionable_candidates.insert(between.actionable_candidates.begin() + 1,
+    Candidate("related", i18n::ConfidenceLevel::kMedium, L"Between.dll", L"Between Mod", { "resource_provider" }));
+  Require(Contains(BuildQuickAnswer(between, i18n::Language::kEnglish, CrashContext(true, r.fault_module_filename)).why_not_certain,
+                   L"Second Mod") && peerIndex(between) == 2, "the summary gives the index of the candidate it compared");
+  between.actionable_candidates[0].status_id = "related";
+  Require(peerIndex(between) == -1, "no index without a comparison");
+
   r.fault_module_filename = L"First.dll";
   auto ctx = CrashContext(true, r.fault_module_filename);
   const auto before = BuildQuickAnswer(r, i18n::Language::kEnglish, ctx);

@@ -278,7 +278,7 @@ internal sealed partial class MainWindowViewModel
             if (ShouldCompareCandidates(summary))
             {
                 lines.Add((_isKorean ? "충돌 세부: " : "Conflict detail: ") + BuildConflictCandidateLine(summary.ActionableCandidates[0]));
-                lines.Add((_isKorean ? "충돌 세부: " : "Conflict detail: ") + BuildConflictCandidateLine(summary.ActionableCandidates[1]));
+                lines.Add((_isKorean ? "충돌 세부: " : "Conflict detail: ") + BuildConflictCandidateLine(summary.ConflictPeer!));
             }
         }
         else if (HasCrashLoggerFrameSignal(summary) || summary.CulpritRef is not null)
@@ -362,7 +362,7 @@ internal sealed partial class MainWindowViewModel
             if (ShouldCompareCandidates(summary))
             {
                 lines.Add($"⚖️ {BuildConflictCandidateLine(primaryCandidate)}");
-                lines.Add($"⚖️ {BuildConflictCandidateLine(summary.ActionableCandidates[1])}");
+                lines.Add($"⚖️ {BuildConflictCandidateLine(summary.ConflictPeer!)}");
             }
         }
         else if (!isProcessExitCrash && summary.CulpritRef is { } topEspRef)

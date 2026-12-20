@@ -329,25 +329,27 @@ internal static class NativeAnalyzerBridge
         }
         catch (Exception ex)
         {
-            var logPath = Path.Combine(
-                outDir,
-                Path.GetFileNameWithoutExtension(dumpPath) + "_SkyrimDiagNativeException.log");
-            try
-            {
-                File.WriteAllText(logPath, ex.ToString());
-            }
-            catch (Exception writeEx)
-            {
-                Debug.WriteLine($"Best-effort native exception log write failed: {writeEx.GetType().Name}: {writeEx.Message}");
-            }
-
-            var details = $"{ex.GetType().FullName} (0x{ex.HResult:X8}): {ex.Message}";
-            if (!string.IsNullOrWhiteSpace(logPath))
-            {
-                details += "\nLog: " + logPath;
-            }
-            return (6, details);
+            return (6, DescribeNativeException(ex, dumpPath, outDir));
         }
+    }
+
+    // Names the exception log only when it was written.
+    internal static string DescribeNativeException(Exception ex, string dumpPath, string outDir)
+    {
+        var details = $"{ex.GetType().FullName} (0x{ex.HResult:X8}): {ex.Message}";
+        var logPath = Path.Combine(
+            outDir,
+            Path.GetFileNameWithoutExtension(dumpPath) + "_SkyrimDiagNativeException.log");
+        try
+        {
+            File.WriteAllText(logPath, ex.ToString());
+        }
+        catch (Exception writeEx)
+        {
+            Debug.WriteLine($"Best-effort native exception log write failed: {writeEx.GetType().Name}: {writeEx.Message}");
+            return details;
+        }
+        return details + "\nLog: " + logPath;
     }
 
     private static string? ResolveHeadlessHostPath()
