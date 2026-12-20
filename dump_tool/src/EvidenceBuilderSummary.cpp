@@ -1262,7 +1262,8 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
     }
   }
 
-  if (ctx.inputOrigin == InputOrigin::kNone && !ctx.directCaller.empty() && !r.quick_answer.context_note.empty()) {
+  if (ctx.inputOrigin == InputOrigin::kNone && (!ctx.directCaller.empty() || ctx.papyrusCall) &&
+      !r.quick_answer.context_note.empty()) {
     summary += L" " + r.quick_answer.context_note;
   }
   if (r.signature_match.has_value()) {

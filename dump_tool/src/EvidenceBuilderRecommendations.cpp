@@ -548,7 +548,8 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
          L"경쟁 문제를 알려 주세요. 타이밍에 따라 나는 크래시라, 한 번 안 난다고 해결된 것은 아닙니다."));
   }
 
-  if (ctx.inputOrigin != InputOrigin::kNone || r.quick_answer.case_id == "script_source") {
+  if (ctx.inputOrigin != InputOrigin::kNone || r.quick_answer.case_id == "script_source" ||
+      r.quick_answer.case_id == "papyrus_call") {
     r.recommendations.push_back((en ? L"[Actionable candidate] " : L"[행동 우선 후보] ") + r.quick_answer.action);
   }
   if (ctx.inputOrigin == InputOrigin::kNone && !r.null_jump_scan_context.empty() && r.suspects.empty() && r.signature_match &&

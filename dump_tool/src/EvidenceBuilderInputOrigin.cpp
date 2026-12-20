@@ -4,7 +4,11 @@
 #include "CrashLoggerParseCore.h"
 #include "MainThreadWait.h"
 #include "MinidumpUtil.h"
+#include "TextFormat.h"
 
+#include <DbgHelp.h>
+
+#include <array>
 #include <charconv>
 
 namespace skydiag::dump_tool::internal {
@@ -12,7 +16,7 @@ namespace {
 
 // Use the walked modules for adjacency. Symbols only refine the meaning of
 // an aligned frame. Do not search arbitrary text, source paths or stack scans.
-std::wstring DumpFunction(const AnalysisResult& r, std::size_t depth)
+std::wstring_view DumpSymbol(const AnalysisResult& r, std::size_t depth)
 {
   const auto& frames = r.ShownCallstackFrames();
   if (depth >= frames.size() || depth >= r.stackwalk_primary_modules.size()) {
@@ -23,7 +27,12 @@ std::wstring DumpFunction(const AnalysisResult& r, std::size_t depth)
   if (bang == std::wstring_view::npos || !SameFile(frame.substr(0, bang), r.stackwalk_primary_modules[depth])) {
     return {};
   }
-  const auto symbol = frame.substr(bang + 1);
+  return frame.substr(bang + 1);
+}
+
+std::wstring DumpFunction(const AnalysisResult& r, std::size_t depth)
+{
+  const auto symbol = DumpSymbol(r, depth);
   return minidump::WideLower(symbol.substr(0, symbol.find_first_of(L"+[(")));
 }
 
@@ -254,6 +263,137 @@ void CheckGameInput(AnalysisResult& r, i18n::Language lang, EvidenceBuildContext
   r.actionable_candidates.insert(r.actionable_candidates.begin(), std::move(source));
 }
 
+// "?$NativeFunction@$$A6AX..." -> "const RE::NativeFunction<void __cdecl(...),void>::`vftable'".
+// DumpObject::type_name is the RTTI name without ".?AV" and the final "@@".
+// The symbol of the class's virtual table spells the same name in full.
+std::wstring UndecorateClassName(std::wstring_view name)
+{
+  std::array<char, 1024> text{};
+  const auto decorated = "??_7" + WideToUtf8(name) + "@@6B@";
+  const auto length = UnDecorateSymbolName(decorated.c_str(), text.data(), static_cast<DWORD>(text.size()), UNDNAME_COMPLETE);
+  return Utf8ToWide(std::string_view(text.data(), length));
+}
+
+// The types a script passes to "NativeFunction<R (Self, Args...), ...>" or to
+// SKSE64's "NativeFunction2<Self,R,Args...>". nullopt when the name is cut.
+std::optional<std::vector<std::wstring>> ScriptArgumentTypes(std::wstring_view type)
+{
+  const auto list = type.find(L'<', type.find(L"NativeFunction"));
+  if (list == type.npos) return std::nullopt;
+  const bool numbered = type[list - 1] >= L'0' && type[list - 1] <= L'9';
+  const auto open = numbered ? list : type.find(L'(', list);
+  if (open == type.npos) return std::nullopt;
+  std::vector<std::wstring> items(1);
+  int depth = 0;
+  for (const auto c : type.substr(open + 1)) {
+    if (!depth && c == (numbered ? L'>' : L')')) {
+      // Self is the object the function is called on, or StaticFunctionTag.
+      // The VM does not call a function on None, so it is not an argument. A
+      // long signature has the VM and the stack ID in front of it.
+      std::size_t skip = numbered ? 2 : 1;
+      if (items.front().find(L"VirtualMachine") != std::wstring::npos) skip += 2;
+      if (items.size() < skip) return std::nullopt;
+      items.erase(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(skip));
+      return items;
+    }
+    if (!depth && c == L',') {
+      items.emplace_back();
+      continue;
+    }
+    if (c == L'<' || c == L'(') ++depth;
+    if (c == L'>' || c == L')') --depth;
+    items.back() += c;
+  }
+  return std::nullopt;
+}
+
+// "class RE::TESObjectARMO * __ptr64" -> "TESObjectARMO".
+std::wstring PlainTypeName(std::wstring type)
+{
+  for (const std::wstring_view part : { L"class ", L"struct ", L"enum ", L"RE::", L"__ptr64", L"const", L"*", L"&" }) {
+    for (auto at = type.find(part); at != type.npos; at = type.find(part, at)) type.erase(at, part.size());
+  }
+  const auto first = type.find_first_not_of(L' ');
+  return first == type.npos ? std::wstring{} : type.substr(first, type.find_last_not_of(L' ') - first + 1);
+}
+
+// The DLL's own function. Inlining can leave a library helper in its place.
+std::wstring OwnFunctionName(std::wstring_view symbol)
+{
+  const auto name = symbol.substr(0, symbol.find(L"+0x"));
+  if (name.size() > 80 || name.find_first_of(L"<>()`?@ ") != name.npos) return {};
+  for (const std::wstring_view library : { L"RE::", L"REL::", L"SKSE::", L"std::", L"fmt::", L"spdlog::" }) {
+    if (name.starts_with(library)) return {};
+  }
+  return std::wstring(name);
+}
+
+std::optional<PapyrusNativeCall> FindPapyrusNativeCall(const AnalysisResult& r)
+{
+  const auto& fault = r.fault_instruction;
+  if (r.exc_code != 0xC0000005u || fault.verdict != "null_pointer" || !fault.address_matches ||
+      fault.base_register.empty() || fault.base_value || !fault.index_register.empty()) {
+    return std::nullopt;
+  }
+  const auto& modules = r.stackwalk_primary_modules;
+  const auto& frames = r.ShownCallstackFrames();
+  std::size_t engine = 1;
+  while (engine < modules.size() && SameFile(modules[engine], modules.front())) {
+    ++engine;
+  }
+  // The game runs every native function through this one. Its name comes from
+  // the game's address table, so the DLL's symbols are not needed.
+  if (engine >= modules.size() || engine >= frames.size() || !minidump::IsGameExeModule(modules[engine]) ||
+      frames[engine].find(L"(BSScript::NF_util::NativeFunctionBase::Call+0x") == std::wstring::npos) {
+    return std::nullopt;
+  }
+  // A DLL that hooks the engine function runs in the same place. Require the
+  // function object the DLL registered, or that object's method by name. Any
+  // other name proves nothing: without a PDB it is the nearest export.
+  const auto method = DumpSymbol(r, engine - 1);
+  const auto methodName = method.find(L"::MarshallAndDispatch+0x");
+  const bool named = method.find(L"NativeFunction") != method.npos && methodName != method.npos;
+  // The method's own name tells which function was running. An object on the
+  // stack can also be left by an earlier call, so it counts only without it.
+  std::vector<std::wstring> types;
+  if (named) {
+    types.emplace_back(method.substr(0, methodName));
+  } else {
+    for (const auto& object : r.dump_objects) {
+      if (object.type_name.starts_with(L"?$NativeFunction") && SameFile(object.module, modules.front()) &&
+          std::ranges::find(types, object.type_name) == types.end()) {
+        types.push_back(object.type_name);
+      }
+    }
+    std::ranges::transform(types, types.begin(), UndecorateClassName);
+  }
+  if (types.empty()) {
+    return std::nullopt;
+  }
+  PapyrusNativeCall call{};
+  call.symbolized = named;
+  for (const auto& type : types) {
+    auto arguments = ScriptArgumentTypes(type);
+    if (!arguments) {
+      continue;
+    }
+    const auto mayBeNone = [](const std::wstring& item) {
+      return item.find(L'*') != item.npos || item.find(L"BSScript::") != item.npos;
+    };
+    if (std::ranges::none_of(*arguments, mayBeNone)) {
+      return std::nullopt;
+    }
+    if (types.size() == 1) {
+      std::ranges::transform(*arguments, arguments->begin(), PlainTypeName);
+      call.arguments = JoinList(*arguments, arguments->size(), L", ");
+    }
+  }
+  if (named && engine >= 2) {
+    call.function = OwnFunctionName(DumpSymbol(r, engine - 2));
+  }
+  return call;
+}
+
 }  // namespace
 
 void PrioritizeInputOrigin(AnalysisResult& r, i18n::Language lang, EvidenceBuildContext& ctx)
@@ -279,6 +419,7 @@ void PrioritizeInputOrigin(AnalysisResult& r, i18n::Language lang, EvidenceBuild
     CheckGameInput(r, lang, ctx);
     return;
   }
+  ctx.papyrusCall = FindPapyrusNativeCall(r);
   if (r.actionable_candidates.size() < 2) return;
 
   auto& site = r.actionable_candidates.front();
