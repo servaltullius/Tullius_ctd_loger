@@ -595,6 +595,49 @@ void TestPapyrusNativeCall()
   AddNativeFunction(two, L"?$NativeFunction@$$A6AHPEAUStaticFunctionTag@RE@@HM_N@ZX@RE");
   unchanged(two, "the function that was running may take only numbers");
 
+  // The registered name is the one scripts use. It replaces the C++ name,
+  // unless the object belongs to a call with other arguments.
+  auto registered = symbols(L"Manager::DoReset");
+  AddNativeFunction(registered, kActorArmor);
+  registered.dump_objects.back().name = L"DynamicArmor.ResetVariant";
+  Require(Contains(answer(registered).quick_answer.context_note, L"(DynamicArmor.ResetVariant)"), "name the function as scripts do");
+  registered.dump_objects.back().type_name = L"?$NativeFunction@$$A6AXPEAUStaticFunctionTag@RE@@PEAVTESForm@2@@ZX@RE";
+  const auto stale = answer(registered).quick_answer.context_note;
+  Require(Contains(stale, L"DoReset") && !Contains(stale, L"ResetVariant"), "an earlier call does not name this one");
+  for (const auto* signature : { L"?$NativeFunction@$$A6AHPEAUStaticFunctionTag@RE@@PEAVActor@2@PEAVTESObjectARMO@2@@ZX@RE",
+                                 L"?$NativeFunction@$$A6AXPEAVTESForm@RE@@PEAVActor@2@PEAVTESObjectARMO@2@@ZX@RE" }) {
+    registered.dump_objects.back().type_name = signature;
+    Require(!Contains(answer(registered).quick_answer.context_note, L"ResetVariant"),
+            "another result type or target object is another function");
+  }
+
+  // A crash this case leaves out keeps no search result either.
+  auto excluded = with(kActorArmor);
+  excluded.script_callers.function = L"ResetVariant";
+  excluded.script_callers.mods = { { L"Helmet Toggle", { L"HT_Player.pex" } } };
+  excluded.is_second_fault_capture = true;
+  Require(answer(excluded).script_callers.function.empty(), "no callers for a crash without this answer");
+
+  // Mods found to use the function are the first thing to check.
+  for (const auto lang : kLanguages) {
+    auto used = with(kActorArmor);
+    used.script_callers.function = L"ResetVariant";
+    used.script_callers.mods = { { L"Helmet Toggle", { L"HT_Player.pex", L"HT_Follower.pex" } } };
+    BuildEvidenceAndSummary(used, lang);
+    const auto& qa = used.quick_answer;
+    Require(qa.suspect_file == L"Armor.dll" && qa.likelihood == "medium" && used.actionable_candidates.size() == 1,
+            "a script that names the function is not a suspect");
+    Require(Contains(qa.action, L"Helmet Toggle") && std::ranges::any_of(used.evidence, [](const auto& item) {
+              return Contains(item.details, L"Helmet Toggle (HT_Player.pex, HT_Follower.pex)");
+            }), "name the mod to check and list its scripts");
+    RequirePlainWords(qa, "plain script caller answer");
+    RequireNoDisableInstructions(qa.action);
+    used.script_callers.mods.resize(5, used.script_callers.mods.front());
+    BuildEvidenceAndSummary(used, lang);
+    Require(Contains(used.quick_answer.action, L"5") && !Contains(used.quick_answer.action, L"Helmet Toggle"),
+            "many mods are counted, not listed, in the advice");
+  }
+
   // Another lead keeps its own answer. The call stays visible as context.
   auto elsewhere = with(kActorArmor);
   auto& owner = elsewhere.crash_logger_object_refs.emplace_back();

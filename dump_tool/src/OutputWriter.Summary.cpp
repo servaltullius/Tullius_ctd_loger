@@ -962,6 +962,18 @@ void AddResourcesJson(nlohmann::json& summary, const AnalysisResult& r, bool red
       {"partial", script.skipped || script.limited || r.bsa_scan.skipped || r.bsa_scan.incomplete_folders}
     };
   }
+  const auto& callers = r.script_callers;
+  if (!callers.function.empty()) {
+    auto& node = summary["script_callers"] = {
+      {"source", "analysis_time"}, {"function", WideToUtf8(callers.function)}, {"mods", nlohmann::json::array()},
+      {"examined", callers.examined}, {"skipped", callers.skipped}, {"limited", callers.limited},
+      {"partial", callers.skipped || callers.limited || r.bsa_scan.skipped || r.bsa_scan.incomplete_folders}
+    };
+    for (const auto& mod : callers.mods) {
+      auto& scripts = node["mods"].emplace_back(nlohmann::json{{"mod", WideToUtf8(mod.name)}})["scripts"] = nlohmann::json::array();
+      for (const auto& file : mod.scripts) scripts.push_back(WideToUtf8(file));
+    }
+  }
 }
 
 void AddFreezeWaitJson(nlohmann::json& summary, const AnalysisResult& r)

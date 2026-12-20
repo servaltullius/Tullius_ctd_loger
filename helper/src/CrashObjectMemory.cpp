@@ -7,6 +7,7 @@
 
 #include "SkyrimDiagExtraData.h"
 #include "SkyrimDiagFormMap.h"
+#include "SkyrimDiagNativeFunction.h"
 #include "SkyrimDiagPackage.h"
 #include "SkyrimDiagRtti.h"
 
@@ -226,6 +227,11 @@ std::vector<ExtraDumpMemory> CollectObjectMemory(
     // pointer further than the registers and stack reach (shared/SkyrimDiagPackage.h).
     if (skydiag::package::IsPackage(*object)) {
       (void)skydiag::package::ReadPackageLinks(reader, object->complete_object);
+    }
+    // A Papyrus native function: the names scripts call it by, which the
+    // plugin's symbols do not give (shared/SkyrimDiagNativeFunction.h).
+    if (skydiag::native_function::IsNativeFunction(*object)) {
+      (void)skydiag::native_function::ReadNames(reader, object->complete_object);
     }
     // An actor from a leveled list: the NPC it was rolled from, whose plugin
     // its temporary base lacks (shared/SkyrimDiagExtraData.h).

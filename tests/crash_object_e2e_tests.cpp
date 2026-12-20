@@ -211,6 +211,21 @@ public:
   TESPackageData* data = nullptr;         // 0x30
 };
 
+// A Papyrus native function as a CommonLib plugin registers it
+// (shared/SkyrimDiagNativeFunction.h).
+namespace RE {
+struct StaticFunctionTag;
+template <class F>
+class NativeFunction
+{
+public:
+  virtual ~NativeFunction() = default;
+  std::uint32_t refCount = 1;         // 0x08
+  const char* name = nullptr;         // 0x10, a BSFixedString in the game
+  const char* scriptName = nullptr;   // 0x18
+};
+}  // namespace RE
+
 // An armor form, found by its FormID in the game's FormID table (ADR-0033).
 class TESObjectARMO : public TESBoundObject, public TESFullName
 {
@@ -526,9 +541,22 @@ void TestCrashObjectsAreReadBackFromTheDump()
             reinterpret_cast<const char*>(&leveled->originalBase) - reinterpret_cast<const char*>(leveled.get()) == 0x10,
     "The extra data layout the reader assumes");
 
+  // The names are on the heap, where only the helper puts them in the dump.
+  const auto heapText = [](std::string_view text) {
+    auto copy = std::make_unique<char[]>(text.size() + 1);
+    text.copy(copy.get(), text.size());
+    return copy;
+  };
+  const auto functionName = heapText("ResetVariant");
+  const auto scriptName = heapText("DynamicArmor");
+  auto native = std::make_unique<RE::NativeFunction<void(RE::StaticFunctionTag*, TESObjectREFR*)>>();
+  native->name = functionName.get();
+  native->scriptName = scriptName.get();
+
   ParkedThread faulting;
   CONTEXT ctx = faulting.Context();
   ctx.Rcx = reinterpret_cast<DWORD64>(character.get());
+  ctx.R14 = reinterpret_cast<DWORD64>(native.get());
   ctx.R12 = reinterpret_cast<DWORD64>(spawned.get());
   ctx.Rsi = reinterpret_cast<DWORD64>(node.get());
   ctx.Rdx = reinterpret_cast<DWORD64>(notAnObject.get());
@@ -612,6 +640,12 @@ void TestCrashObjectsAreReadBackFromTheDump()
     }
   }
   Require(hasEvidence, "The objects are listed as evidence");
+
+  // The native function: the names it was registered under.
+  Require(std::ranges::any_of(result.dump_objects, [](const auto& object) {
+            return object.location == L"R14" && object.type_name.starts_with(L"?$NativeFunction@") &&
+                   object.name == L"DynamicArmor.ResetVariant";
+          }), "The registered names survive the dump");
 
   // The leveled actor: its temporary base, and the NPC it was rolled from.
   const skydiag::dump_tool::DumpObject* spawnedObject = nullptr;
