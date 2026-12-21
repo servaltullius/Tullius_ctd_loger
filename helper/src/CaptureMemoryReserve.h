@@ -16,7 +16,7 @@ namespace skydiag::helper::internal {
 class CaptureMemoryReserve
 {
 public:
-  static constexpr std::size_t kBytes = 64u * 1024u * 1024u;
+  static constexpr std::size_t kBytes = std::size_t{ 64 } * 1024 * 1024;
   // Time for the capture and its analyzer to be done with the memory.
   static constexpr std::uint64_t kRetakeDelayMs = 60'000;
 
