@@ -27,6 +27,7 @@
 #include "HelperLog.h"
 #include "HelperCommon.h"
 #include "HelperMainInternal.h"
+#include "HelperRunLog.h"
 #include "HelperRuntimeTestUtils.h"
 #include "EtwCapture.h"
 #include "IncidentManifest.h"
@@ -5636,6 +5637,7 @@ int StandInTool(int argc, wchar_t** argv)
   const auto dir = dump.parent_path();
   const auto ready = dir / (stem + L"_viewer.pid");
   bool headless = false;
+  std::wstring helperRun;
   for (int i = 4; i < argc; ++i) {
     const std::wstring_view arg(argv[i]);
     if (arg == L"--headless") {
@@ -5644,8 +5646,16 @@ int StandInTool(int argc, wchar_t** argv)
     if (arg == L"--wait-analysis-pid" && i + 1 < argc) {
       WriteAllTextUtf8(ready, skydiag::helper::internal::WideToUtf8(argv[i + 1]));
     }
+    if (arg == L"--helper-run" && i + 1 < argc) {
+      helperRun = argv[i + 1];
+    }
   }
   if (!headless) {
+    // What the launcher does when the viewer crashes while starting.
+    if (stem == L"tool_test_immediate") {
+      skydiag::dump_tool::AppendToHelperRun(dir, dump, L"1-1", "Another run", "exit_code=1");
+      skydiag::dump_tool::AppendToHelperRun(dir, dump, helperRun, "Stand-in viewer crashed", "exit_code=11");
+    }
     if (stem == L"tool_test_late") {
       Sleep(900);
     } else if (stem == L"tool_test_normal") {
@@ -5755,6 +5765,13 @@ void RunIsolatedLaunchScenarios(const std::filesystem::path& dir)
   const auto text = ReadAllTextUtf8(log);
   AssertContains(text, "reason=cli_exit, retry=0, exit_code=17", "CLI startup failure retains its exit code");
   AssertContains(text, "reason=late, retry=0, exit_code=11", "An exit beyond 500 ms is still observed");
+  AssertContains(text, "Stand-in viewer crashed (dump=tool_test_immediate.dmp, exit_code=11, run=" +
+    std::to_string(GetCurrentProcessId()) + "-", "The viewer's launcher can add its result to this run's log");
+  Require(text.find("Another run") == std::string::npos, "A tool of another run never writes to this log");
+  const auto requested = text.find("DumpTool viewer requested (stage=launch, dump=tool_test_immediate.dmp");
+  Require(requested != std::string::npos && text.find(", run=", requested) < text.find('\n', requested) &&
+      requested < text.find("DumpTool viewer launch succeeded (reason=immediate"),
+    "The run token is in the log before the launcher starts");
   AssertContains(text, "reason=normal, retry=0, exit_code=0", "Normal viewer exit is distinguishable");
   PollDumpToolProcesses(true);
 }

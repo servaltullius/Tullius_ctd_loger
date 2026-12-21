@@ -4451,6 +4451,18 @@ void TestGameOnlyNullCallKeepsPointerScanAsContext()
     Require(object.quick_answer.suspect_file.empty() && object.suspects.empty() &&
               object.actionable_candidates.size() == 1 && object.actionable_candidates[0].plugin_name == ref.esp_name,
       "an unrelated ESP clue must survive without promoting scan-only DLLs");
+    // Memory pressure is no lead: a candidate that is left goes first.
+    const auto withFullCommit = [&](AnalysisResult r) {
+      r.memory.has_system = true;
+      r.memory.commit_limit_bytes = 100ull << 30;
+      r.memory.commit_used_bytes = 98ull << 30;
+      BuildEvidenceAndSummary(r, lang);
+      return r.quick_answer;
+    };
+    const auto kept = withFullCommit(object);
+    Require(kept.context_note == object.quick_answer.context_note && kept.action == object.quick_answer.action,
+      "memory advice must not go before a candidate to check");
+    Require(Contains(withFullCommit(base).context_note, L"98%"), "with no candidate the same dump gets the memory note");
     auto resource = base;
     resource.suspects[1].inferred_mod_name = L"Animation Queue Fix";
     skydiag::dump_tool::ResourceRow hit{};

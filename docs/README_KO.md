@@ -37,7 +37,7 @@ Skyrim SE/AE 환경에서 **CTD(크래시) / 프리징 / 무한로딩**을 best-
 | WinUI 앱 런타임 | `SkyrimDiagWinUI/app/` | self-contained 뷰어 앱, 런타임 파일, 네이티브 분석 엔진, data |
 
 > **"창이 하나 더 뜨나요?"** — 분석 엔진은 창 없이 돌고, 결과를 보여주는 창은 WinUI 뷰어뿐입니다.
-> v0.2.11부터 Helper가 WinUI를 자동으로 열면 같은 덤프에 대해 분석 엔진을 따로 돌리지 않습니다.
+> v0.2.84부터 Helper는 분석 엔진을 먼저 실행하고, 뷰어는 그 결과를 보여 줍니다. 뷰어가 열리지 못해도 텍스트 리포트는 남습니다.
 
 ## 설치 (MO2)
 
@@ -154,7 +154,9 @@ SkyrimDiagDumpToolWinUI.exe --lang en   # 영어 강제
 
 - 출력 폴더의 `SkyrimDiagHelper.log` (기본: MO2 `overwrite\\SKSE\\Plugins\\Tullius Ctd Logs\\SkyrimDiagHelper.log`)
   - `DumpTool viewer launch failed ... win32_error=...` : 실행 실패(경로/파일 누락/권한)
-  - `DumpTool viewer launch succeeded ...` 뒤에 `DumpTool viewer exited immediately ...` : `v0.2.52+` 파일 누락/구버전 혼합 또는 뷰어 시작 크래시 가능성
+  - `DumpTool viewer requested (stage=launch, ... run=...)` : 뷰어 실행을 시도했습니다. 다음 줄에 성공이나 실패가 나옵니다
+  - `DumpTool viewer launch succeeded ...` 뒤에 `DumpTool viewer exited (stage=exit, ... exit_code=...)` : `exit_code`가 0이 아니면 뷰어가 오류로 꺼진 것입니다. 메모리 부족, 파일 누락, 구버전 혼합 때 생길 수 있습니다
+  - `DumpTool viewer crashed while starting (dump=..., exit_code=0x..., elapsed_ms=...)` : 뷰어가 시작한 지 30초 안에 오류로 꺼졌습니다. 게임과 Helper가 먼저 끝난 뒤에도 런처가 남기는 줄이며, 이때 화면에도 안내 창이 뜹니다
 - 뷰어 앱 폴더(`SKSE\\Plugins\\SkyrimDiagWinUI\\app\\`)의 `SkyrimDiagDumpToolWinUI_startup_error.log`, 런처 폴더(`SKSE\\Plugins\\SkyrimDiagWinUI\\`)의 `SkyrimDiagDumpToolWinUI_launcher_error.log` (있으면 내용 첨부)
 - `v0.2.52+` 릴리즈의 WinUI 뷰어는 self-contained로 배포됩니다. 뷰어 시작 실패가 계속되면 기존 `SKSE\\Plugins\\SkyrimDiagWinUI\\` 폴더를 완전히 제거한 뒤 새 릴리즈 zip 전체를 다시 설치하고, MO2에서 파일 제공 모드를 확인하세요.
 - `v0.2.53+`에서는 `SKSE\\Plugins\\SkyrimDiagWinUI\\SkyrimDiagDumpToolWinUI.exe`가 런처이고, 실제 앱/런타임 파일은 `SKSE\\Plugins\\SkyrimDiagWinUI\\app\\` 아래에 있습니다.
