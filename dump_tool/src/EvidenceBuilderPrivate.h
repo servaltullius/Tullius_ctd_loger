@@ -308,6 +308,9 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
 // "A Papyrus script called a function in X.dll, and the crash occurred inside
 // it ... The script may have passed None."
 std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCall& call, bool en);
+// The quick answer's action when system commit was near its limit and the
+// answer has nothing better (ADR-0012).
+std::wstring MemoryShortageAction(bool en);
 QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 // A second-fault dump's quick answer says first what the dump is (ADR-0036 addendum).
 void MarkSecondFaultDumpAnswer(QuickAnswer& answer, bool en);
