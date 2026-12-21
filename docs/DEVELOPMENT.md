@@ -1,5 +1,7 @@
 # Development (Contributors)
 
+Check the [changelog](../CHANGELOG.md) for released and unreleased changes. If your checkout includes local verification reports, `build-verification/현황.md` identifies the build that was tested and the checks still pending. The reports are kept outside Git.
+
 For end-users (player-facing docs), start here:
 - `README.md` (English main)
 - `docs/README_KO.md` (Korean expanded)
