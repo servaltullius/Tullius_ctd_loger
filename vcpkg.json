@@ -1,6 +1,6 @@
 {
   "name": "skyrimdiag",
-  "version-string": "0.2.84",
+  "version-string": "0.2.85",
   "dependencies": [
     "directxtk",
     "lz4",
