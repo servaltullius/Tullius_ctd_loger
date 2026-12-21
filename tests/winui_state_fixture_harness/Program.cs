@@ -22,6 +22,9 @@ internal static partial class Program
             var dumpB = Path.Combine(bDir, "SameStem.dmp");
             var dumpAWithDifferentFileTime = Path.Combine(bDir, "SameBytesDifferentFileTime.dmp");
             await File.WriteAllBytesAsync(dumpA, Enumerable.Repeat((byte)0x41, 4096).ToArray());
+            // The viewer also looks for Crash Logger logs in the real Documents folder.
+            // Far from the time of any log there, or a game crash minutes ago fails the checks.
+            File.SetLastWriteTimeUtc(dumpA, new DateTime(2004, 1, 2, 3, 4, 5, DateTimeKind.Utc));
             await File.WriteAllBytesAsync(dumpB, Enumerable.Repeat((byte)0x42, 4096).ToArray());
             File.Copy(dumpA, dumpAWithDifferentFileTime);
             File.SetLastWriteTimeUtc(

@@ -15,6 +15,7 @@
 #include "DumpObjects.h"
 #include "GameLockWait.h"
 #include "MainThreadWait.h"
+#include "MemorySnapshot.h"
 #include "MinidumpUtil.h"
 #include "Utf.h"
 
@@ -471,6 +472,36 @@ void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answ
   answer.headline = KindPhrase(answer.kind, en) + L" " + sig.headline + L" " + SuspectPhrase(Lead{}, en);
   answer.action = FirstSentenceWithoutTag(sig.recommendations.front());
   answer.why_not_certain = sig.why_not_certain;
+}
+
+// ADR-0012: system commit near its limit, when the answer names nobody, no
+// candidate is left to check, and it has nothing of its own to try. Any other answer stays as it is: on a PC with
+// a large limit 90% still leaves gigabytes, and most such captures had
+// another cause.
+void AddMemoryPressureWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answer)
+{
+  if (!answer.suspect_mod.empty() || !r.actionable_candidates.empty() || answer.action != ActionFor(Lead{}, en)) {
+    return;
+  }
+  const auto pressure = AssessMemoryPressure(r.memory);
+  if (!pressure.commit_high) {
+    return;
+  }
+  const auto percent = std::to_wstring(pressure.commit_percent);
+  const auto amount = FormatGb(r.memory.commit_used_bytes, 1) + L"/" + FormatGb(r.memory.commit_limit_bytes, 1) + L" GB";
+  if (!answer.context_note.empty()) {
+    answer.context_note += L" ";
+  }
+  answer.context_note += en
+    ? L"At that moment the PC had used " + percent + L"% of its memory limit (commit " + amount +
+      L"). Running out of memory can crash or freeze the game with no mod at fault."
+    : L"기록 당시 PC의 메모리 사용량(커밋)이 한도의 " + percent + L"%(" + amount +
+      L")였습니다. 메모리가 모자라면 모드에 문제가 없어도 게임이 튕기거나 멈출 수 있습니다.";
+  answer.action = en
+    ? L"Close other programs and enlarge the Windows page file (or let Windows manage its size), then play again. "
+      L"If it keeps happening, share this report when asking for help."
+    : L"다른 프로그램을 닫고 Windows 페이지 파일을 늘리거나 시스템이 관리하도록 둔 뒤 다시 플레이해 보세요. "
+      L"계속 반복되면 도움을 요청할 때 이 리포트를 함께 공유하세요.";
 }
 
 // ADR-0029: a graphics driver error moments before the crash. The mod the
@@ -1025,12 +1056,14 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
     }
     AddFaultInstructionClue(r, en, crash);
     AddGpuDriverErrorBeforeCrash(ctx, en, crash);
+    AddMemoryPressureWithoutLead(r, en, crash);
     return crash;
   }
 
   const Lead lead = FreezeLead(r, ctx);
   QuickAnswer freeze = Finish(kind, lead, en);
   ApplyFreezeAnswerOverrides(r, lead, en, freeze);
+  AddMemoryPressureWithoutLead(r, en, freeze);
   return freeze;
 }
 

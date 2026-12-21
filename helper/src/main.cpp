@@ -17,6 +17,7 @@
 
 #include "AddressLibraryFile.h"
 #include "CaptureCommon.h"
+#include "CaptureMemoryReserve.h"
 #include "CompatibilityPreflight.h"
 #include "DisplayChangeWatcher.h"
 #include "HelperCommon.h"
@@ -182,6 +183,18 @@ static int RunHelper(int argc, wchar_t** argv)
 
     skydiag::helper::internal::RegisterManualCaptureHotkeyIfEnabled(cfg, proc, outBase);
     skydiag::helper::internal::DisplayChanges().Start();
+
+    if (!skydiag::helper::internal::CaptureMemory().Hold()) {
+      const DWORD error = GetLastError();
+      try {
+        AppendLogLine(
+          outBase,
+          L"Warning: could not set memory aside for a capture (error=" + std::to_wstring(error) +
+            L"). The PC is nearly out of memory, so a dump may fail.");
+      } catch (const std::exception&) {
+        OutputDebugStringW(L"[SkyrimDiagHelper] No memory for a capture, nor for the warning.\n");
+      }
+    }
 
     LARGE_INTEGER attachNow{};
     QueryPerformanceCounter(&attachNow);

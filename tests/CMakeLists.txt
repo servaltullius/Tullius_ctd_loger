@@ -428,6 +428,16 @@ target_include_directories(skydiag_i18n_core_tests PRIVATE
 
 add_test(NAME skydiag_i18n_core_tests COMMAND skydiag_i18n_core_tests)
 
+add_executable(skydiag_winui_launcher_policy_tests
+  winui_launcher_policy_tests.cpp
+)
+
+target_include_directories(skydiag_winui_launcher_policy_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+)
+
+add_test(NAME skydiag_winui_launcher_policy_tests COMMAND skydiag_winui_launcher_policy_tests)
+
 add_executable(skydiag_bucket_tests
   bucket_tests.cpp
 )
@@ -1229,6 +1239,12 @@ if(WIN32)
   # runs take up to 71 s; CI took about 60 s before the busy-heap case.
   set_tests_properties(skydiag_helper_runtime_smoke_tests PROPERTIES TIMEOUT 180)
 
+  add_executable(skydiag_helper_low_memory_capture_tests
+    helper_low_memory_capture_tests.cpp
+  )
+  target_link_libraries(skydiag_helper_low_memory_capture_tests PRIVATE skydiag_helper_runtime_test_support)
+  add_test(NAME skydiag_helper_low_memory_capture_tests COMMAND skydiag_helper_low_memory_capture_tests)
+
   add_executable(skydiag_helper_session_log_tests
     helper_session_log_tests.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/Config.cpp"
@@ -1263,6 +1279,9 @@ if(WIN32)
 
   add_executable(skydiag_helper_false_positive_runtime_tests
     helper_false_positive_runtime_tests.cpp
+  )
+  target_include_directories(skydiag_helper_false_positive_runtime_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
   )
   target_link_libraries(skydiag_helper_false_positive_runtime_tests PRIVATE skydiag_helper_runtime_test_support)
   add_test(NAME skydiag_helper_false_positive_runtime_tests COMMAND skydiag_helper_false_positive_runtime_tests)
