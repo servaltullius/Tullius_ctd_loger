@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "CaptureCommon.h"
+#include "CaptureMemoryReserve.h"
 #include "CrashDumpDiagnostics.h"
 #include "CrashEtwCapture.h"
 #include "DumpToolLaunch.h"
@@ -2563,6 +2564,7 @@ bool HandleCrashEventTick(
   }
 
   const std::uint64_t crashReceivedTick = GetTickCount64();
+  CaptureMemory().Release(crashReceivedTick);
   SYSTEMTIME crashReceivedAt{};
   GetLocalTime(&crashReceivedAt);
   if (!ResetEvent(proc.crashEvent)) {

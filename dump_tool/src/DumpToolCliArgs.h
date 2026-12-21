@@ -24,6 +24,15 @@ struct DumpToolCliArgs
   std::wstring lang_token;  // e.g. "en", "ko"
 };
 
+// The token of --helper-run: the helper's process id and a counter value,
+// "<digits>-<digits>".
+inline bool IsHelperRunToken(std::wstring_view token)
+{
+  const auto dash = token.find(L'-');
+  return token.size() <= 40u && dash != std::wstring_view::npos && dash != 0u && dash + 1u < token.size() &&
+         token.rfind(L'-') == dash && token.find_first_not_of(L"0123456789-") == std::wstring_view::npos;
+}
+
 inline std::wstring DumpToolCliUsage()
 {
   return
@@ -79,10 +88,7 @@ inline bool ParseDumpToolCliArgs(const std::vector<std::wstring_view>& argv, Dum
 
     if (a == L"--helper-run") {
       const auto token = i + 1 < n ? argv[++i] : std::wstring_view{};
-      const auto dash = token.find(L'-');
-      if (!out->helper_run.empty() || token.size() > 40u || dash == std::wstring_view::npos ||
-          dash == 0u || dash + 1u >= token.size() || token.rfind(L'-') != dash ||
-          token.find_first_not_of(L"0123456789-") != std::wstring_view::npos) {
+      if (!out->helper_run.empty() || !IsHelperRunToken(token)) {
         if (err) {
           *err = L"--helper-run requires a numeric run identifier";
         }

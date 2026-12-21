@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "CaptureCommon.h"
+#include "CaptureMemoryReserve.h"
 #include "CrashCapture.h"
 #include "DisplayChangeWatcher.h"
 #include "HelperCommon.h"
@@ -52,6 +53,7 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   std::uint32_t stateFlags,
   const FreezeCaptureRequest& request)
 {
+  CaptureMemory().Release(GetTickCount64());
   nlohmann::json displayChanges;
   if (decision.evaluatedAtQpcSec) {
     displayChanges = DisplayChanges().TryCaptureJson(*decision.evaluatedAtQpcSec - decision.secondsSinceHeartbeat);

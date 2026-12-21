@@ -218,6 +218,8 @@ skydiag_add_version_resource(
 target_link_libraries(SkyrimDiagDumpToolWinUILauncher
   PRIVATE
     skydiag_shared
+    nlohmann_json::nlohmann_json
+    Bcrypt
     Shell32
 )
 

@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "CaptureCommon.h"
+#include "CaptureMemoryReserve.h"
 #include "DumpToolLaunch.h"
 #include "FreezeCapture.h"
 #include "HelperCommon.h"
@@ -37,6 +38,7 @@ void DoManualCapture(
   if (CrashSignalPending(proc)) {
     return;
   }
+  CaptureMemory().Release(GetTickCount64());  // before the checks below need any of it
   const auto ts = AvailableCaptureTimestamp(outBase, L"SkyrimDiag_Manual_", proposedTs);
   const auto wctPath = outBase / (L"SkyrimDiag_WCT_Manual_" + ts + L".json");
   const auto dumpPath = (outBase / (L"SkyrimDiag_Manual_" + ts + L".dmp")).wstring();
