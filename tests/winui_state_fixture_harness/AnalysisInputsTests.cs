@@ -272,6 +272,9 @@ internal static partial class Program
             "the helper analyzer PID must not become the selected dump");
         Require(DumpToolInvocationOptions.Parse(["--wait-analysis-pid", "-1", "x.dmp"]).WaitAnalysisPid is null,
             "ignore an invalid process ID");
+        Require(DumpToolInvocationOptions.Parse(["x.dmp", "--helper-run", "12-34"]).DumpPath == "x.dmp" &&
+                DumpToolInvocationOptions.Parse(["--helper-run", "12-34", "x.dmp"]).DumpPath == "x.dmp",
+            "the launcher's helper run token must not become the selected dump");
         Require(await NativeAnalyzerBridge.WaitForHelperAnalysisAsync(int.MaxValue, CancellationToken.None),
             "an exited analyzer cannot delay opening a saved result");
         Require(await NativeAnalyzerBridge.WaitForHelperAnalysisAsync(Environment.ProcessId, CancellationToken.None),

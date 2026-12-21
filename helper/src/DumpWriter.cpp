@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <iterator>
 #include <optional>
 #include <string_view>
@@ -501,6 +502,19 @@ std::wstring FormatDumpRetryFailure(const std::optional<DumpWriteFailure>& first
     L", " + DescribeDumpProgress(firstFailure->progress) + L") and was retried with MiniDumpIgnoreInaccessibleMemory";
 }
 
+// Context that only adds to a dump. With no memory left to build it, the dump
+// is written without it.
+template <class Build>
+std::string OptionalStreamText(Build&& build)
+{
+  try {
+    return build();
+  } catch (const std::exception&) {
+    OutputDebugStringW(L"[SkyrimDiagHelper] Left an optional stream out of the dump.\n");
+    return {};
+  }
+}
+
 bool WriteDumpWithStreams(
   HANDLE process,
   std::uint32_t pid,
@@ -571,13 +585,15 @@ bool WriteDumpWithStreams(
 
   // RAM and commit come with the dump itself (SystemMemoryInfo and
   // ProcessVmCounters streams); the game's VRAM use does not.
-  const std::string gpuMemoryJson = internal::GpuMemoryJson(internal::QueryProcessGpuMemory(pid));
+  const std::string gpuMemoryJson =
+    OptionalStreamText([&] { return internal::GpuMemoryJson(internal::QueryProcessGpuMemory(pid)); });
   if (!gpuMemoryJson.empty()) {
     streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_GpuMemory, gpuMemoryJson));
   }
 
   // ADR-0024: a jump into freed code finds here whose hook stub it was.
-  const std::string hookPagesJson = internal::HookPages().ToJson(GetTickCount64());
+  const std::string hookPagesJson =
+    OptionalStreamText([] { return internal::HookPages().ToJson(GetTickCount64()); });
   if (!hookPagesJson.empty()) {
     streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_HookPages, hookPagesJson));
   }
@@ -589,8 +605,9 @@ bool WriteDumpWithStreams(
   std::string gpuDriverEventsJson;
   if (!isCrash && (dumpProfile.captureKind == CaptureKind::Hang || dumpProfile.captureKind == CaptureKind::Manual)) {
     const auto now = static_cast<std::uint64_t>(std::time(nullptr));
-    gpuDriverEventsJson =
-      internal::GpuDriverEventsJson(internal::QueryGpuDriverEvents(internal::ProcessStartUnix(pid), now));
+    gpuDriverEventsJson = OptionalStreamText([&] {
+      return internal::GpuDriverEventsJson(internal::QueryGpuDriverEvents(internal::ProcessStartUnix(pid), now));
+    });
   }
   if (!gpuDriverEventsJson.empty()) {
     streams.push_back(MakeTextStream(skydiag::protocol::kMinidumpUserStream_GpuDriverEvents, gpuDriverEventsJson));

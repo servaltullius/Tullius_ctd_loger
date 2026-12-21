@@ -51,6 +51,13 @@ internal sealed class DumpToolInvocationOptions
                 continue;
             }
 
+            // For the launcher, which logs a crash of this viewer.
+            if (string.Equals(a, "--helper-run", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
+            {
+                ++i;
+                continue;
+            }
+
             if (string.Equals(a, "--headless", StringComparison.OrdinalIgnoreCase))
             {
                 options.Headless = true;

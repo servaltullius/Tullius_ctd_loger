@@ -3,10 +3,9 @@
 #include "Analyzer.h"
 #include "DumpToolCliArgs.h"
 #include "DumpToolStartupUtil.h"
+#include "HelperRunLog.h"
 #include "I18nCore.h"
 #include "OutputWriter.h"
-#include "SkyrimDiagHandle.h"
-#include "SkyrimDiagLongPath.h"
 #include "Utf.h"
 
 #include <exception>
@@ -61,50 +60,13 @@ void BestEffortLowerPriority()
   SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
 }
 
-// The helper can exit while we analyze. Its log may already have rotated
-// into the next session. Append only through the very handle whose tail
-// contains this launch token, never open a new log or use a supplied path.
-void AppendToMatchingRun(
-  const std::filesystem::path& file, const std::string& marker, const std::string& line)
-{
-  skydiag::UniqueHandle log(CreateFileW(
-    skydiag::PathForIo(file).c_str(), GENERIC_READ | FILE_APPEND_DATA,
-    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-  LARGE_INTEGER length{};
-  if (log.get() == INVALID_HANDLE_VALUE || !GetFileSizeEx(log.get(), &length) || length.QuadPart <= 0) {
-    return;
-  }
-  constexpr LONGLONG kTailLimit = 2LL * 1024 * 1024;
-  const auto count = static_cast<DWORD>(length.QuadPart < kTailLimit ? length.QuadPart : kTailLimit);
-  LARGE_INTEGER offset{};
-  offset.QuadPart = length.QuadPart - count;
-  std::string tail(count, '\0');
-  DWORD read{};
-  if (!SetFilePointerEx(log.get(), offset, nullptr, FILE_BEGIN) ||
-      !ReadFile(log.get(), tail.data(), count, &read, nullptr) || read != count ||
-      tail.find(marker) == std::string::npos) {
-    return;
-  }
-  DWORD written{};
-  WriteFile(log.get(), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
-}
-
 int FinishHelperRun(const skydiag::dump_tool::cli::DumpToolCliArgs& args, int code) noexcept
 {
-  if (args.helper_run.empty()) {
-    return code;
-  }
   try {
-    const std::filesystem::path dump(args.dump_path);
-    const auto dir = ResolveCliOutputDir(args);
-    const auto token = skydiag::dump_tool::WideToUtf8(args.helper_run);
-    const auto marker = ", run=" + token + ").";
     const auto stage = code == 0 ? "published" : code == 3 ? "analyze" : "write_outputs";
-    const auto line = std::string("DumpTool CLI finished (dump=") +
-      skydiag::dump_tool::WideToUtf8(dump.filename().wstring()) + ", stage=" + stage +
-      ", exit_code=" + std::to_string(code) + ", run=" + token + ").\r\n";
-    AppendToMatchingRun(dir / L"SkyrimDiagHelper.log", marker, line);
-    AppendToMatchingRun(dir / (dump.stem().wstring() + L"_HelperLog.txt"), marker, line);
+    skydiag::dump_tool::AppendToHelperRun(
+      ResolveCliOutputDir(args), args.dump_path, args.helper_run, "DumpTool CLI finished",
+      std::string("stage=") + stage + ", exit_code=" + std::to_string(code));
   } catch (...) {  // A diagnostic must never change the analysis result.
     OutputDebugStringW(L"SkyrimDiag: unable to append the CLI completion status to the helper log.\n");
   }

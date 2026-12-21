@@ -589,10 +589,12 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   internal::BuildRecommendations(r, lang, ctx);
   r.summary_sentence = internal::BuildSummarySentence(r, lang, ctx);
   if (r.freeze_close.relation == "close_after_stall" && !isManualCapture && isHangLike) {
-    r.quick_answer.context_note = en
+    const std::wstring note = en
       ? L"The game had already stopped responding before the close request."
       : L"종료 요청이 들어오기 전에 이미 게임이 응답을 멈췄습니다.";
-    r.summary_sentence += L" " + r.quick_answer.context_note;
+    auto& context = r.quick_answer.context_note;
+    context = context.empty() ? note : note + L" " + context;
+    r.summary_sentence += L" " + note;
   }
   if (r.earlier_exception.detected && ctx.isCrashLike && !ctx.isFilteredCleanExit) {
     // ADR-0039: what happened first on the crashing thread, before what the

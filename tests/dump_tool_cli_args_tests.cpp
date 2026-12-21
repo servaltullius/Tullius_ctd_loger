@@ -14,6 +14,7 @@
 using skydiag::tests::source_guard::ReadAllText;
 
 using skydiag::dump_tool::cli::DumpToolCliArgs;
+using skydiag::dump_tool::cli::IsHelperRunToken;
 using skydiag::dump_tool::cli::ParseDumpToolCliArgs;
 
 static void Test_ParsesDumpPathAndOutDir()
@@ -85,7 +86,9 @@ static void Test_HelperRunUsesOnlyANumericIdentifier()
   std::wstring err;
   assert(ParseDumpToolCliArgs({ L"cli", L"a.dmp", L"--helper-run", L"10-99993" }, &a, &err));
   assert(a.helper_run == L"10-99993");
+  assert(IsHelperRunToken(L"10-99993"));
   for (const auto* value : { L"", L"-3", L"1-", L"1-2-3", L"1-2\n", L"C:\\logs\\file" }) {
+    assert(!IsHelperRunToken(value));
     assert(!ParseDumpToolCliArgs({ L"cli", L"a.dmp", L"--helper-run", value }, &a, &err));
   }
   assert(!ParseDumpToolCliArgs({ L"cli", L"a.dmp", L"--helper-run" }, &a, &err));

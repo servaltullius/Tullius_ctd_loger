@@ -332,6 +332,44 @@ void TestPressureIsReported()
     Require(AnyStartsWith(r.recommendations, tag, en ? L"98% of its limit" : L"한도의 98%"), "commit advice");
   }
 
+  // The quick answer names nobody here, so it says what may explain it and
+  // what to try.
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto answer = [&](AnalysisResult crash) {
+      BuildEvidenceAndSummary(crash, lang);
+      return crash.quick_answer;
+    };
+    const auto full = answer(MakeCrash(memory));
+    Require(full.case_id == "none" && full.suspect_mod.empty() && full.likelihood == "none", "memory names no mod");
+    Require(Contains(full.context_note, en ? L"98% of its memory limit (commit 99.2/101.6 GB)"
+                                           : L"한도의 98%(99.2/101.6 GB)"), "the quick answer gives the numbers");
+    Require(Contains(full.action, en ? L"page file" : L"페이지 파일"), "and one thing to try");
+
+    const auto normal = answer(MakeCrash(RealCrashMemory()));
+    Require(normal.context_note.empty() && !Contains(normal.action, en ? L"page file" : L"페이지 파일"),
+      "nothing to say below the limit");
+    auto vramOnly = RealCrashMemory();
+    vramOnly.vram_usage_bytes = memory.vram_usage_bytes;
+    Require(answer(MakeCrash(vramOnly)).context_note.empty(), "a full VRAM budget is common and stays in the evidence");
+    auto snapshot = memory;
+    snapshot.commit_includes_snapshot_clone = true;
+    Require(answer(MakeCrash(snapshot)).context_note.empty(), "no verdict for a PSS dump");
+
+    // Most captures at 90% had another cause: a named suspect keeps its answer.
+    const auto withMod = [&](const MemorySnapshot& m) {
+      auto crash = MakeCrash(m);
+      crash.fault_module_filename = L"SmoothCam.dll";
+      crash.fault_module_path = L"G:\\TAKEALOOK\\mods\\SmoothCam\\SKSE\\Plugins\\SmoothCam.dll";
+      return answer(crash);
+    };
+    const auto named = withMod(memory);
+    const auto namedBelow = withMod(RealCrashMemory());
+    Require(!named.suspect_mod.empty() && named.headline == namedBelow.headline && named.action == namedBelow.action &&
+              named.context_note == namedBelow.context_note,
+      "a named suspect's answer does not change");
+  }
+
   // A named candidate still comes first.
   auto r = MakeCrash(memory);
   r.fault_module_filename = L"SmoothCam.dll";

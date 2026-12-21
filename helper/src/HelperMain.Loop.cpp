@@ -6,6 +6,7 @@
 #include <format>
 #include <string>
 
+#include "CaptureMemoryReserve.h"
 #include "CrashCapture.h"
 #include "DumpToolLaunch.h"
 #include "FreezeCapture.h"
@@ -249,6 +250,11 @@ void RunHelperLoop(
       }
     }
 
+    // Not while a captured crash is on its way out: its analyzer and the
+    // viewer come next.
+    if (!state->crashCaptured.latched) {
+      CaptureMemory().Retake(GetTickCount64());
+    }
     RecordFinishedSaveLoads(proc, outBase, &state->saveLoads);
     NoteGameQuitRequest(proc, outBase, &state->hangState);
 
