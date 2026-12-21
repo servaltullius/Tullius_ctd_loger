@@ -475,9 +475,9 @@ void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answ
 }
 
 // ADR-0012: system commit near its limit, when the answer names nobody, no
-// candidate is left to check, and it has nothing of its own to try. Any other answer stays as it is: on a PC with
-// a large limit 90% still leaves gigabytes, and most such captures had
-// another cause.
+// candidate is left to check, and it has nothing of its own to try. Any other
+// answer stays as it is: on a PC with a large limit 90% still leaves
+// gigabytes, and most such captures had another cause.
 void AddMemoryPressureWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answer)
 {
   if (!answer.suspect_mod.empty() || !r.actionable_candidates.empty() || answer.action != ActionFor(Lead{}, en)) {
@@ -497,11 +497,7 @@ void AddMemoryPressureWithoutLead(const AnalysisResult& r, bool en, QuickAnswer&
       L"). Running out of memory can crash or freeze the game with no mod at fault."
     : L"기록 당시 PC의 메모리 사용량(커밋)이 한도의 " + percent + L"%(" + amount +
       L")였습니다. 메모리가 모자라면 모드에 문제가 없어도 게임이 튕기거나 멈출 수 있습니다.";
-  answer.action = en
-    ? L"Close other programs and enlarge the Windows page file (or let Windows manage its size), then play again. "
-      L"If it keeps happening, share this report when asking for help."
-    : L"다른 프로그램을 닫고 Windows 페이지 파일을 늘리거나 시스템이 관리하도록 둔 뒤 다시 플레이해 보세요. "
-      L"계속 반복되면 도움을 요청할 때 이 리포트를 함께 공유하세요.";
+  answer.action = MemoryShortageAction(en);
 }
 
 // ADR-0029: a graphics driver error moments before the crash. The mod the
@@ -782,6 +778,15 @@ void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool 
 }
 
 }  // namespace
+
+std::wstring MemoryShortageAction(bool en)
+{
+  return en
+    ? L"Close other programs and enlarge the Windows page file (or let Windows manage its size), then play again. "
+      L"If it keeps happening, share this report when asking for help."
+    : L"다른 프로그램을 닫고 Windows 페이지 파일을 늘리거나 시스템이 관리하도록 둔 뒤 다시 플레이해 보세요. "
+      L"계속 반복되면 도움을 요청할 때 이 리포트를 함께 공유하세요.";
+}
 
 std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCall& call, bool en)
 {

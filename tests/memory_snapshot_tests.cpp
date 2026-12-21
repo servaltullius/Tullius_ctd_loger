@@ -327,9 +327,10 @@ void TestPressureIsReported()
     Require(Contains(e->details, en ? L"system commit at 98% of the commit limit" : L"시스템 커밋이 한도의 98%"),
       "commit share");
     const std::wstring_view tag = en ? L"[Memory]" : L"[메모리]";
+    const std::wstring_view lead = en ? L"[Memory shortage]" : L"[메모리 부족]";
     Require(AnyStartsWith(r.recommendations, tag, en ? L"94% of its VRAM budget (21.48/22.82 GB)" : L"VRAM 예산의 94%(21.48/22.82 GB)"),
       "VRAM advice with the numbers");
-    Require(AnyStartsWith(r.recommendations, tag, en ? L"98% of its limit" : L"한도의 98%"), "commit advice");
+    Require(AnyStartsWith(r.recommendations, lead, en ? L"98% of its limit" : L"한도의 98%"), "commit advice");
   }
 
   // The quick answer names nobody here, so it says what may explain it and
@@ -345,6 +346,23 @@ void TestPressureIsReported()
     Require(Contains(full.context_note, en ? L"98% of its memory limit (commit 99.2/101.6 GB)"
                                            : L"한도의 98%(99.2/101.6 GB)"), "the quick answer gives the numbers");
     Require(Contains(full.action, en ? L"page file" : L"페이지 파일"), "and one thing to try");
+
+    // A file two mods provide is in most reports. The next step must not
+    // send the user there while the quick answer talks about memory.
+    const auto nextStep = [&](const MemorySnapshot& m) {
+      auto crash = MakeCrash(m);
+      auto& logo = crash.resources.emplace_back();
+      logo.path = L"meshes\\interface\\logo\\logo.nif";
+      logo.kind = L"nif";
+      logo.providers = { L"Menu A", L"Menu B" };
+      logo.is_conflict = true;
+      BuildEvidenceAndSummary(crash, lang);
+      return crash.recommendations.at(skydiag::dump_tool::SelectNextActionIndex(crash.recommendations));
+    };
+    Require(nextStep(memory).starts_with(en ? L"[Memory shortage]" : L"[메모리 부족]"),
+      "the next step agrees with the quick answer");
+    Require(nextStep(RealCrashMemory()).starts_with(en ? L"[Conflict]" : L"[충돌]"),
+      "without a shortage the conflict line still leads");
 
     const auto normal = answer(MakeCrash(RealCrashMemory()));
     Require(normal.context_note.empty() && !Contains(normal.action, en ? L"page file" : L"페이지 파일"),

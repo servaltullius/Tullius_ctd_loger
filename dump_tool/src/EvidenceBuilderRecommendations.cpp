@@ -1357,11 +1357,14 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     }
     if (pressure.commit_high) {
       const std::wstring amount = FormatGb(r.memory.commit_used_bytes, 1) + L"/" + FormatGb(r.memory.commit_limit_bytes, 1) + L" GB";
+      // The quick answer's own advice also leads the checklist (NextAction.cpp).
+      const bool leads = r.quick_answer.action == MemoryShortageAction(en);
+      const std::wstring tag = en ? (leads ? L"[Memory shortage]" : L"[Memory]") : (leads ? L"[메모리 부족]" : L"[메모리]");
       r.recommendations.push_back(en
-        ? (L"[Memory] At capture time system commit was at " + std::to_wstring(pressure.commit_percent) +
+        ? (tag + L" At capture time system commit was at " + std::to_wstring(pressure.commit_percent) +
             L"% of its limit (" + amount + L"). When it runs out, allocations fail and the game crashes. "
             L"Close other programs or enlarge the page file (or let Windows manage its size), then retest.")
-        : (L"[메모리] 캡처 당시 시스템 커밋이 한도의 " + std::to_wstring(pressure.commit_percent) +
+        : (tag + L" 캡처 당시 시스템 커밋이 한도의 " + std::to_wstring(pressure.commit_percent) +
             L"%(" + amount + L")였습니다. 한도에 닿으면 메모리 할당이 실패해 게임이 튕깁니다. "
             L"다른 프로그램을 닫거나 페이지 파일을 늘린(또는 시스템이 관리하도록 둔) 뒤 재현 여부를 확인하세요."));
     }
