@@ -386,6 +386,17 @@ void TestPressureIsReported()
     Require(!named.suspect_mod.empty() && named.headline == namedBelow.headline && named.action == namedBelow.action &&
               named.context_note == namedBelow.context_note,
       "a named suspect's answer does not change");
+
+    // A fault in Crash Logger's own code already has its explanation: the
+    // crash it was reporting, in its log.
+    auto own = MakeCrash(memory);
+    own.fault_module_filename = L"CrashLogger.dll";
+    BuildEvidenceAndSummary(own, lang);
+    const auto step = skydiag::dump_tool::SelectNextActionIndex(own.recommendations);
+    Require(own.quick_answer.suspect_mod.empty() && own.quick_answer.context_note.empty() &&
+              !Contains(own.quick_answer.action, en ? L"page file" : L"페이지 파일"),
+      "no memory answer for a fault inside Crash Logger");
+    Require(Contains(own.recommendations.at(step), L"CrashLogger"), "its own explanation stays the next step");
   }
 
   // A named candidate still comes first.

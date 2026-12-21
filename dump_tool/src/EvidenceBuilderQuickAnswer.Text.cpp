@@ -477,10 +477,12 @@ void AddMechanismWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answ
 // ADR-0012: system commit near its limit, when the answer names nobody, no
 // candidate is left to check, and it has nothing of its own to try. Any other
 // answer stays as it is: on a PC with a large limit 90% still leaves
-// gigabytes, and most such captures had another cause.
+// gigabytes, and most such captures had another cause. A fault inside Crash
+// Logger is one: the report sends the user to the crash it was logging.
 void AddMemoryPressureWithoutLead(const AnalysisResult& r, bool en, QuickAnswer& answer)
 {
-  if (!answer.suspect_mod.empty() || !r.actionable_candidates.empty() || answer.action != ActionFor(Lead{}, en)) {
+  if (!answer.suspect_mod.empty() || !r.actionable_candidates.empty() || answer.action != ActionFor(Lead{}, en) ||
+      (r.exc_code != 0 && IsCrashLoggerModuleName(r.fault_module_filename))) {
     return;
   }
   const auto pressure = AssessMemoryPressure(r.memory);
