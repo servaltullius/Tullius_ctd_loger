@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace skydiag::dump_tool::internal {
 
@@ -116,10 +117,20 @@ FaultInstructionInfo ProbeFaultInstruction(
   // address it pushed is on top of the stack, right after that call.
   std::uint64_t ret = 0;
   std::size_t gotRet = 0;
-  std::array<std::uint8_t, kMaxX64InstructionBytes> before{};
-  std::size_t gotBefore = 0;
-  if (!mem.Read(fault.registers[4], &ret, sizeof(ret), gotRet) || gotRet != sizeof(ret) || ret < before.size() ||
-      !mem.Read(ret - before.size(), before.data(), before.size(), gotBefore) || gotBefore != before.size()) {
+  if (!mem.Read(fault.registers[4], &ret, sizeof(ret), gotRet) || gotRet != sizeof(ret)) {
+    return info;
+  }
+  // Enough to see what a virtual call did before it, else the call alone.
+  std::vector<std::uint8_t> before;
+  for (const std::size_t size : { std::size_t{ 48 }, kMaxX64InstructionBytes }) {
+    std::size_t gotBefore = 0;
+    before.resize(size);
+    if (ret >= size && mem.Read(ret - size, before.data(), size, gotBefore) && gotBefore == size) {
+      break;
+    }
+    before.clear();
+  }
+  if (before.empty()) {
     return info;
   }
   const auto site = minidump::FindModuleIndexForAddress(modules, ret);
@@ -134,11 +145,28 @@ FaultInstructionInfo ProbeFaultInstruction(
     }
     return value;
   };
+  const auto& m = modules[*site];
+  const auto setCall = [&](const X64Instruction& call, std::size_t length) {
+    info.call_site = minidump::ModulePlusOffsetText(m.filename, ret - length - m.base);
+    info.call_instruction = FormatX64Call(call, ret);
+  };
   std::size_t length = 0;
   if (const auto call = FindCallTo(before.data(), before.size(), ret, fault.address, fault.registers, readQword, &length)) {
-    const auto& m = modules[*site];
-    info.call_site = minidump::ModulePlusOffsetText(m.filename, ret - length - m.base);
-    info.call_instruction = FormatX64Call(*call, ret);
+    setCall(*call, length);
+  }
+  // ADR-0050: a virtual call in the game's code through a table that is in no
+  // module. Dumps do not hold such memory, so FindCallTo cannot read the slot
+  // there; the return address on top of the stack is this call's all the same.
+  if (m.is_game_exe) {
+    if (const auto call = FindCallThroughObjectTable(before.data(), before.size(), &length)) {
+      const auto table = fault.registers[static_cast<std::size_t>(call->memory.base)];
+      if (!minidump::FindModuleIndexForAddress(modules, table) &&
+          MemoryStateAt(dumpBase, dumpSize, table) == "not_executable") {
+        info.object_table_register = X64RegisterName(call->memory.base);
+        info.object_table_address = table;
+        setCall(*call, length);
+      }
+    }
   }
   return info;
 }

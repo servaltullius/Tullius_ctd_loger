@@ -224,7 +224,124 @@ bool AnyCallEndingAt(const std::uint8_t* before, std::size_t size, Visit&& visit
   return false;
 }
 
+// Where an instruction writes a general-purpose register, for the few forms
+// compilers put between loading a function table and calling through it.
+// false: another form, or one that writes reg.
+bool LeavesRegisterAlone(const std::uint8_t* code, std::size_t length, int reg)
+{
+  std::size_t at = 0;
+  while (at < length && (code[at] == 0x66u || code[at] == 0xF2u || code[at] == 0xF3u)) {
+    ++at;
+  }
+  const std::uint8_t rex = at < length && (code[at] & 0xF0u) == 0x40u ? code[at++] : std::uint8_t{ 0 };
+  if (at >= length) {
+    return false;
+  }
+  const std::uint8_t opcode = code[at++];
+  if (opcode >= 0xB8u && opcode <= 0xBFu) {  // mov reg, imm
+    return ((opcode & 7) | ((rex & 1) << 3)) != reg;
+  }
+  if (at >= length) {
+    return false;
+  }
+  if (opcode == 0x0Fu) {
+    switch (code[at]) {  // SSE moves and xorps: no general-purpose register
+      case 0x10: case 0x11: case 0x28: case 0x29: case 0x57: case 0x6F: case 0x7F: case 0xD6:
+        return true;
+      default:
+        return false;
+    }
+  }
+  const std::uint8_t modrm = code[at];
+  const int inReg = ((modrm >> 3) & 7) | ((rex & 4) << 1);
+  const int inRm = (modrm & 7) | ((rex & 1) << 3);
+  switch (opcode) {
+    case 0x8B: case 0x8D: case 0x33:  // mov, lea, xor into the reg field
+      return inReg != reg;
+    case 0x89: case 0x31: case 0xC7:  // into r/m
+      return (modrm >> 6) != 3u || inRm != reg;
+    case 0x88: case 0xC6:  // a byte into r/m; as a register it may be ah..bh, part of another one
+      return (modrm >> 6) != 3u;
+    default:
+      return false;
+  }
+}
+
+// Whether code[0..size) starts with "mov reg, [object]": the load of the
+// table a C++ object has at its start. Another offset, or a value kept on the
+// stack, would be some other pointer.
+bool LoadsObjectTable(const std::uint8_t* code, std::size_t size, int reg)
+{
+  if (size < 3u || (code[0] & 0xF8u) != 0x48u || code[1] != 0x8Bu ||
+      (((code[2] >> 3) & 7) | ((code[0] & 4) << 1)) != reg) {
+    return false;
+  }
+  const auto load = DecodeX64Instruction(code, size);
+  return load && load->has_memory && !load->memory.rip_relative && load->memory.base >= 0 &&
+         load->memory.base != kRsp && load->memory.index < 0 && load->memory.displacement == 0;
+}
+
+// The length of "mov reg, constant", an argument of many calls that
+// DecodeX64Instruction does not cover; 0 for anything else.
+std::size_t MovConstantLength(const std::uint8_t* code, std::size_t size)
+{
+  const std::size_t rex = size > 0u && (code[0] & 0xF0u) == 0x40u ? 1u : 0u;
+  if (size <= rex || (code[rex] & 0xF8u) != 0xB8u) {
+    return 0;
+  }
+  const std::size_t length = rex + 1u + (rex != 0u && (code[0] & 8u) != 0u ? 8u : 4u);
+  return length <= size ? length : 0u;
+}
+
+// Whether code[0..end) ends with that load and instructions that leave reg
+// alone.
+bool EndsWithObjectTableLoad(const std::uint8_t* code, std::size_t end, int reg)
+{
+  constexpr std::size_t kLookBack = 32;
+  for (std::size_t distance = 3; distance <= std::min(end, kLookBack); ++distance) {
+    std::size_t at = end - distance;
+    if (!LoadsObjectTable(code + at, distance, reg)) {
+      continue;
+    }
+    for (bool first = true; at < end; first = false) {
+      auto length = MovConstantLength(code + at, end - at);
+      if (length == 0u) {
+        const auto insn = DecodeX64Instruction(code + at, end - at);
+        length = insn ? insn->length : 0u;
+      }
+      if (length == 0u || (!first && !LeavesRegisterAlone(code + at, length, reg))) {
+        break;
+      }
+      at += length;
+    }
+    if (at == end) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
+
+std::optional<X64Instruction> FindCallThroughObjectTable(
+  const std::uint8_t* before, std::size_t size, std::size_t* outLength)
+{
+  std::optional<X64Instruction> found;
+  (void)AnyCallEndingAt(before, size, [&](const X64Instruction& insn, std::size_t length) {
+    const auto& slot = insn.memory;
+    if (!insn.has_memory || slot.rip_relative || slot.base < 0 || slot.base == kRsp || slot.index >= 0 ||
+        slot.displacement < 0 || slot.displacement % 8 != 0 ||
+        !EndsWithObjectTableLoad(before, size - length, slot.base)) {
+      return false;
+    }
+    found = insn;
+    if (outLength) {
+      *outLength = length;
+    }
+    return true;
+  });
+  return found;
+}
 
 bool EndsWithCall(const std::uint8_t* before, std::size_t size)
 {

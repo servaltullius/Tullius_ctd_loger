@@ -4484,9 +4484,38 @@ void TestGameOnlyNullCallKeepsPointerScanAsContext()
     auto other = base;
     other.stackwalk_primary_tid++;
     checkKept(other, "a walk from another thread is not sufficient");
+    // ADR-0050: a mod's hook code the walk went through is some mod's, but
+    // the addresses left on the stack do not say whose.
     auto hook = base;
-    hook.stackwalk_primary_modules[2].clear();
-    checkKept(hook, "another unmapped frame could be a trampoline");
+    hook.stackwalk_primary_modules = { L"", L"SkyrimSE.exe", L"", L"SkyrimSE.exe", L"KERNEL32.DLL", L"ntdll.dll" };
+    hook.stackwalk_primary_pcs = { 0, 0x7FF6000001000ull, 0x277E93A4012ull, 0x7FF6000002000ull, 0x7FFA000001000ull,
+      0x7FFB000001000ull };
+    BuildEvidenceAndSummary(hook, lang);
+    Require(hook.suspects.empty() && hook.quick_answer.suspect_file.empty() && hook.actionable_candidates.empty(),
+      "hook code of an unknown mod makes no stale address a suspect");
+    Require(std::any_of(hook.evidence.begin(), hook.evidence.end(), [&](const auto& row) {
+      return Contains(row.details, lang == i18n::Language::kEnglish ? L"Frame 3 of the call stack (0x277e93a4012)"
+                                                                    : L"콜스택의 3번째 프레임(0x277e93a4012)");
+    }), "the evidence says that a mod's hook is on the call stack");
+    // The mods below a console command's function handed it on. One above it
+    // is on the command's own path.
+    auto command = hook;
+    command.console_command = { "CenterOnCell", "COC" };
+    command.console_command_frame = 3;
+    command.console_command_passers = { L"CCExtender.dll" };
+    command.stackwalk_primary_modules = { L"", L"SkyrimSE.exe", L"", L"SkyrimSE.exe", L"CCExtender.dll", L"ntdll.dll" };
+    BuildEvidenceAndSummary(command, lang);
+    Require(command.suspects.empty() && command.quick_answer.suspect_file.empty() &&
+              command.actionable_candidates.empty() && command.null_jump_scan_context.size() == 2,
+      "a mod that hooked the console does not bring the stale addresses back");
+    auto onThePath = base;
+    onThePath.console_command = { "CenterOnCell", "COC" };
+    onThePath.console_command_frame = 3;
+    onThePath.stackwalk_primary_modules = { L"", L"SkyrimSE.exe", L"WorldHook.dll", L"SkyrimSE.exe", L"ntdll.dll" };
+    checkKept(onThePath, "a mod between the crash and the command's function");
+    auto hookFirst = base;
+    hookFirst.stackwalk_primary_modules[1].clear();
+    checkKept(hookFirst, "a null call from hook code itself is some mod's");
     auto plugin = base;
     plugin.stackwalk_primary_modules[1] = L"RealCaller.dll";
     checkKept(plugin, "a real plugin caller must stay visible");
@@ -4502,6 +4531,57 @@ void TestGameOnlyNullCallKeepsPointerScanAsContext()
     BuildEvidenceAndSummary(result, lang);
     Require(result.suspects.size() == 1 && result.null_jump_scan_context.size() == 1,
       "a second rebuild keeps both observations without duplicates");
+  }
+}
+
+// ADR-0050: a crash or freeze while the game carries out a console command
+// says which one, whatever else the answer names.
+void TestConsoleCommandOnTheCallStackIsNamed()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const std::wstring note = en
+      ? L"The game was carrying out the console command CenterOnCell (COC), typed in the console or run by a mod."
+      : L"게임이 콘솔의 CenterOnCell(COC) 명령을 처리하던 중이었습니다. 콘솔에 직접 입력했거나 모드가 대신 실행한 "
+        L"명령입니다.";
+    for (const bool freeze : { false, true }) {
+      AnalysisResult r{};
+      r.dump_path = freeze ? L"C:\\Logs\\SkyrimDiag_Hang_20261211_090539_330.dmp"
+                           : L"C:\\Logs\\SkyrimDiag_Crash_20261223_005328_342.dmp";
+      if (!freeze) {
+        r.exc_code = 0xC0000005u;
+        r.exc_addr = 0x7FF600001000ull;
+        r.fault_module_filename = L"SkyrimSE.exe";
+      }
+      auto plain = r;
+      BuildEvidenceAndSummary(plain, lang);
+      Require(!Contains(plain.quick_answer.context_note, L"CenterOnCell"), "no command: nothing about one");
+      r.console_command = { "CenterOnCell", "COC" };
+      BuildEvidenceAndSummary(r, lang);
+      Require(r.quick_answer.context_note.starts_with(note), "the quick answer names the command");
+      Require(r.quick_answer.headline == plain.quick_answer.headline && r.quick_answer.action == plain.quick_answer.action,
+        "it explains and points at no mod");
+      Require(std::any_of(r.evidence.begin(), r.evidence.end(), [&](const auto& row) {
+        return row.title == (en ? L"During a console command" : L"콘솔 명령을 처리하던 중") && row.details.starts_with(note);
+      }), "and so does the evidence");
+      const auto summary =
+        skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
+      Require(summary["console_command"]["name"] == "CenterOnCell" && summary["console_command"]["alias"] == "COC" &&
+                summary["console_command"]["passed_through"].empty(),
+        "the summary JSON has both names");
+      r.console_command_passers = { L"CCExtender.dll", L"LexiconSKSE.dll" };
+      BuildEvidenceAndSummary(r, lang);
+      Require(r.quick_answer.suspect_file.empty() &&
+                std::any_of(r.evidence.begin(), r.evidence.end(), [&](const auto& row) {
+                  return Contains(row.details, en ? L"passed through CCExtender.dll, LexiconSKSE.dll."
+                                                  : L"CCExtender.dll, LexiconSKSE.dll을(를) 거쳤습니다.");
+                }),
+        "the mods it passed through are told, not suspected");
+      r.console_command.alias.clear();
+      BuildEvidenceAndSummary(r, lang);
+      Require(Contains(r.quick_answer.context_note, en ? L"command CenterOnCell, typed" : L"콘솔의 CenterOnCell 명령을"),
+        "a command without a short name");
+    }
   }
 }
 
@@ -4917,6 +4997,7 @@ int main()
     TestCrashLoggerFreezeExceptionWithSecondFault();
     TestNullCallSuspectTakesTheCandidateGrade();
     TestGameOnlyNullCallKeepsPointerScanAsContext();
+    TestConsoleCommandOnTheCallStackIsNamed();
     TestScanSuspectBackedByAFrameIsNoNearbyClue();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
     TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();

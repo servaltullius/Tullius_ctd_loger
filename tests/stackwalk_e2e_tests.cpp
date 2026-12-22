@@ -1,6 +1,7 @@
 #include <Windows.h>
 #include <DbgHelp.h>
 #include <Psapi.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include <thread>
@@ -194,6 +196,65 @@ __declspec(noinline) bool FaultUnderTheHandler()
     return true;
   }
   return false;
+}
+
+// ADR-0050: a mod's hook in the middle of HookedFunction. The hooked place
+// jumps into code outside every module, which calls HookPayload in
+// HookedFunction's own stack frame and jumps back to the place after it.
+// Here the hooked place is the call through g_hookEntry: the hook code takes
+// its return address off the stack, so it is entered as by a jump.
+using HookEntry = void (*)();
+HookEntry volatile g_hookEntry = nullptr;
+std::uint64_t g_hookReturn = 0;
+bool g_hookedDumpWritten = false;
+std::filesystem::path g_hookedDumpPath;
+std::string g_hookPagesJson;
+
+__declspec(noinline) void LearnHookReturn()
+{
+  g_hookReturn = reinterpret_cast<std::uint64_t>(_ReturnAddress());
+}
+
+__declspec(noinline) void HookPayload()
+{
+  CONTEXT here{};
+  RtlCaptureContext(&here);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+  record.ExceptionAddress = reinterpret_cast<void*>(here.Rip);
+  EXCEPTION_POINTERS pointers{ &record, &here };
+  MINIDUMP_EXCEPTION_INFORMATION info{ GetCurrentThreadId(), &pointers, FALSE };
+  MINIDUMP_USER_STREAM streams[] = {
+    { skydiag::protocol::kMinidumpUserStream_Blackbox, static_cast<ULONG>(sizeof(skydiag::SharedLayout)), g_gameStream },
+    { skydiag::protocol::kMinidumpUserStream_HookPages, static_cast<ULONG>(g_hookPagesJson.size()),
+      g_hookPagesJson.data() },
+  };
+  MINIDUMP_USER_STREAM_INFORMATION user{ static_cast<ULONG>(std::size(streams)), streams };
+  const HANDLE file = CreateFileW(
+    g_hookedDumpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file != INVALID_HANDLE_VALUE) {
+    // From another thread, so that this one's stack holds still.
+    std::thread writer([&] {
+      g_hookedDumpWritten = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                              static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &info,
+                              &user, nullptr) != FALSE;
+    });
+    writer.join();
+    CloseHandle(file);
+  }
+  g_sink.fetch_add(7);
+}
+
+__declspec(noinline) void HookedFunction()
+{
+  g_hookEntry();
+  g_sink.fetch_add(11);
+}
+
+__declspec(noinline) void CallHookedFunction()
+{
+  HookedFunction();
+  g_sink.fetch_add(13);
 }
 
 std::size_t FindFrame(const std::vector<std::wstring>& frames, const wchar_t* name)
@@ -601,8 +662,9 @@ void TestMemory64ListCountOverflowIsRejected()
 }
 
 // ADR-0034: a crash walk with only the game and Windows on it skips the
-// pointer scan; an overlay's hook DLL on the path, a frame outside every
-// module, a freeze, or another thread's walk keeps it.
+// pointer scan, a mod's hook code it went through included (ADR-0050); an
+// overlay's hook DLL on the path, a crash outside every module, a freeze, or
+// another thread's walk keeps it.
 void TestCompleteGameWalkSkipsStackScan()
 {
   using skydiag::dump_tool::internal::ChooseStackScan;
@@ -641,8 +703,12 @@ void TestCompleteGameWalkSkipsStackScan()
     "an overlay's hook DLL on the path");
   auto outsideModules = gameOnly;
   outsideModules.insert(outsideModules.begin() + 2, 0x500000000ull);
-  Require(!CompleteWalkWithoutPluginFrames(modules, outsideModules, marks(outsideModules), true),
-    "a frame outside every module");
+  Require(CompleteWalkWithoutPluginFrames(modules, outsideModules, marks(outsideModules), true),
+    "hook code on the way down names no plugin");
+  auto crashedOutside = gameOnly;
+  crashedOutside.insert(crashedOutside.begin(), 0x500000000ull);
+  Require(!CompleteWalkWithoutPluginFrames(modules, crashedOutside, marks(crashedOutside), true),
+    "a crash outside every module");
 
   // A walk with a thread-entry hook AND an unmapped trampoline frame marks the
   // entry hook (3 game frames directly above it) but is NOT complete-without-plugin-frames.
@@ -871,9 +937,111 @@ void TestCrashHandlersOwnDispatchIsNoEarlierException()
   std::filesystem::remove_all(outBase);
 }
 
+// Runs HookedFunction with a hook in it and analyzes the dump taken below the
+// hook. pushes: values the hook code has on the stack during its call, which
+// the helper's record of the jump back does not show.
+skydiag::dump_tool::AnalysisResult AnalyzeDumpBelowHookCode(std::uint8_t pushes, bool recordJump = true)
+{
+  const auto outBase = MakeTempDir(L"skydiag_hook_code_e2e");
+  g_hookedDumpPath = outBase / L"SkyrimDiag_Crash_20261223_005328_342.dmp";
+  g_hookedDumpWritten = false;
+  const auto game = MakeSharedLayout();
+  g_gameStream = game.get();
+
+  g_hookEntry = &LearnHookReturn;
+  HookedFunction();
+  auto* page = static_cast<std::uint8_t*>(
+    VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  Require(page != nullptr && g_hookReturn != 0u, "a page for the hook code");
+  std::vector<std::uint8_t> code = { 0x58 };  // pop rax: back in the hooked function's frame
+  const auto put = [&](std::initializer_list<std::uint8_t> bytes) { code.insert(code.end(), bytes); };
+  const auto putAddress = [&](std::uint64_t address) {
+    for (int i = 0; i < 8; ++i) {
+      code.push_back(static_cast<std::uint8_t>(address >> (8 * i)));
+    }
+  };
+  for (std::uint8_t i = 0; i < pushes; ++i) {
+    put({ 0x6A, 0x00 });  // push 0
+  }
+  put({ 0x48, 0xB8 });  // mov rax, HookPayload
+  putAddress(reinterpret_cast<std::uint64_t>(&HookPayload));
+  put({ 0xFF, 0xD0 });  // call rax
+  put({ 0x48, 0x83, 0xC4, static_cast<std::uint8_t>(pushes * 8u) });  // add rsp, pushes * 8
+  put({ 0x90, 0x90, 0x90, 0x90 });
+  const auto jumpOffset = code.size();
+  put({ 0xFF, 0x25, 0, 0, 0, 0 });  // jmp [rip+0]: back to HookedFunction
+  putAddress(g_hookReturn);
+  std::memcpy(page, code.data(), code.size());
+  FlushInstructionCache(GetCurrentProcess(), page, code.size());
+
+  const auto stub = [&](std::size_t offset) {
+    char text[128]{};
+    std::snprintf(text, sizeof(text), R"({"offset":%zu,"length":14,"kind":"jmp_abs","target":"0x%llX"})", offset,
+      static_cast<unsigned long long>(g_hookReturn));
+    return std::string(text);
+  };
+  char pageStart[128]{};
+  std::snprintf(pageStart, sizeof(pageStart),
+    R"({"version":1,"scans":1,"pages":[{"base":"0x%llX","size":4096,"last_seen_ms_ago":5,"stubs":[)",
+    reinterpret_cast<unsigned long long>(page));
+  // Without the jump back, the record still knows the page as hook code.
+  g_hookPagesJson = pageStart + stub(recordJump ? jumpOffset : 0x800u) + "]}]}";
+
+  g_hookEntry = reinterpret_cast<HookEntry>(page);
+  CallHookedFunction();
+  g_gameStream = nullptr;
+  Require(g_hookedDumpWritten, "the dump was written below the hook code");
+  VirtualFree(page, 0, MEM_RELEASE);
+
+  skydiag::dump_tool::AnalyzeOptions opt{};
+  opt.language = skydiag::dump_tool::i18n::Language::kEnglish;
+  opt.output_dir = outBase.wstring();
+  opt.use_crash_logger = false;
+  skydiag::dump_tool::AnalysisResult result{};
+  std::wstring err;
+  Require(skydiag::dump_tool::AnalyzeDump(g_hookedDumpPath.wstring(), outBase.wstring(), opt, result, &err),
+    "AnalyzeDump failed on the dump below the hook code");
+  std::filesystem::remove_all(outBase);
+  return result;
+}
+
+// ADR-0050: the walk goes on below a mod's hook code to the thread's start;
+// without a recorded jump back, or when the code had moved the stack pointer,
+// it stays cut there instead of guessing.
+void TestWalkGoesOnBelowHookCode()
+{
+  const auto through = AnalyzeDumpBelowHookCode(0);
+  const auto& frames = through.stackwalk_primary_frames;
+  const auto payload = FindFrame(frames, L"HookPayload");
+  const auto hooked = FindFrame(frames, L"::HookedFunction+");
+  const auto caller = FindFrame(frames, L"CallHookedFunction");
+  if (!(payload < hooked && hooked < caller && caller < frames.size())) {
+    for (const auto& frame : frames) {
+      std::fwprintf(stderr, L"  %ls\n", frame.c_str());
+    }
+    std::fprintf(stderr, "cut: %s\n", through.stackwalk_truncation.c_str());
+    Require(false, "the hooked function and its caller are below the hook code");
+  }
+  Require(hooked == payload + 2u && frames[payload + 1u].starts_with(L"0x"), "the hook code is a frame of its own");
+  Require(through.stackwalk_truncation.empty() && through.stackwalk_reached_thread_start,
+    "the walk ends at the thread's start and is not cut");
+  Require(through.stackwalk_primary_modules.size() == through.stackwalk_primary_pcs.size() &&
+            _wcsicmp(through.stackwalk_primary_modules.back().c_str(), L"ntdll.dll") == 0,
+    "which is Windows' own");
+
+  const auto shifted = AnalyzeDumpBelowHookCode(8);
+  Require(shifted.stackwalk_truncation == "outside_modules" && !shifted.stackwalk_reached_thread_start &&
+            FindFrame(shifted.stackwalk_primary_frames, L"::HookedFunction+") == shifted.stackwalk_primary_frames.size(),
+    "a moved stack pointer leads nowhere, so the walk stays cut");
+  const auto unrecorded = AnalyzeDumpBelowHookCode(0, /*recordJump=*/false);
+  Require(unrecorded.stackwalk_truncation == "outside_modules" && unrecorded.stackwalk_truncation_hook_page != 0u,
+    "no jump back near the cut: cut in hook code, as before");
+}
+
 int main()
 {
   try {
+    TestWalkGoesOnBelowHookCode();
     TestEarlierExceptionFromARealDispatch();
     TestCrashHandlersOwnDispatchIsNoEarlierException();
     TestCompleteGameWalkSkipsStackScan();

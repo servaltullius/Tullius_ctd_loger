@@ -290,6 +290,51 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     r.evidence.push_back(std::move(e));
   }
 
+  if (const auto command = DescribeConsoleCommand(r, en); !command.empty()) {
+    EvidenceItem e{};
+    e.confidence_level = i18n::ConfidenceLevel::kHigh;
+    e.confidence = ConfidenceText(lang, e.confidence_level);
+    e.title = en ? L"During a console command" : L"콘솔 명령을 처리하던 중";
+    e.details = command + (en ? L" The function that carries it out is on the call stack (from the command table in "
+                                L"SkyrimSE.exe)."
+                              : L" 이 명령을 처리하는 함수가 콜스택에 있습니다(SkyrimSE.exe의 명령 표에서 확인).");
+    if (!r.console_command_passers.empty()) {
+      const auto passers = JoinCommaSeparated(r.console_command_passers);
+      e.details += en
+        ? (L" Before that the command passed through " + passers +
+           L". A mod there hooked the console or ran the command, and the game was carrying it out by itself, so it "
+           L"is not a suspect on this alone.")
+        : (L" 명령은 그 전에 " + passers +
+           L"을(를) 거쳤습니다. 콘솔을 후킹했거나 명령을 실행한 모드입니다. 그 뒤로는 게임이 명령을 처리하던 중이었으므로 "
+           L"이것만으로 의심 후보에 넣지 않습니다.");
+    }
+    r.evidence.push_back(std::move(e));
+  }
+
+  // ADR-0050: a frame outside every module below the first one is hook code
+  // the walk went on through.
+  if (const auto& modules = r.stackwalk_primary_modules; modules.size() == r.stackwalk_primary_pcs.size()) {
+    const auto hook = modules.empty() ? modules.end() : std::find(modules.begin() + 1, modules.end(), std::wstring{});
+    if (hook != modules.end()) {
+      const auto depth = static_cast<std::size_t>(hook - modules.begin());
+      const auto addr = WideHexLower(r.stackwalk_primary_pcs[depth]);
+      const auto number = std::to_wstring(depth + 1u);
+      EvidenceItem e{};
+      e.confidence_level = i18n::ConfidenceLevel::kMedium;
+      e.confidence = ConfidenceText(lang, e.confidence_level);
+      e.title = en ? L"A mod's hook code on the call stack" : L"콜스택에 있는 모드의 후킹 코드";
+      e.details = en
+        ? (L"Frame " + number + L" of the call stack (" + addr +
+           L") is code a mod made to hook a game function. It has no unwind data, so the frames below it were found "
+           L"through the jump back that the helper recorded there during the game. The dump does not say which mod "
+           L"the hook belongs to.")
+        : (L"콜스택의 " + number + L"번째 프레임(" + addr +
+           L")은 모드가 게임 함수를 후킹하며 만든 코드입니다. 스택 해제 정보가 없는 코드라서, Helper가 게임 중에 그곳에서 "
+           L"기록한 되돌아가는 점프를 따라 그 아래를 이었습니다. 어느 모드의 후킹인지는 덤프에 없습니다.");
+      r.evidence.push_back(std::move(e));
+    }
+  }
+
   if (!r.stackwalk_truncation.empty()) {
     const auto addr = WideHexLower(r.stackwalk_truncation_address);
     const std::wstring depth = std::to_wstring(r.stackwalk_truncation_depth);

@@ -36,6 +36,8 @@ add_library(SkyrimDiagDumpToolCore STATIC
   src/EarlierException.h
   src/EngineSpinLoop.cpp
   src/EngineSpinLoop.h
+  src/ConsoleCommand.cpp
+  src/ConsoleCommand.h
   src/FaultInstruction.cpp
   src/X64Decode.cpp
   src/FaultInstructionText.cpp

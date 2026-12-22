@@ -764,6 +764,16 @@ target_include_directories(skydiag_fault_instruction_tests PRIVATE
 )
 add_test(NAME skydiag_fault_instruction_tests COMMAND skydiag_fault_instruction_tests)
 
+# ADR-0050: console command names from the game's own command table.
+add_executable(skydiag_console_command_tests
+  console_command_tests.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src/ConsoleCommand.cpp"
+)
+target_include_directories(skydiag_console_command_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+)
+add_test(NAME skydiag_console_command_tests COMMAND skydiag_console_command_tests)
+
 # ADR-0039: the exception the crashing thread was handling, found on its stack.
 add_executable(skydiag_earlier_exception_tests
   earlier_exception_tests.cpp
@@ -1359,6 +1369,27 @@ if(WIN32)
     COMMAND skydiag_graphics_driver_hang_e2e_tests "$<TARGET_FILE:skydiag_fake_graphics_driver>")
   set_tests_properties(skydiag_graphics_driver_hang_e2e_tests PROPERTIES TIMEOUT 120)
 
+  # ADR-0050: a crash inside a console command, below a mod that hooked the
+  # console. The program is called SkyrimSE.exe and has a command table of its
+  # own; the stand-in DLL is loaded as the mod.
+  add_executable(skydiag_console_command_crash_e2e_tests
+    console_command_crash_e2e_tests.cpp
+  )
+  set_target_properties(skydiag_console_command_crash_e2e_tests PROPERTIES
+    OUTPUT_NAME SkyrimSE
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/console_command_crash_e2e"
+  )
+  target_include_directories(skydiag_console_command_crash_e2e_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+  )
+  target_link_libraries(skydiag_console_command_crash_e2e_tests PRIVATE
+    skydiag_helper_runtime_test_support
+    SkyrimDiagDumpToolCore
+  )
+  add_dependencies(skydiag_console_command_crash_e2e_tests skydiag_fake_graphics_driver)
+  add_test(NAME skydiag_console_command_crash_e2e_tests
+    COMMAND skydiag_console_command_crash_e2e_tests "$<TARGET_FILE:skydiag_fake_graphics_driver>")
+
   # ADR-0010: the crash dump writer adds the objects the crash registers point
   # at, and the production analyzer reads their type, FormID and plugins back.
   add_executable(skydiag_crash_object_e2e_tests
@@ -1484,6 +1515,7 @@ if(WIN32)
   set_tests_properties(
     skydiag_crash_dump_context_tests
     skydiag_crash_object_e2e_tests
+    skydiag_console_command_crash_e2e_tests
     skydiag_stackwalk_e2e_tests
     skydiag_memory_snapshot_e2e_tests
     PROPERTIES TIMEOUT 60
