@@ -1250,6 +1250,10 @@ int RunChild(const char* mode, const char* goEventName)
   if (std::strcmp(mode, "noexcept-throw") == 0) {
     CallThrowerFromNoexcept();
   }
+  if (std::strcmp(mode, "noexcept-throw-after-breakpoint") == 0) {
+    HandledBreakpoint();
+    CallThrowerFromNoexcept();
+  }
   if (std::strcmp(mode, "unhandled-fault-other-record") == 0) {
     // Another thread's handled fault takes the incident; the helper is still
     // checking it when this thread crashes (ADR-0017).
@@ -2250,6 +2254,9 @@ void TestUnhandledExceptionsWithoutCrashLoggerAreRecorded()
     RunChildToCrash("unhandled-breakpoint"), kBreakpoint, kChildFilterExitCode, "unhandled breakpoint");
   RequireChildCrashRecorded(
     RunChildToCrash("noexcept-throw"), kCppException, kChildAbortExitCode, "throw out of a noexcept function");
+  RequireChildCrashRecorded(
+    RunChildToCrash("noexcept-throw-after-breakpoint"), kCppException, kChildAbortExitCode,
+    "throw out of a noexcept function after a breakpoint this thread handled");
 }
 
 // abort() well after a throw the thread caught is not that throw's
