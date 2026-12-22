@@ -282,8 +282,13 @@ void TestNoPluginOnCompleteWalk()
   assert(!complete({ G, G, G, P, S, S }, true));
   // Marks of another length are refused.
   assert(!NoPluginOnCompleteWalk(scriptLoader, {}, true));
-  // Code outside every module may be a plugin's hook.
-  assert(!complete({ G, G, U, G, G, S, S }, true));
+  // Code outside every module may be a plugin's hook that crashed. Further
+  // down it is hook code the walk went through (ADR-0050), whose owner a stack
+  // scan cannot tell.
+  assert(!complete({ U, G, G, G, G, S, S }, true));
+  assert(complete({ G, G, U, G, G, S, S }, true));
+  assert(!complete({ G, G, U, G, G, S, S }, false));
+  assert(!complete({ G, P, U, G, G, S, S }, true));
 }
 
 }  // namespace

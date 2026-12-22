@@ -145,7 +145,7 @@ std::wstring SecondFaultLocation(const AnalysisResult& r);
 std::wstring SecondFaultLeadDetails(const AnalysisResult& r, bool en);
 // Crash Logger's top modules other than the fault module and the SKSE runtime
 // (the path plugin tasks take): DLLs worth comparing with the fault module.
-bool IsNearbyProbableDll(std::wstring_view module, std::wstring_view faultLower);
+bool IsNearbyProbableDll(const AnalysisResult& r, std::wstring_view module, std::wstring_view faultLower);
 bool HasNearbyProbableDll(const AnalysisResult& r);
 // The game state the blackbox recorded at the capture (open menus, a long
 // pause before it), as sentences; empty when there is nothing to say.
@@ -308,6 +308,8 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
 // "A Papyrus script called a function in X.dll, and the crash occurred inside
 // it ... The script may have passed None."
 std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCall& call, bool en);
+// ADR-0050: the console command the game was carrying out; empty without one.
+std::wstring DescribeConsoleCommand(const AnalysisResult& r, bool en);
 // The quick answer's action when system commit was near its limit and the
 // answer has nothing better (ADR-0012).
 std::wstring MemoryShortageAction(bool en);

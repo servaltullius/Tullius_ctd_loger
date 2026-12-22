@@ -786,6 +786,30 @@ void ApplyCrashLoggerCorroborationToSuspects(
   }
 }
 
+void SetAsideCrashLoggerCommandFrames(AnalysisResult* out)
+{
+  if (!out || out->console_command_passers.empty()) {
+    return;
+  }
+  bool setAside = false;
+  const auto setAsideIfPasser = [&](bool& eligible, const std::wstring& module) {
+    if (eligible && std::ranges::any_of(out->console_command_passers, [&](const std::wstring& passer) {
+          return _wcsicmp(passer.c_str(), module.c_str()) == 0;
+        })) {
+      eligible = false;
+      setAside = true;
+    }
+  };
+  setAsideIfPasser(
+    out->crash_logger_first_actionable_probable_eligible, out->crash_logger_first_actionable_probable_module);
+  setAsideIfPasser(out->crash_logger_probable_streak_eligible, out->crash_logger_probable_streak_module);
+  if (setAside) {
+    out->diagnostics.push_back(
+      L"[CrashLogger] frame signals below a console command's function are not used: those plugins handed the "
+      L"command on (ADR-0050)");
+  }
+}
+
 void SetAsideCrashLoggerHandlerFrames(AnalysisResult* out)
 {
   if (!out || !out->earlier_exception.detected) {
@@ -955,6 +979,9 @@ void ClearCleanExitFindings(AnalysisResult& out)
     out.stackwalk_truncation_hook_page = 0;
     out.stackwalk_truncation_hook_next_jump.clear();
     out.stackwalk_truncation_hook_next_jump_distance = 0;
+    out.console_command = {};
+    out.console_command_frame.reset();
+    out.console_command_passers.clear();
     out.fault_unloaded_module.clear();
     out.fault_instruction = {};
     out.earlier_exception = {};
@@ -1430,6 +1457,7 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     &sharedDumpMemory,
     &sharedSigDb);
   SetAsideCrashLoggerHandlerFrames(&out);
+  SetAsideCrashLoggerCommandFrames(&out);
   ConfirmCrashLoggerFreezeDumpFault(out);
   if (out.symbol_runtime_degraded) {
     out.diagnostics.push_back(L"[Symbols] degraded runtime environment detected; stackwalk/source lookup may be limited");

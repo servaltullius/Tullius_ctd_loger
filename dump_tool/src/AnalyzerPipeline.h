@@ -161,6 +161,10 @@ void CapPointerScanSuspectConfidence(AnalysisResult& out);
 // a module only on the handler's side are not used.
 void SetAsideCrashLoggerHandlerFrames(AnalysisResult* out);
 
+// ADR-0050: the log's probable frames of a plugin that only handed on the
+// console command the game was carrying out are not used.
+void SetAsideCrashLoggerCommandFrames(AnalysisResult* out);
+
 // Reorders the stack suspects by the paired Crash Logger log's frame signals
 // and top modules, and lifts the top one from Low with its support.
 void ApplyCrashLoggerCorroborationToSuspects(

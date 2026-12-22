@@ -823,6 +823,18 @@ void AddFaultDetailsJson(nlohmann::json& summary, const AnalysisResult& r)
       summary["stackwalk_truncation"]["hook_next_jump_distance"] = r.stackwalk_truncation_hook_next_jump_distance;
     }
   }
+  // Additive (ADR-0050): the console command the game was carrying out.
+  if (!r.console_command.name.empty()) {
+    nlohmann::json passedThrough = nlohmann::json::array();
+    for (const auto& module : r.console_command_passers) {
+      passedThrough.push_back(WideToUtf8(module));
+    }
+    summary["console_command"] = {
+      { "name", r.console_command.name },
+      { "alias", r.console_command.alias },
+      { "passed_through", std::move(passedThrough) },
+    };
+  }
   if (!r.fault_unloaded_module.empty()) {
     summary["fault_unloaded_module"] = WideToUtf8(r.fault_unloaded_module);
   }
@@ -858,6 +870,10 @@ void AddFaultDetailsJson(nlohmann::json& summary, const AnalysisResult& r)
     if (!fi.call_site.empty()) {
       j["call_site"] = WideToUtf8(fi.call_site);
       j["call_instruction"] = fi.call_instruction;
+    }
+    if (!fi.object_table_register.empty()) {
+      j["object_table_register"] = fi.object_table_register;
+      j["object_table_address"] = hex(fi.object_table_address);
     }
     if (!fi.target_state.empty()) {
       j["target_state"] = fi.target_state;

@@ -124,17 +124,21 @@ std::wstring OtherSaveLoadedSentence(const SaveLoadInfo& saveLoad, bool en)
             : (L"다른 세이브(" + other + L")는 " + when + L"에 정상적으로 열렸습니다.");
 }
 
-bool IsNearbyProbableDll(std::wstring_view module, std::wstring_view faultLower)
+bool IsNearbyProbableDll(const AnalysisResult& r, std::wstring_view module, std::wstring_view faultLower)
 {
-  // The SKSE runtime is the path plugin tasks take.
-  return minidump::WideLower(module) != faultLower && !minidump::IsSkseModule(module);
+  // The SKSE runtime is the path plugin tasks take, and the plugins below a
+  // console command's function only handed it on (ADR-0050).
+  const auto lower = minidump::WideLower(module);
+  return lower != faultLower && !minidump::IsSkseModule(module) &&
+         std::ranges::none_of(r.console_command_passers,
+           [&](const std::wstring& passer) { return minidump::WideLower(passer) == lower; });
 }
 
 bool HasNearbyProbableDll(const AnalysisResult& r)
 {
   const std::wstring faultLower = minidump::WideLower(r.fault_module_filename);
   for (const auto& module : r.crash_logger_top_modules) {
-    if (IsNearbyProbableDll(module, faultLower)) {
+    if (IsNearbyProbableDll(r, module, faultLower)) {
       return true;
     }
   }

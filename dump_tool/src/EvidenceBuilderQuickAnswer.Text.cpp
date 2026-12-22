@@ -812,7 +812,29 @@ std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCal
       L", 그 안에서 빈 값을 사용하다가 오류가 났습니다. 스크립트가 빈 값(None)을 넘겼을 수 있습니다.";
 }
 
+std::wstring DescribeConsoleCommand(const AnalysisResult& r, bool en)
+{
+  const auto& command = r.console_command;
+  if (command.name.empty()) {
+    return {};
+  }
+  auto name = WidenBytes(command.name);
+  if (!command.alias.empty() && command.alias != command.name) {
+    name += (en ? L" (" : L"(") + WidenBytes(command.alias) + L")";
+  }
+  return en ? L"The game was carrying out the console command " + name + L", typed in the console or run by a mod."
+            : L"게임이 콘솔의 " + name + L" 명령을 처리하던 중이었습니다. 콘솔에 직접 입력했거나 모드가 대신 실행한 명령입니다.";
+}
+
 namespace {
+
+void AddConsoleCommandNote(const AnalysisResult& r, bool en, QuickAnswer& answer)
+{
+  const auto note = DescribeConsoleCommand(r, en);
+  if (!note.empty()) {
+    answer.context_note = answer.context_note.empty() ? note : note + L" " + answer.context_note;
+  }
+}
 
 // What to try for a crash inside a script call: the mods found to use the
 // function, or the kind of mod to look for when the search named none.
@@ -1065,6 +1087,7 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
     if (!ctx.gpuDriverErrorSecBeforeCrash) {
       AddMechanismWithoutLead(r, en, crash);
     }
+    AddConsoleCommandNote(r, en, crash);
     AddFaultInstructionClue(r, en, crash);
     AddGpuDriverErrorBeforeCrash(ctx, en, crash);
     AddMemoryPressureWithoutLead(r, en, crash);
@@ -1074,6 +1097,7 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
   const Lead lead = FreezeLead(r, ctx);
   QuickAnswer freeze = Finish(kind, lead, en);
   ApplyFreezeAnswerOverrides(r, lead, en, freeze);
+  AddConsoleCommandNote(r, en, freeze);
   AddMemoryPressureWithoutLead(r, en, freeze);
   return freeze;
 }

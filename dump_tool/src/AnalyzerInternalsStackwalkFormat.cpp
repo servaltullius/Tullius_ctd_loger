@@ -162,7 +162,8 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
   const std::vector<std::wstring>& windowFrames,
   std::uint32_t* totalFrames,
   std::uint32_t* symbolizedFrames,
-  std::uint32_t* sourceLineFrames)
+  std::uint32_t* sourceLineFrames,
+  std::size_t keepFrames)
 {
   std::vector<std::wstring> out;
   if (pcs.empty() || maxFrames == 0) {
@@ -187,16 +188,13 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
   };
   constexpr std::size_t kLeadingShownWhole = 8;
   constexpr std::size_t kLeadingShownCut = 4;
-  if (start <= kLeadingShownWhole) {
-    for (std::size_t i = 0; i < start; i++) {
-      addLeading(i);
-    }
-  } else {
-    for (std::size_t i = 0; i < kLeadingShownCut; i++) {
-      addLeading(i);
-    }
+  const std::size_t leading = start <= kLeadingShownWhole ? start : std::min(start, std::max(kLeadingShownCut, keepFrames));
+  for (std::size_t i = 0; i < leading; i++) {
+    addLeading(i);
+  }
+  if (leading < start) {
     // Not a frame, so not counted.
-    const std::size_t skipped = start - kLeadingShownCut;
+    const std::size_t skipped = start - leading;
     out.push_back(english ? L"... " + std::to_wstring(skipped) + L" frames left out"
                           : L"... 프레임 " + std::to_wstring(skipped) + L"개 생략");
   }
@@ -213,6 +211,14 @@ std::vector<CrashBucketFrame> BuildCanonicalCallstackFrames(
   std::vector<CrashBucketFrame> out;
   if (pcs.empty() || maxFrames == 0) {
     return out;
+  }
+  // ADR-0050: the key uses the frames above a mod's hook code, as when the
+  // walk ended there, so such a crash keeps its history.
+  for (std::size_t i = 1; i < pcs.size(); ++i) {
+    if (!FindModuleIndexForAddress(modules, pcs[i])) {
+      pcs.resize(i);
+      break;
+    }
   }
   // How the script engine came to call a native function differs between
   // captures of one crash and does not name the script, so the key ends there.
