@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <span>
 #include <string>
 
 namespace skydiag::dump_tool {
@@ -58,6 +59,26 @@ bool IsSystemCallStub(const ModalStackFrame& frame)
   const std::wstring_view symbol = frame.symbol;
   return (module == L"ntdll.dll" || module == L"win32u.dll") && frame.displacement <= kMaxWaitApiDisplacement &&
          (symbol.starts_with(L"Nt") || symbol.starts_with(L"Zw"));
+}
+
+bool IsPluginFrame(const ModalStackFrame& frame)
+{
+  if (!frame.has_module || frame.is_system || frame.is_game_exe || frame.is_skse_runtime || frame.is_hook_framework ||
+      IsGraphicsStackFrame(frame)) {
+    return false;
+  }
+  return i18n::WideAsciiLower(frame.module_filename) != L"skyrimdiag.dll";
+}
+
+// Whether a plugin made the graphics call the thread is in. frames starts at
+// the first frame outside Windows and the graphics stack. A game-folder DirectX
+// proxy (ENB, ReShade, DXVK) wraps every call, so the frame below it decides.
+bool PluginMadeTheGraphicsCall(std::span<const ModalStackFrame> frames)
+{
+  const auto from = std::ranges::find_if(frames, [](const ModalStackFrame& frame) {
+    return !frame.has_module || (!frame.is_system && !IsGraphicsStackModule(frame.module_filename));
+  });
+  return from != frames.end() && IsPluginFrame(*from);
 }
 
 }  // namespace
@@ -198,7 +219,9 @@ MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& fr
     info.kind = "graphics_driver_wait";
     info.waiting_module = graphicsFrame->module_filename;
   } else if (graphicsFrame && !unnamedSystemFrame) {
-    info.kind = "running";
+    // A plugin that made the call itself may be the one that never stops
+    // calling, so it stays a lead.
+    info.kind = PluginMadeTheGraphicsCall(std::span(frames).subspan(caller)) ? "running" : "graphics_driver_running";
     info.waiting_module = graphicsFrame->module_filename;
   } else if (waitFrame && callerKnown) {
     const auto& callerFrame = frames[caller];
@@ -239,9 +262,14 @@ MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& fr
   return info;
 }
 
+bool IsInGraphicsDriver(const MainThreadWaitInfo& wait)
+{
+  return wait.kind == "graphics_driver_wait" || wait.kind == "graphics_driver_running";
+}
+
 bool IsBystanderWait(const MainThreadWaitInfo& wait)
 {
-  return wait.kind == "engine_wait" || wait.kind == "graphics_driver_wait";
+  return wait.kind == "engine_wait" || IsInGraphicsDriver(wait);
 }
 
 bool IsGpuWait(const MainThreadWaitInfo& wait)
@@ -251,15 +279,6 @@ bool IsGpuWait(const MainThreadWaitInfo& wait)
 }
 
 namespace {
-
-bool IsPluginFrame(const ModalStackFrame& frame)
-{
-  if (!frame.has_module || frame.is_system || frame.is_game_exe || frame.is_skse_runtime || frame.is_hook_framework ||
-      IsGraphicsStackFrame(frame)) {
-    return false;
-  }
-  return i18n::WideAsciiLower(frame.module_filename) != L"skyrimdiag.dll";
-}
 
 std::wstring FrameName(const ModalStackFrame& frame)
 {

@@ -1158,15 +1158,18 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
         : (L"[메인 스레드] 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥔 " + DescribeLockType(owner, en) +
             L" 잠금을 기다리고 있었습니다. 메인 스레드 스택의 플러그인보다 그 스레드가 실행하던 모듈을 먼저 확인하세요. "
             L"프리징이 반복되면 멈춘 상태에서 새로 캡처해 같은 스레드가 잠금을 쥐고 있는지 비교하세요."));
-    } else if (isHangLike && IsGpuWait(wait)) {
+    } else if (isHangLike && (IsGpuWait(wait) || IsInGraphicsDriver(wait))) {
       // The injector DLLs found in the game folder, by file name: the same
       // d3d11.dll/dxgi.dll pair can be ENB, ReShade or DXVK.
       const auto detected = DescribeDetectedInjectors(r.graphics_env.injection_modules, en);
-      const bool inDriver = wait.kind == "graphics_driver_wait";
+      const bool inDriver = IsInGraphicsDriver(wait);
+      const bool running = wait.kind == "graphics_driver_running";
       const std::wstring where = en
-        ? (inDriver ? (L"was waiting in the graphics driver (" + wait.waiting_module + L")")
+        ? (inDriver ? ((running ? L"was running code in the graphics driver (" : L"was waiting in the graphics driver (") +
+                        wait.waiting_module + L")")
                     : std::wstring(L"was waiting for the GPU (the engine was polling a Direct3D query)"))
-        : (inDriver ? (L"그래픽 드라이버(" + wait.waiting_module + L") 안에서 대기 중이었습니다")
+        : (inDriver ? (L"그래픽 드라이버(" + wait.waiting_module +
+                        (running ? L") 안에서 코드를 실행 중이었습니다" : L") 안에서 대기 중이었습니다"))
                     : std::wstring(L"GPU를 기다리고 있었습니다(엔진이 Direct3D 쿼리 결과를 기다림)"));
       r.recommendations.push_back(en
         ? (L"[Main thread] The main thread " + where +

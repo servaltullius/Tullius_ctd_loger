@@ -1739,14 +1739,17 @@ void UpdateFreezeSuspects(
   if (IsBystanderWait(out.main_thread_wait) && out.suspects_from_main_thread && !out.engine_spin.nan_detected &&
       !out.engine_lock_deadlock.detected) {
     // The main thread was sitting in a wait it did not get from these
-    // modules: the engine's own sleep/wait or the graphics driver. Plugins on
-    // its stack were only on the call path (ADR-0009).
+    // modules, or in the graphics driver's own work: the engine's sleep/wait or
+    // the driver. Plugins on its stack were only on the call path (ADR-0009).
     DowngradeSuspectsToLow(out.suspects, opt.language, [&opt, &out] {
+      const auto& wait = out.main_thread_wait;
+      const bool running = wait.kind == "graphics_driver_running";
       return opt.language == i18n::Language::kEnglish
-        ? L" (main thread was waiting in " + out.main_thread_wait.waiting_module +
+        ? (running ? L" (main thread was running code in " : L" (main thread was waiting in ") + wait.waiting_module +
             L"; modules on its stack are on the call path, not shown to be the freeze cause)"
-        : L" (메인 스레드가 " + out.main_thread_wait.waiting_module +
-            L" 안에서 대기 중이었으므로 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 확인된 것이 아님)";
+        : L" (메인 스레드가 " + wait.waiting_module +
+            (running ? L" 안에서 코드를 실행 중이었으므로" : L" 안에서 대기 중이었으므로") +
+            L" 스택의 모듈은 호출 경로일 뿐 프리징 원인으로 확인된 것이 아님)";
     });
   }
 
