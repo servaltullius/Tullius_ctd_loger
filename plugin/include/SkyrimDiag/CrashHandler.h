@@ -62,16 +62,19 @@ constexpr bool ShouldKeepUnrecordedException(
   return false;
 }
 
-// A breakpoint is the more specific signal (assert/abort), so a later C++
-// throw on the same thread does not displace a recent one.
+// A breakpoint is the more specific signal (assert/abort), so a C++ throw
+// inside its dispatch, while it is being reported, does not displace it. Once
+// it was handled, a later throw is the newer event. That also covers a
+// breakpoint left by an ended thread whose id a new thread got.
 constexpr bool ShouldReplaceKeptException(
   bool haveKept,
   bool keptOnSameThread,
   bool keptIsRecent,
+  bool keptStillDispatched,
   std::uint32_t keptCode,
   std::uint32_t newCode) noexcept
 {
-  if (!haveKept || !keptOnSameThread || !keptIsRecent) {
+  if (!haveKept || !keptOnSameThread || !keptIsRecent || !keptStillDispatched) {
     return true;
   }
   return !(keptCode == kCrashHandlerBreakpointCode && newCode != kCrashHandlerBreakpointCode);
