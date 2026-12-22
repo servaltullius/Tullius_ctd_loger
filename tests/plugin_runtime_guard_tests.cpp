@@ -171,17 +171,20 @@ int main()
     0xC0000005u, 2u, 0u, crashLoggerRange, crashLoggerSseRange));
 
   static_assert(ShouldReplaceKeptException(
-    false, false, false, 0u, kCrashHandlerCppExceptionCode));
+    false, false, false, false, 0u, kCrashHandlerCppExceptionCode));
   static_assert(!ShouldReplaceKeptException(
-    true, true, true, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode));
+    true, true, true, true, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode));
   static_assert(ShouldReplaceKeptException(
-    true, true, true, kCrashHandlerBreakpointCode, kCrashHandlerBreakpointCode));
+    true, true, true, false, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode),
+    "a breakpoint that was handled gives way to a later throw");
   static_assert(ShouldReplaceKeptException(
-    true, true, true, kCrashHandlerCppExceptionCode, kCrashHandlerBreakpointCode));
+    true, true, true, true, kCrashHandlerBreakpointCode, kCrashHandlerBreakpointCode));
   static_assert(ShouldReplaceKeptException(
-    true, false, true, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode));
+    true, true, true, true, kCrashHandlerCppExceptionCode, kCrashHandlerBreakpointCode));
   static_assert(ShouldReplaceKeptException(
-    true, true, false, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode));
+    true, false, true, true, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode));
+  static_assert(ShouldReplaceKeptException(
+    true, true, false, true, kCrashHandlerBreakpointCode, kCrashHandlerCppExceptionCode));
 
   // One kept-exception slot per thread: a caught throw on another thread
   // does not take the slot of the one CrashLogger is reporting (review #5).
