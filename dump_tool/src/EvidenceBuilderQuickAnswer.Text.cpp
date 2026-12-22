@@ -194,6 +194,10 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
       return en ? L"The game was waiting on the graphics driver when it froze, but graphics mods or running out of "
                   L"video memory can look the same."
                 : L"멈출 때 게임이 그래픽 드라이버를 기다리고 있었지만, 그래픽 모드나 비디오 메모리 부족도 같은 모습으로 나타납니다.";
+    case Doubt::kGpuRunning:
+      return en ? L"The game was running code inside the graphics driver when it froze, but graphics mods or running "
+                  L"out of video memory can look the same."
+                : L"멈출 때 게임이 그래픽 드라이버의 코드를 실행하고 있었지만, 그래픽 모드나 비디오 메모리 부족도 같은 모습으로 나타납니다.";
     case Doubt::kCrashLogger:
       return en ? L"Crash Logger was taking a thread dump when the game stopped, but that it got stuck is inferred, not "
                   L"seen directly."

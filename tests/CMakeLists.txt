@@ -1338,6 +1338,27 @@ if(WIN32)
     TIMEOUT 300
   )
 
+  # ADR-0009: a real hang capture of a thread running code inside a graphics
+  # driver that a plugin called. The test loads copies of the stand-in as
+  # nvwgf2umx.dll and as the plugin.
+  add_library(skydiag_fake_graphics_driver SHARED
+    fake_graphics_driver_dll.cpp
+  )
+  add_executable(skydiag_graphics_driver_hang_e2e_tests
+    graphics_driver_hang_e2e_tests.cpp
+  )
+  target_include_directories(skydiag_graphics_driver_hang_e2e_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+  )
+  target_link_libraries(skydiag_graphics_driver_hang_e2e_tests PRIVATE
+    skydiag_helper_runtime_test_support
+    SkyrimDiagDumpToolCore
+  )
+  add_dependencies(skydiag_graphics_driver_hang_e2e_tests skydiag_fake_graphics_driver)
+  add_test(NAME skydiag_graphics_driver_hang_e2e_tests
+    COMMAND skydiag_graphics_driver_hang_e2e_tests "$<TARGET_FILE:skydiag_fake_graphics_driver>")
+  set_tests_properties(skydiag_graphics_driver_hang_e2e_tests PROPERTIES TIMEOUT 120)
+
   # ADR-0010: the crash dump writer adds the objects the crash registers point
   # at, and the production analyzer reads their type, FormID and plugins back.
   add_executable(skydiag_crash_object_e2e_tests

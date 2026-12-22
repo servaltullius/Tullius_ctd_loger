@@ -148,6 +148,12 @@ void AddMainThreadWaitReason(
     line = en
       ? (L"The main thread was waiting inside the graphics driver (" + wait.waiting_module + api + L")")
       : (L"메인 스레드가 그래픽 드라이버(" + wait.waiting_module + api + L") 안에서 대기 중이었음");
+  } else if (wait.kind == "graphics_driver_running") {
+    line = en
+      ? (L"The main thread was running code inside the graphics driver (" + wait.waiting_module +
+          L", no wait on top of its stack)")
+      : (L"메인 스레드가 그래픽 드라이버(" + wait.waiting_module +
+          L") 안에서 코드를 실행 중이었음(스택 맨 위에 대기 API 없음)");
   } else if (wait.kind == "plugin_wait" && primaryCandidate &&
              primaryCandidate->status_id == "main_thread_waiter" &&
              primaryCandidate->module_filename == wait.waiting_module) {

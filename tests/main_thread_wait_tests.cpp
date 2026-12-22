@@ -126,6 +126,101 @@ void TestPluginWaitAndRunning()
   assert(inCrt.waiting_module == L"BusyMod.dll");
 }
 
+// The 2026-12-22 freezes: driver calls from one place were caught once in a
+// wait and twice running, and only the wait pointed at the driver. The running captures named
+// the outermost plugin on the call path instead.
+void TestRunningInsideTheGraphicsDriver()
+{
+  auto communityShaders = Plugin(L"CommunityShaders.dll", L"Community Shaders");
+  communityShaders.is_hook_framework = true;
+  const auto wait = ClassifyMainThreadWait({
+    System(L"win32u.dll", L"NtGdiDdDDIGetDeviceState", 0x14),
+    System(L"d3d11.dll", L""),
+    Plugin(L"nvwgf2umx.dll"),
+    Plugin(L"nvwgf2umx.dll"),
+    System(L"d3d11.dll", L""),
+    communityShaders,
+    GameExe(),
+    Plugin(L"EngineFixes.dll", L"Engine Fixes"),
+    GameExe(),
+    Plugin(L"BerserkerFrenzyInput.dll", L"BerserkerFrenzy"),
+    GameExe(),
+  });
+  assert(wait.kind == "graphics_driver_running");
+  assert(wait.waiting_module == L"nvwgf2umx.dll");
+  assert(wait.waiting_mod_name.empty());
+  assert(wait.wait_api.empty() && wait.wait_class.empty());
+  assert((wait.path_modules ==
+    std::vector<std::wstring>{ L"CommunityShaders.dll", L"EngineFixes.dll", L"BerserkerFrenzyInput.dll" }));
+  assert(IsBystanderWait(wait));
+  assert(skydiag::dump_tool::IsInGraphicsDriver(wait));
+  assert(!skydiag::dump_tool::IsGpuWait(wait));
+}
+
+// For every top (driver, DirectX runtime, both, a Windows call above them) and
+// every caller: the plugin that made the graphics call itself can be the one
+// that never stops calling, so it stays a lead. The game, a hook framework, a
+// DirectX proxy or a stack that ends in the driver does not make the plugins
+// further down a lead.
+void TestWhoCalledTheGraphicsDriverDecides()
+{
+  auto framework = Plugin(L"CommunityShaders.dll");
+  framework.is_hook_framework = true;
+  const auto enb = Plugin(L"d3d11.dll", L"ENB Series");
+  const auto mod = Plugin(L"BusyMod.dll", L"Busy Mod");
+  const auto deep = Plugin(L"DeepMod.dll", L"Deep Mod");
+  const ModalStackFrame unreadable{};  // the walk left the known modules
+
+  const std::vector<std::vector<ModalStackFrame>> tops = {
+    { Plugin(L"nvwgf2umx.dll") },
+    { System(L"d3d11.dll", L"") },
+    { Plugin(L"amdxx64.dll"), System(L"d3d11.dll", L"") },
+    { System(L"win32u.dll", L"NtGdiDdDDIGetDeviceState", 0x14), System(L"dxgi.dll", L""), Plugin(L"nvwgf2umx.dll") },
+  };
+  struct Caller
+  {
+    std::vector<ModalStackFrame> frames;
+    bool plugin_made_the_call;
+  };
+  const std::vector<Caller> callers = {
+    { {}, false },
+    { { GameExe() }, false },
+    { { Skse(), GameExe() }, false },
+    { { framework, GameExe() }, false },
+    { { enb, GameExe() }, false },
+    { { enb, framework, GameExe() }, false },
+    { { enb, unreadable }, false },
+    { { unreadable }, false },
+    { { mod, GameExe() }, true },
+    { { enb, mod, GameExe() }, true },
+    { { System(L"VCRUNTIME140.dll", L"memcpy", 0x20), mod, GameExe() }, true },
+  };
+  for (const auto& top : tops) {
+    for (const auto& caller : callers) {
+      auto frames = top;
+      frames.insert(frames.end(), caller.frames.begin(), caller.frames.end());
+      if (!caller.frames.empty()) {
+        frames.push_back(deep);
+        frames.push_back(GameExe());
+      }
+      const auto wait = ClassifyMainThreadWait(frames);
+      assert(wait.kind == (caller.plugin_made_the_call ? "running" : "graphics_driver_running"));
+      assert(IsBystanderWait(wait) == !caller.plugin_made_the_call);
+      assert(skydiag::dump_tool::IsGraphicsStackModule(wait.waiting_module));
+
+      // The same stack with a wait on top keeps its answer: the driver waits.
+      auto waiting = frames;
+      waiting.insert(waiting.begin(), System(L"ntdll.dll", L"NtWaitForSingleObject"));
+      assert(ClassifyMainThreadWait(waiting).kind == "graphics_driver_wait");
+    }
+  }
+
+  // A proxy running its own code is that mod running, as before.
+  const auto proxy = ClassifyMainThreadWait({ enb, GameExe() });
+  assert(proxy.kind == "running" && proxy.waiting_mod_name == L"ENB Series");
+  assert(!IsBystanderWait(proxy));
+}
+
 void TestUnknownWhenTheTopCannotBeRead()
 {
   // An unnamed system frame on top: no basis to call it waiting or running.
@@ -1012,6 +1107,8 @@ int main()
   TestEngineSleepWaitInRenderPass();
   TestGraphicsDriverWaitWithShortStack();
   TestPluginWaitAndRunning();
+  TestRunningInsideTheGraphicsDriver();
+  TestWhoCalledTheGraphicsDriverDecides();
   TestUnknownWhenTheTopCannotBeRead();
   TestGpuQueryPollPattern();
   TestEngineWaitNamesTheGpuQueryPoll();
