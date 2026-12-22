@@ -42,6 +42,7 @@ constexpr TagRule kTagRules[] = {
   { "gpu_driver", kRecommendationGroupImmediate, L"[GPU driver]", L"[GPU 드라이버]" },
   { "driver_error_before_crash", kRecommendationGroupImmediate, L"[Driver error before crash]",
     L"[크래시 직전 드라이버 오류]" },
+  { "memory_shortage", kRecommendationGroupImmediate, L"[Memory shortage]", L"[메모리 부족]" },
   { "snapshot", kRecommendationGroupRecapture, L"[Snapshot]", L"[정상/스냅샷]" },
   { "manual", kRecommendationGroupRecapture, L"[Manual]", L"[수동]" },
   { "recapture", kRecommendationGroupRecapture, L"[Recapture]", L"[재수집]" },
