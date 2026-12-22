@@ -448,8 +448,12 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     return lead;
   }
   if (IsBystanderWait(wait) && (r.suspects_from_main_thread || r.suspects.empty() || HasBlockedGameThread(wait))) {
-    if (wait.kind == "graphics_driver_wait") {
-      return GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, en);
+    if (IsInGraphicsDriver(wait)) {
+      lead = GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, en);
+      if (wait.kind == "graphics_driver_running") {
+        lead.doubt = Doubt::kGpuRunning;
+      }
+      return lead;
     }
     if (HasBlockedGameThread(wait)) {
       const bool activeRunning = IsBlockedGameThreadActivelyRunning(wait);

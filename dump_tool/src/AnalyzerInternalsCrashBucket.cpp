@@ -40,7 +40,8 @@ std::optional<std::string> HangWaitCanonical(const AnalysisResult& out)
     }
     return canonical.str();
   }
-  return std::nullopt;  // running or unknown: the stack is all there is
+  // Running (in the graphics driver too) or unknown: the stack is all there is.
+  return std::nullopt;
 }
 
 // lock_owner_wait and crash_logger_thread_dump_deadlock: the main thread waits

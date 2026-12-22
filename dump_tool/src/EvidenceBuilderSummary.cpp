@@ -202,20 +202,24 @@ std::wstring DescribeBlockedState(const MainThreadWaitInfo& wait, bool en)
   return en ? L"was running the code of" : L" 코드를 실행하고 있었습니다";
 }
 
-// ADR-0009: the main thread sat in a wait the plugins on its stack did not
-// perform, so the sentence says where it waited instead of naming a module.
+// ADR-0009: the main thread sat in a wait, or in the graphics driver's own
+// work, that the plugins on its stack did not perform, so the sentence says
+// where it was instead of naming a module.
 std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang, bool en)
 {
   const auto& wait = r.main_thread_wait;
   const std::wstring conf = ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
   const std::wstring api = wait.wait_api.empty() ? std::wstring{} : (L", " + wait.wait_api);
-  if (wait.kind == "graphics_driver_wait") {
+  if (IsInGraphicsDriver(wait)) {
+    const bool running = wait.kind == "graphics_driver_running";
     return en
-      ? (L"The game main thread was waiting inside the graphics driver (" + wait.waiting_module + api +
+      ? (std::wstring(running ? L"The game main thread was running code inside the graphics driver ("
+                              : L"The game main thread was waiting inside the graphics driver (") + wait.waiting_module + api +
           L"). That points to the GPU side - the driver itself, graphics mods (ENB, ReShade, upscalers, shader mods) or "
           L"video memory - rather than to modules found on the stack. (Confidence: " + conf + L")")
       : (L"게임 메인 스레드가 그래픽 드라이버(" + wait.waiting_module + api +
-          L") 안에서 대기 중이었습니다. 스택에서 보이는 모듈보다는 GPU 쪽(드라이버 자체, ENB·ReShade·업스케일러·셰이더 모드 같은 "
+          (running ? L") 안에서 코드를 실행 중이었습니다." : L") 안에서 대기 중이었습니다.") +
+          L" 스택에서 보이는 모듈보다는 GPU 쪽(드라이버 자체, ENB·ReShade·업스케일러·셰이더 모드 같은 "
           L"그래픽 모드, 비디오 메모리)을 가리킵니다. (신뢰도: " + conf + L")");
   }
   const std::wstring path = wait.path_modules.empty() ? std::wstring{} : JoinCommaSeparated(wait.path_modules);

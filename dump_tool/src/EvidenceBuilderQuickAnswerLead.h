@@ -42,6 +42,7 @@ enum class Doubt : std::uint8_t {
   kDeadlock,              // threads waiting on each other
   kProgram,          // the crash was inside external software
   kGpu,              // the game waited on the graphics driver
+  kGpuRunning,       // the game was running the graphics driver's code
   kCrashLogger,      // the thread dump deadlock is inferred
   kKnownIssue,       // matches a known problem
   kModalCaller,      // the dialog's opener

@@ -129,6 +129,9 @@ void AppendMainThreadWaitEvidence(AnalysisResult& r, i18n::Language lang, bool e
       e.title = en ? L"Main thread was waiting inside the game engine" : L"메인 스레드가 게임 엔진 안에서 대기 중";
     } else if (wait.kind == "graphics_driver_wait") {
       e.title = en ? L"Main thread was waiting inside the graphics driver" : L"메인 스레드가 그래픽 드라이버 안에서 대기 중";
+    } else if (wait.kind == "graphics_driver_running") {
+      e.title = en ? L"Main thread was running code inside the graphics driver"
+                   : L"메인 스레드가 그래픽 드라이버 안에서 코드를 실행 중";
     } else if (wait.kind == "plugin_wait") {
       e.title = en ? L"Main thread was waiting in a plugin's call" : L"메인 스레드가 플러그인이 호출한 대기에 머묾";
     } else {
