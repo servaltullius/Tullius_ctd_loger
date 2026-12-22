@@ -494,6 +494,24 @@ KeptException* FindKeptException(DWORD tid) noexcept
   return nullptr;
 }
 
+// Whether this thread is still inside the dispatch of `kept` at stack pointer
+// `sp`: the dispatcher's CONTEXT for it is in place, unchanged, on this
+// thread's stack above sp. Once the exception was handled, that stack was
+// unwound and reused. Reads only committed stack.
+bool IsKeptExceptionStillDispatched(const KeptException& kept, std::uintptr_t sp) noexcept
+{
+  const auto* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+  const auto stackLow = reinterpret_cast<std::uintptr_t>(tib->StackLimit);
+  const auto stackHigh = reinterpret_cast<std::uintptr_t>(tib->StackBase);
+  const auto contextAddress = kept.dispatchContextAddress;
+  if (sp < stackLow || sp >= stackHigh || static_cast<std::uintptr_t>(kept.context.Rsp) <= sp ||
+      contextAddress <= sp || stackHigh <= sizeof(CONTEXT) || contextAddress > stackHigh - sizeof(CONTEXT)) {
+    return false;
+  }
+  const auto* const dispatchContext = reinterpret_cast<const volatile CONTEXT*>(contextAddress);
+  return dispatchContext->Rip == kept.context.Rip && dispatchContext->Rsp == kept.context.Rsp;
+}
+
 void KeepUnrecordedException(const skydiag::SharedLayout* shm, const EXCEPTION_POINTERS* ep) noexcept
 {
   const auto& record = *ep->ExceptionRecord;
@@ -532,6 +550,7 @@ void KeepUnrecordedException(const skydiag::SharedLayout* shm, const EXCEPTION_P
         keptTid != 0u,
         keptTid == tid,
         IsKeptExceptionRecent(shm, kept.qpc.load(std::memory_order_relaxed), nowQpc),
+        keptTid == tid && IsKeptExceptionStillDispatched(kept, static_cast<std::uintptr_t>(ep->ContextRecord->Rsp)),
         kept.record.ExceptionCode,
         record.ExceptionCode)) {
     kept.tid.store(tid, std::memory_order_relaxed);
@@ -811,15 +830,9 @@ bool IsKeptExceptionOnCrashLoggerThread(const KeptException& kept, const CONTEXT
   if (faultSp < stackLow || faultSp >= stackHigh) {
     return false;
   }
-  const auto keptSp = static_cast<std::uintptr_t>(kept.context.Rsp);
-  const auto contextAddress = kept.dispatchContextAddress;
-  bool keptDispatched = false;
-  if (keptSp > faultSp && contextAddress > faultSp && stackHigh > sizeof(CONTEXT) &&
-      contextAddress <= stackHigh - sizeof(CONTEXT)) {
-    const auto* const dispatchContext = reinterpret_cast<const volatile CONTEXT*>(contextAddress);
-    keptDispatched = dispatchContext->Rip == kept.context.Rip && dispatchContext->Rsp == kept.context.Rsp;
-  }
-  return keptDispatched ? IsCrashLoggerThreadAbove(kept.context, keptSp) : IsCrashLoggerThreadAbove(fault, faultSp);
+  return IsKeptExceptionStillDispatched(kept, faultSp)
+    ? IsCrashLoggerThreadAbove(kept.context, static_cast<std::uintptr_t>(kept.context.Rsp))
+    : IsCrashLoggerThreadAbove(fault, faultSp);
 }
 
 // Handles a fatal-code exception outside CrashLogger. When CrashLogger is

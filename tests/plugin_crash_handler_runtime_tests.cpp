@@ -685,6 +685,54 @@ void TestStaleCrashLoggerAddressOnGameThreadIsNotOwnership(skydiag::SharedLayout
   ResetEvent(skydiag::plugin::GetCrashEvent());
 }
 
+// A breakpoint this thread already handled is not the crash Crash Logger
+// reports next: the later throw is. Release v0.2.85-rc1 failed on it once,
+// when a new thread got the id of one that had ended with a handled
+// breakpoint less than a minute before.
+void TestThrowAfterAHandledBreakpointIsRecorded(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  std::thread([] {
+    HandledBreakpoint();
+    RaiseGameThrowReportedByCrashLogger();
+  }).join();
+  Require(CrashSeq(shm) == seq + 2u && shm->header.crash.exception_code == kCppException && IsCrashEventSignaled(),
+    "a breakpoint that was already handled hid the throw Crash Logger reports");
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+}
+
+int ThrowInsideTheReportThenRaiseFromCrashLogger()
+{
+  __try {
+    RaiseException(kCppException, 0, 0, nullptr);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return RaiseFromCrashLoggerFilter();
+}
+
+void RaiseBreakpointWithAThrowInsideItsReport()
+{
+  __try {
+    __debugbreak();
+  } __except (ThrowInsideTheReportThenRaiseFromCrashLogger()) {
+  }
+}
+
+// While a breakpoint is being reported, a throw caught inside that report does
+// not take its place.
+void TestThrowInsideABreakpointsReportDoesNotReplaceIt(skydiag::SharedLayout* shm)
+{
+  RearmIncident(shm);
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+  const auto seq = CrashSeq(shm);
+  std::thread([] { RaiseBreakpointWithAThrowInsideItsReport(); }).join();
+  Require(CrashSeq(shm) == seq + 2u && shm->header.crash.exception_code == kBreakpoint && IsCrashEventSignaled(),
+    "a throw caught inside a breakpoint's report replaced the breakpoint");
+  ResetEvent(skydiag::plugin::GetCrashEvent());
+}
+
 // ADR-0045: a fault recorded on one of Crash Logger's own threads is still
 // recorded, and marked for the helper just before its Crash event.
 void TestFaultOnCrashLoggerThreadIsMarked(skydiag::SharedLayout* shm)
@@ -3217,6 +3265,8 @@ int main(int argc, char** argv)
     TestKeptBreakpointOnCrashLoggerThreadIsNotRecordedByItsProbe(shm);
     TestHandledBreakpointOnCrashLoggerThreadIsNotRecordedByALaterProbe(shm);
     TestStaleCrashLoggerAddressOnGameThreadIsNotOwnership(shm);
+    TestThrowAfterAHandledBreakpointIsRecorded(shm);
+    TestThrowInsideABreakpointsReportDoesNotReplaceIt(shm);
     TestFaultOnCrashLoggerThreadIsMarked(shm);
     TestCrashLoggerUnhandledHardwareFault(shm, RangeOf(crashLogger));
     TestCrashLoggerUnhandledSoftwareFault(shm);
