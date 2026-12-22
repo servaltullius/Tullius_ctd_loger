@@ -121,7 +121,9 @@ std::optional<ConsoleCommandMatch> FindConsoleCommand(
     if (!rva || !fileSize || !flags || (*flags & (kWritable | kExecutable)) != kWritable) {
       continue;
     }
-    for (std::uint64_t at = (*rva + 7ull) & ~7ull; at + 8u <= std::uint64_t{ *rva } + *fileSize; at += 8u) {
+    const std::uint64_t begin = *rva;
+    const std::uint64_t end = begin + *fileSize;
+    for (std::uint64_t at = (begin + 7u) & ~7ull; at + 8u <= end; at += 8u) {
       const auto value = image.At<std::uint64_t>(at);
       if (!value) {
         break;
