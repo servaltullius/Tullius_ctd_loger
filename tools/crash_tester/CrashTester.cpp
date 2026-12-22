@@ -30,6 +30,8 @@
 //       thread of CrashTester.dll in turn; not a crash, may be pressed again
 //   Del the same access violation caught twice, 15 s apart, and the third
 //       time left unhandled on the game's task thread (a crash)
+// AutoScenario=18 has no key: a breakpoint CrashTester.dll handles, then an
+// unhandled C++ exception on the same thread
 // Built a second time as SkyrimCrashGuard.dll (CRASH_TESTER_GUARD_STUB),
 // which only loads and does nothing, to check the problem-module warning.
 
@@ -168,6 +170,30 @@ __declspec(noinline) void ThrowCaughtThenAccessViolation()
 __declspec(noinline) void ThrowUnhandled()
 {
   throw std::runtime_error("CrashTester: intentional unhandled C++ exception");
+}
+
+// Scenario 18: this thread handles a breakpoint, then a C++ exception nothing
+// handles is thrown from the same depth. The plugin keeps a thread's last
+// breakpoint, and that one used to outrank a later throw for a minute, so the
+// report blamed the breakpoint or no dump was left (ADR-0017). Nothing with a
+// destructor may live in a function that uses __try.
+__declspec(noinline) void HandledBreakpoint()
+{
+  __try {
+    __debugbreak();
+  } __except (GetExceptionCode() == EXCEPTION_BREAKPOINT ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+  }
+}
+
+// The log line comes first: nothing may run between the two, or it could
+// overwrite what the breakpoint left on the stack.
+__declspec(noinline) void HandledBreakpointThenUnhandledThrow()
+{
+  spdlog::warn("CrashTester: handling a breakpoint, then throwing an unhandled C++ exception on tid={}",
+    GetCurrentThreadId());
+  spdlog::default_logger()->flush();
+  HandledBreakpoint();
+  ThrowUnhandled();
 }
 
 // Another thread throwing and catching C++ exceptions while the unhandled one
@@ -795,10 +821,11 @@ std::jthread* g_hotkeys = nullptr;
 
 // ---- unattended runs (CrashTester.ini next to the DLL) ----
 // [CrashTester]
-// AutoScenario=1..17 (1: freeze twice, then F1 on the nearest NPC; 2: F2;
+// AutoScenario=1..18 (1: freeze twice, then F1 on the nearest NPC; 2: F2;
 //                     3: F3; 4: F6; 5: F7; 6: F8; 7: F9; 8: F10; 9: F11;
 //                     10: F5; 11: Insert; 12: Delete; 13: End; 14: Home;
-//                     15: PageUp; 16: PageDown; 17: freeze the main menu twice without loading a save).
+//                     15: PageUp; 16: PageDown; 17: freeze the main menu twice without loading a save;
+//                     18: a handled breakpoint, then an unhandled C++ exception).
 //                     0 or missing: hotkeys only.
 // SaveName=<save file name without .ess>, loaded from the main menu
 // StartDelaySec=20   seconds after the save has loaded
@@ -976,6 +1003,10 @@ void RunAutoScenario()
     if (!g_crashQueued.exchange(true)) {
       CaughtThenRealCrash("auto PageDown caught access violation, then a real one on the same thread", true);
     }
+    break;
+  case 18:
+    RunOnMainThread("auto handled breakpoint, then an unhandled C++ exception",
+      [] { HandledBreakpointThenUnhandledThrow(); });
     break;
   default:
     break;
