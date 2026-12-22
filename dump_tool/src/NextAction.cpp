@@ -30,6 +30,8 @@ struct PriorityKind
 //   mod is named (ADR-0034) comes after every mod-level line, so it leads
 //   only when the quick answer names no mod, and before a file two mods
 //   provide (the menu logo of a large load order).
+// - A memory shortage has this tag only when the quick answer gives that
+//   advice (ADR-0012), so the two do not send the user to different places.
 constexpr PriorityKind kPriorityKinds[] = {
   { "forced_close", 0 },
   { "process_exit_crash", 0 },
@@ -48,7 +50,8 @@ constexpr PriorityKind kPriorityKinds[] = {
   { "snapshot", 7 },
   { "manual", 7 },
   { "known_mechanism", 7 },
-  { "conflict", 8 },
+  { "memory_shortage", 8 },
+  { "conflict", 9 },
 };
 constexpr int kNoPriority = 1000;
 
