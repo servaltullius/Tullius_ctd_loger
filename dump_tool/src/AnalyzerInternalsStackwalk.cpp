@@ -581,13 +581,10 @@ void ReadModalProbeFrames(
   const MinidumpMemoryView& mem, const SymSession& sym, const DumpImageData& dumpImages,
   std::unordered_set<std::uint64_t>& loadedVirtualExportBases, std::vector<ModalStackFrame>* outModalProbeFrames)
 {
-  EnsureDumpExportSymbolsForAddresses(
-    sym, dumpImages, modules, pcs, loadedVirtualExportBases, kModalApiMaxDepth + 16u);
-  *outModalProbeFrames = stackwalk::BuildModalProbeFrames(
-    sym.process,
-    modules,
-    pcs,
-    kModalApiMaxDepth + 16u);
+  // The whole walk: a graphics driver's own frames can fill the top of it, and
+  // who called the driver decides what the thread was doing.
+  EnsureDumpExportSymbolsForAddresses(sym, dumpImages, modules, pcs, loadedVirtualExportBases, pcs.size());
+  *outModalProbeFrames = stackwalk::BuildModalProbeFrames(sym.process, modules, pcs, pcs.size());
   // The calls the top frames made, for ClassifyMainThreadWait. Only the
   // dump's own memory: a local SkyrimSE.exe has its code encrypted on disk.
   constexpr std::size_t kCodeBeforeBytes = 0x60;

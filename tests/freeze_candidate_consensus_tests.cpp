@@ -484,6 +484,15 @@ void TestConsensusMainThreadWaitLeadsTheReasons()
   const auto driverResult = BuildFreezeCandidateConsensus(driver, Language::kKorean);
   assert(driverResult.primary_reasons.front().find(L"그래픽 드라이버(nvwgf2umx.dll)") != std::wstring::npos);
 
+  driverWait.kind = "graphics_driver_running";
+  driverWait.path_modules = { L"CommunityShaders.dll", L"BerserkerFrenzyInput.dll" };
+  driver.main_thread_wait = driverWait;
+  const auto driverRunning = BuildFreezeCandidateConsensus(driver, Language::kEnglish);
+  assert(driverRunning.state_id == "freeze_ambiguous");
+  const auto& runningReason = driverRunning.primary_reasons.front();
+  assert(runningReason.find(L"running code inside the graphics driver (nvwgf2umx.dll") != std::wstring::npos);
+  assert(runningReason.find(L"call path only): CommunityShaders.dll, BerserkerFrenzyInput.dll") != std::wstring::npos);
+
   FreezeSignalInput modal{};
   modal.is_hang_like = true;
   modal.main_thread_wait = engineWait;

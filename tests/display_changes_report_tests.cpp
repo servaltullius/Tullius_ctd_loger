@@ -119,6 +119,8 @@ void TestReport(i18n::Language language)
 
   hang.main_thread_wait.kind = "graphics_driver_wait";
   CheckReport(hang, hangWct, nearby, language, nearbyText, Level::kMedium);
+  hang.main_thread_wait.kind = "graphics_driver_running";  // no wait for the GPU
+  CheckReport(hang, hangWct, nearby, language, nearbyText, Level::kLow);
   hang.main_thread_wait = {};
   CheckReport(hang, hangWct, nearby, language, nearbyText, Level::kLow);
   CheckReport(hang, hangWct, History(json::array({ Change(-1.0, 0.5) })), language,

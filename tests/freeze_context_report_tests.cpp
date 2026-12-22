@@ -1486,6 +1486,63 @@ void TestThreadDumpHistoryRecordsTheNamedModule()
   fs::remove_all(dir, ec);
 }
 
+// The driver answer is the same whether the capture caught the driver waiting
+// or running; only the words differ (ADR-0009, 2026-12-22).
+void TestRunningInsideTheGraphicsDriverPointsAtTheDriver()
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto build = [&](const char* kind) {
+      auto r = MakeHang();
+      // The outermost plugin, which the freeze of 2026-12-22 was blamed on.
+      r.suspects.push_back(HistorySuspect(L"BerserkerFrenzyInput.dll", 1, i18n::ConfidenceLevel::kLow));
+      r.main_thread_wait.kind = kind;
+      r.main_thread_wait.waiting_module = L"nvwgf2umx.dll";
+      r.main_thread_wait.path_modules = { L"CommunityShaders.dll", L"BerserkerFrenzyInput.dll" };
+      BuildEvidenceAndSummary(r, lang);
+      return r;
+    };
+    const auto r = build("graphics_driver_running");
+    const auto& answer = r.quick_answer;
+    Require(answer.case_id == "gpu_driver" && answer.suspect_file == L"nvwgf2umx.dll", "the driver leads");
+    Require(answer.action == build("graphics_driver_wait").quick_answer.action, "the advice is the driver's");
+    const std::wstring_view waitingWord = en ? L"waiting" : L"대기";
+    const std::wstring_view waitedWord = en ? L"waited" : L"기다리";
+    const auto saysRunning = [&](const std::wstring& text) {
+      return Contains(text, en ? L"running code" : L"코드를 실행") && !Contains(text, waitingWord) &&
+             !Contains(text, waitedWord);
+    };
+    Require(saysRunning(answer.why_not_certain), "the doubt says the driver was running");
+    Require(Contains(r.summary_sentence, L"nvwgf2umx.dll") && saysRunning(r.summary_sentence),
+      "the conclusion says so too");
+    Require(!Contains(r.summary_sentence, L"BerserkerFrenzyInput.dll"), "no plugin is named in the conclusion");
+    Require(r.actionable_candidates.empty(), "plugins on the driver's call path are no candidates");
+    const auto next = SelectNextActionIndex(r.recommendations);
+    Require(next != std::wstring::npos && r.recommendations[next].rfind(en ? L"[Main thread]" : L"[메인 스레드]", 0) == 0 &&
+              Contains(r.recommendations[next], L"nvwgf2umx.dll") && saysRunning(r.recommendations[next]),
+      "the next action is the driver advice");
+    bool hasEvidence = false;
+    for (const auto& e : r.evidence) {
+      hasEvidence = hasEvidence || (Contains(e.title, en ? L"inside the graphics driver" : L"그래픽 드라이버 안에서") &&
+                                     saysRunning(e.title));
+    }
+    Require(hasEvidence, "the evidence names the driver");
+    Require(skydiag::dump_tool::CollectHistoryCandidateKeys(r).empty(), "bystanders are not history candidates");
+  }
+
+  // The bucket stays the stack's, so the key matches what earlier versions wrote.
+  const auto bucket = [](const char* kind) {
+    auto r = MakeHang();
+    r.main_thread_wait.kind = kind;
+    r.main_thread_wait.waiting_module = L"nvwgf2umx.dll";
+    r.stackwalk_primary_frames = { L"frame" };
+    r.stackwalk_primary_bucket_frames = { { L"nvwgf2umx.dll", 0x10 } };
+    skydiag::dump_tool::internal::ComputeCrashBucket(r);
+    return r.crash_bucket_key;
+  };
+  Require(bucket("graphics_driver_running") == bucket("running"), "an older history entry still matches");
+}
+
 }  // namespace
 
 int main()
@@ -1494,6 +1551,7 @@ int main()
     TestBlackboxGameState();
     TestEngineWaitWithConsoleOpen();
     TestGraphicsDriverWaitAfterPause();
+    TestRunningInsideTheGraphicsDriverPointsAtTheDriver();
     TestEngineGpuQueryPoll();
     TestOtherThreadSuspectsKeepTheirSignal();
     TestStallOutranksTheWaitAdvice();

@@ -341,7 +341,9 @@ struct MainThreadWaitInfo
   // engine_wait: a sleep/wait called by the game executable
   // plugin_wait: a sleep/wait called by a plugin DLL
   // graphics_driver_wait: a wait inside the graphics driver or D3D/DXGI
-  // running: code was executing (no wait API on top)
+  // graphics_driver_running: the same place with code executing (no wait API
+  // on top), not called by a plugin itself
+  // running: any other code was executing (no wait API on top)
   // unknown: the top frames could not be told apart; empty: not analyzed
   std::string kind;
   std::string wait_class;           // sleep / sync / empty

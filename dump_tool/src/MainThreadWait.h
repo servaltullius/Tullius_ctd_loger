@@ -23,10 +23,10 @@ bool IsGraphicsStackFrame(const ModalStackFrame& frame);
 // runtime (not a game-folder proxy DLL of the same name).
 bool IsLockOwnerInGraphicsStack(const MainThreadLockOwnerInfo& owner);
 
-// Reads the top of the game main thread's stack (innermost first, the frames
-// the modal-dialog check uses) and says what the thread was doing: waiting in
-// the engine, in a plugin, in the graphics driver, or running code. Called for
-// freeze captures that are not modal-dialog waits.
+// Reads the game main thread's stack (innermost first, the frames the
+// modal-dialog check uses) and says what the thread was doing: waiting in the
+// engine, in a plugin or in the graphics driver, or running code there or
+// elsewhere. Called for freeze captures that are not modal-dialog waits.
 MainThreadWaitInfo ClassifyMainThreadWait(const std::vector<ModalStackFrame>& frames);
 std::wstring DescribePluginWait(const MainThreadWaitInfo& wait, bool en);
 
@@ -36,8 +36,13 @@ std::wstring DescribePluginWait(const MainThreadWaitInfo& wait, bool en);
 // freezes on 1.6.1170 sat in exactly this loop (SkyrimSE.exe+0xe46e21).
 bool LooksLikeGpuQueryPoll(const std::vector<std::uint8_t>& codeBefore);
 
-// A wait that the modules further down the stack did not perform themselves:
-// those modules are on the call path, not evidence of the cause.
+// The main thread was inside the graphics driver or D3D/DXGI, waiting or
+// running. Freezes in the same driver call are caught in either state.
+bool IsInGraphicsDriver(const MainThreadWaitInfo& wait);
+
+// A wait, or work of the graphics driver, that the modules further down the
+// stack did not perform themselves: those modules are on the call path, not
+// evidence of the cause.
 bool IsBystanderWait(const MainThreadWaitInfo& wait);
 
 // The main thread was waiting for the GPU: inside the graphics driver, or in
