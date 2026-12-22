@@ -1442,6 +1442,59 @@ void TestHandleHangTick_NotesADialogBeforeTheGraceWait()
   }
 }
 
+// The stall can fall under the threshold during the grace wait in two ways.
+// The heartbeat comes back, or a load flag raises the threshold while it stays
+// stopped. Neither is captured, but only the first is a recovery: a dialog
+// seen on the frozen game stays noted for its exit in the second.
+void TestHandleHangTick_KeepsADialogWhenOnlyTheThresholdRisesInTheGraceWait()
+{
+  // As in TestHandleHangTick_CapturesAStaleHeartbeatOncePerEpisode, so this
+  // process never looks like one that is closing.
+  HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  Require(stop != nullptr, "CreateEventW failed");
+  std::thread parked([stop] { WaitForSingleObject(stop, INFINITE); });
+  for (const bool recovers : { false, true }) {
+    const auto outBase = MakeTempDir(L"skydiag_hang_grace_threshold");
+    ClearLog(outBase);
+    auto shared = MakeStaleHeartbeatLayout(30u);
+    auto proc = MakeSelfAttachedProcess(shared.get());
+    auto cfg = MakeHangTestConfig();
+    cfg.hangThresholdLoadingSec = 600u;
+    LoadStats loadStats;
+    std::uint32_t adaptiveLoadingThresholdSec = cfg.hangThresholdLoadingSec;
+    std::wstring pendingHangViewerDumpPath;
+    HangCaptureState state{};
+    state.modalDialogSeenThisEpisode = true;
+    state.modalDialogHeartbeatQpc = shared->header.last_heartbeat_qpc;
+
+    // Halfway through the 1.5 s wait.
+    std::thread game([&shared, recovers] {
+      Sleep(750);
+      if (recovers) {
+        shared->header.last_heartbeat_qpc = QpcNow();
+      } else {
+        shared->header.state_flags = skydiag::kState_Loading;
+      }
+    });
+    const auto result = HandleHangTick(
+      cfg, proc, outBase, &loadStats, outBase / L"SkyrimDiag_LoadStats.json", &adaptiveLoadingThresholdSec, QpcNow(),
+      &pendingHangViewerDumpPath, &state);
+    game.join();
+
+    Require(result == HangTickResult::kContinue, "the loop goes on");
+    Require(CountFilesWithExt(outBase, L".dmp") == 0u, "a stall under the threshold is not captured");
+    Require(state.modalDialogSeenThisEpisode != recovers, "only a heartbeat that came back clears the dialog");
+    AssertContains(
+      ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log"),
+      recovers ? "recovered during grace period" : "the stall is below the hang threshold", "the reason is logged");
+    CloseAttachedProcess(&proc);
+    std::filesystem::remove_all(outBase);
+  }
+  SetEvent(stop);
+  parked.join();
+  CloseHandle(stop);
+}
+
 // A crash published while a hang is being confirmed goes first: no hang dump,
 // and the crash event stays signaled for the crash capture.
 void TestHandleHangTick_YieldsToACrashEvent()
@@ -1742,6 +1795,7 @@ int main()
     SKYDIAG_RUN_TEST(TestExecuteConfirmedHangCapture_AGameEndedDuringTheCaptureIsNotClosing);
     SKYDIAG_RUN_TEST(TestHandleHangTick_LeavesAnExitDuringTheGraceWaitToTheExitTick);
     SKYDIAG_RUN_TEST(TestHandleHangTick_NotesADialogBeforeTheGraceWait);
+    SKYDIAG_RUN_TEST(TestHandleHangTick_KeepsADialogWhenOnlyTheThresholdRisesInTheGraceWait);
     SKYDIAG_RUN_TEST(TestFailedHangDumpIsReportedAtExitAndClearedOnRecovery);
     SKYDIAG_RUN_TEST(TestHandleHangTick_YieldsToACrashEvent);
     SKYDIAG_RUN_TEST(TestPssSnapshotWorksFromTheAttachHandle);
