@@ -1092,6 +1092,7 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
       ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_mainMenuWatcher);
     }
   } else if (g_auto.scenario != 17 && message->type == SKSE::MessagingInterface::kPostLoadGame &&
+             message->data != nullptr &&  // null when the load failed
              !g_scenarioStarted.exchange(true)) {
     std::thread(RunAutoScenario).detach();
   }
