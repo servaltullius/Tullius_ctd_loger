@@ -5,10 +5,13 @@
 #include <DbgHelp.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "CrashLoggerParseCore.h"
 #include "JsonValue.h"
 #include "MinidumpUtil.h"
 #include "SkyrimDiagProtocol.h"
@@ -20,6 +23,9 @@ namespace {
 
 constexpr std::size_t kGroupsShown = 3;
 constexpr std::size_t kMessageCharsShown = 120;
+// Event times and the dump's name are whole seconds here: closer than this,
+// which came first is not known.
+constexpr double kResponseClockSlackSec = 2.0;
 
 bool IsProblem(const GpuDriverEventRow& event)
 {
@@ -35,6 +41,32 @@ std::wstring Ago(std::uint64_t seconds, bool en)
     return en ? (std::to_wstring(seconds / 60u) + L" min") : (std::to_wstring(seconds / 60u) + L"분");
   }
   return en ? (std::to_wstring(seconds / 3600u) + L" h") : (std::to_wstring(seconds / 3600u) + L"시간");
+}
+
+// When the helper read the heartbeat's age. It names the dump then, and reads
+// the driver log only after the wait chains, the plugin scan and the snapshot:
+// 2 to 44 s later in 74 captures. The name is local time and the dump may be
+// read in another time zone, so only its distance from the log's time counts,
+// within the quarter of an hour that every zone offset is a multiple of.
+std::optional<std::int64_t> HeartbeatReadUnix(std::wstring_view dumpStem, std::uint64_t logUnix)
+{
+  const auto name = crashlogger_core::TryExtractCompactTimestampFromStem(dumpStem);
+  if (!name || logUnix == 0u) {
+    return std::nullopt;
+  }
+  using namespace std::chrono;
+  const year_month_day date{ year{ name->year }, month{ static_cast<unsigned>(name->month) },
+    day{ static_cast<unsigned>(name->day) } };
+  if (!date.ok()) {
+    return std::nullopt;
+  }
+  constexpr std::int64_t kZoneStepSec = 900;
+  const sys_seconds named = sys_days{ date } + hours{ name->hour } + minutes{ name->minute } + seconds{ name->second };
+  const std::int64_t nameSec = named.time_since_epoch().count();
+  const auto log = static_cast<std::int64_t>(logUnix);
+  // One second of play for two clocks cut to whole seconds.
+  const std::int64_t delay = (((log + 1 - nameSec) % kZoneStepSec) + kZoneStepSec) % kZoneStepSec - 1;
+  return log - delay;
 }
 
 }  // namespace
@@ -100,6 +132,47 @@ std::optional<GpuDriverLastProblem> LastGpuDriverProblemBefore(const GpuDriverLo
     return std::nullopt;
   }
   return GpuDriverLastProblem{ captureUnix - newest->unix, newest->provider + L" " + std::to_wstring(newest->id) };
+}
+
+std::optional<GpuDriverFreezeProblem> GpuDriverProblemNearFreeze(
+  const GpuDriverLog& log, std::wstring_view dumpStem, double secondsSinceResponse)
+{
+  const auto heartbeatRead = HeartbeatReadUnix(dumpStem, log.until_unix);
+  if (!log.recorded || !heartbeatRead) {
+    return std::nullopt;
+  }
+  const GpuDriverEventRow* nearest = nullptr;
+  double nearestSec = 0.0;
+  for (const auto& event : log.events) {
+    if (!IsProblem(event) || event.unix == 0u || event.unix > log.until_unix) {
+      continue;
+    }
+    const double beforeSec =
+      static_cast<double>(*heartbeatRead - static_cast<std::int64_t>(event.unix)) - secondsSinceResponse;
+    if (std::abs(beforeSec) <= static_cast<double>(kGpuDriverErrorNearCrashSec) &&
+        (!nearest || std::abs(beforeSec) < std::abs(nearestSec))) {
+      nearest = &event;
+      nearestSec = beforeSec;
+    }
+  }
+  if (!nearest) {
+    return std::nullopt;
+  }
+  return GpuDriverFreezeProblem{ nearestSec, nearest->provider + L" " + std::to_wstring(nearest->id) };
+}
+
+std::wstring DescribeGpuDriverFreezeProblem(const GpuDriverFreezeProblem& problem, bool en)
+{
+  const double sec = problem.seconds_before_response;
+  const std::wstring seconds = std::to_wstring(std::lround(std::abs(sec)));
+  const bool around = std::abs(sec) < kResponseClockSlackSec;
+  if (en) {
+    return L"The graphics driver logged an error (" + problem.name + L") " +
+      (around ? std::wstring(L"around") : (L"about " + seconds + (sec > 0.0 ? L" s before" : L" s after"))) +
+      L" the game's last response.";
+  }
+  return L"게임의 마지막 응답 " + (around ? std::wstring(L"무렵에") : (L"약 " + seconds + (sec > 0.0 ? L"초 전에" : L"초 뒤에"))) +
+    L" 그래픽 드라이버 오류(" + problem.name + L")가 기록됐습니다.";
 }
 
 std::wstring DescribeGpuDriverLog(const GpuDriverLog& log, std::uint64_t captureUnix, bool en)

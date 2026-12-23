@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -340,6 +341,166 @@ AnalysisResult MakeLockOwnerWait(bool confirmed, std::wstring ownerTopModule)
   owner.thread_name = L"nv.sl.dlss_g.thread.dlssg";
   owner.top_module = std::move(ownerTopModule);
   return r;
+}
+
+// After the freeze of 2026-12-22 23:25: nvlddmkm 153 came just before the game's
+// last response, and the engine then polled its Direct3D query for ever.
+// secondsBefore is negative for an error after that response. The helper reads
+// the driver log captureDelay seconds after the heartbeat's age and the name.
+AnalysisResult MakeFreezeWithDriverError(double secondsBefore, std::uint64_t captureDelay = 5u)
+{
+  constexpr std::uint64_t kHeartbeatRead = 1797949554;
+  constexpr double kSinceResponse = 31.6584749;
+  const std::uint64_t until = kHeartbeatRead + captureDelay;
+  auto r = MakeHang();
+  r.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261222_232554_199.dmp";
+  r.main_thread_wait.kind = "engine_wait";
+  r.main_thread_wait.engine_wait_detail = "gpu_query_poll";
+  r.main_thread_wait.wait_api = L"KERNELBASE.dll!SleepEx";
+  r.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+  r.has_wct = true;
+  r.wct_json_utf8 = R"({"threads":[],"capture":{"kind":"hang","secondsSinceHeartbeat":31.6584749,"thresholdSec":30}})";
+  r.dump_capture_unix = until + 2u;
+  r.gpu_driver_log.recorded = true;
+  r.gpu_driver_log.since_unix = kHeartbeatRead - 600u;
+  r.gpu_driver_log.until_unix = until;
+  r.gpu_driver_log.total = 1;
+  r.gpu_driver_log.events = { { L"nvlddmkm", 153u, 2u,
+    kHeartbeatRead - static_cast<std::uint64_t>(std::llround(kSinceResponse + secondsBefore)),
+    L"Error occurred on GPUID: 100" } };
+  return r;
+}
+
+void TestDriverErrorAroundAGpuFreeze()
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    const bool en = lang == i18n::Language::kEnglish;
+    const auto analyzed = [&](AnalysisResult r) {
+      BuildEvidenceAndSummary(r, lang);
+      return r;
+    };
+    const auto nextAction = [](const AnalysisResult& r) {
+      const auto next = SelectNextActionIndex(r.recommendations);
+      return next == std::wstring::npos ? std::wstring{} : r.recommendations[next];
+    };
+    const std::wstring_view mainTag = en ? L"[Main thread]" : L"[메인 스레드]";
+    const std::wstring_view driverTag = en ? L"[GPU driver]" : L"[GPU 드라이버]";
+    const std::wstring_view noRecovery = en
+      ? L"if the driver error cost it the graphics device, it cannot recover on its own"
+      : L"드라이버 오류로 그래픽 장치를 잃었다면 게임은 스스로 회복하지 못합니다";
+    const std::wstring_view tenBefore = en ? L"(nvlddmkm 153) about 10 s before the game's last response"
+                                           : L"게임의 마지막 응답 약 10초 전에 그래픽 드라이버 오류(nvlddmkm 153)";
+
+    const auto before = analyzed(MakeFreezeWithDriverError(10.3));
+    Require(before.quick_answer.case_id == "gpu_driver" && before.quick_answer.likelihood == "medium",
+      "a driver error before a GPU freeze makes the driver side a medium lead");
+    Require(Contains(before.quick_answer.why_not_certain, tenBefore) &&
+              Contains(before.quick_answer.why_not_certain, en ? L"upscaler" : L"업스케일러"),
+      "the quick answer says when the error came, and that a graphics mod can be behind it");
+    Require(Contains(before.quick_answer.action, noRecovery) &&
+              Contains(before.quick_answer.action, en ? L"undo any GPU overclock" : L"오버클럭"),
+      "and that waiting does not help if the device is gone");
+    Require(Contains(before.summary_sentence, tenBefore) &&
+              Contains(before.summary_sentence, en ? L"(Confidence: Medium)" : L"(신뢰도: 중간)") &&
+              !Contains(before.summary_sentence, en ? L"(Confidence: Low)" : L"(신뢰도: 낮음)"),
+      "the summary sentence gives the same grade and time");
+    const auto next = nextAction(before);
+    Require(next.rfind(mainTag, 0) == 0 && Contains(next, tenBefore) && Contains(next, before.quick_answer.action),
+      "the next action is the quick answer's");
+    Require(!AnyStartsWith(before.recommendations, driverTag), "and no second line calls the same error unrelated");
+    Require(std::any_of(before.evidence.begin(), before.evidence.end(),
+              [&](const auto& item) { return Contains(item.details, tenBefore); }),
+      "the evidence has the time");
+
+    // A hung GPU stops the game before the driver reports it.
+    const auto after = analyzed(MakeFreezeWithDriverError(-5.0));
+    Require(after.quick_answer.likelihood == "medium" &&
+              Contains(after.quick_answer.why_not_certain,
+                en ? L"about 5 s after the game's last response" : L"게임의 마지막 응답 약 5초 뒤에"),
+      "an error just after the last response counts too");
+    const auto around = analyzed(MakeFreezeWithDriverError(0.3));
+    Require(around.quick_answer.likelihood == "medium" &&
+              Contains(around.quick_answer.why_not_certain,
+                en ? L"around the game's last response" : L"게임의 마지막 응답 무렵에"),
+      "whole-second clocks cannot order an error at the response");
+
+    // A slow capture moves neither the time nor the limit.
+    for (const std::uint64_t delay : { 0u, 44u }) {
+      const auto slow = analyzed(MakeFreezeWithDriverError(10.3, delay));
+      Require(slow.quick_answer.why_not_certain == before.quick_answer.why_not_certain &&
+                slow.quick_answer.likelihood == "medium" &&
+                analyzed(MakeFreezeWithDriverError(58.0, delay)).quick_answer.likelihood == "medium" &&
+                analyzed(MakeFreezeWithDriverError(62.0, delay)).quick_answer.likelihood == "low",
+        "the time counts from when the heartbeat was read, not from when the driver log was");
+    }
+
+    // Earlier in the session, no error, or no known response time: as before.
+    auto noLog = MakeFreezeWithDriverError(10.3);
+    noLog.gpu_driver_log = {};
+    const auto baseline = analyzed(noLog);
+    Require(baseline.quick_answer.likelihood == "low" && !Contains(baseline.quick_answer.action, noRecovery),
+      "without a driver error the lead stays low");
+    auto noAge = MakeFreezeWithDriverError(10.3);
+    noAge.has_wct = false;
+    noAge.wct_json_utf8.clear();
+    auto renamed = MakeFreezeWithDriverError(10.3);
+    renamed.dump_path = L"C:\\Logs\\freeze_Hang_copy.dmp";
+    // The plugin starts the heartbeat's counter at its own start.
+    auto neverResponded = MakeFreezeWithDriverError(10.3);
+    neverResponded.has_blackbox = true;
+    neverResponded.blackbox_heartbeat_not_started = true;
+    for (const auto& r : { analyzed(MakeFreezeWithDriverError(62.0)), analyzed(noAge), analyzed(renamed),
+           analyzed(neverResponded) }) {
+      Require(r.quick_answer.likelihood == "low" && r.quick_answer.action == baseline.quick_answer.action &&
+                r.quick_answer.why_not_certain == baseline.quick_answer.why_not_certain,
+        "a far or untimed error does not change the quick answer");
+      Require(AnyStartsWith(r.recommendations, driverTag), "it keeps the line of its own");
+    }
+
+    // Inside the driver: the same grade, but no claim about the engine's loop.
+    for (const auto* kind : { "graphics_driver_wait", "graphics_driver_running" }) {
+      auto inDriver = MakeFreezeWithDriverError(10.3);
+      inDriver.main_thread_wait.kind = kind;
+      inDriver.main_thread_wait.engine_wait_detail.clear();
+      inDriver.main_thread_wait.waiting_module = L"nvwgf2umx.dll";
+      const auto r = analyzed(inDriver);
+      Require(r.quick_answer.likelihood == "medium" && Contains(r.quick_answer.why_not_certain, tenBefore) &&
+                Contains(r.summary_sentence, tenBefore) && Contains(nextAction(r), r.quick_answer.action),
+        "a main thread inside the driver gets the same grade");
+      Require(!Contains(r.quick_answer.action, noRecovery) && !Contains(r.summary_sentence, en ? L"never leaves" : L"빠져나오지"),
+        "without saying that the engine cannot recover");
+    }
+
+    // The main thread waited on something else: the time is evidence only.
+    auto elsewhere = MakeFreezeWithDriverError(10.3);
+    elsewhere.main_thread_wait.engine_wait_detail.clear();
+    auto elsewhereNoLog = elsewhere;
+    elsewhereNoLog.gpu_driver_log = {};
+    const auto other = analyzed(elsewhere);
+    const auto otherBase = analyzed(elsewhereNoLog);
+    Require(other.quick_answer.headline == otherBase.quick_answer.headline &&
+              other.quick_answer.likelihood == otherBase.quick_answer.likelihood &&
+              other.quick_answer.action == otherBase.quick_answer.action && other.summary_sentence == otherBase.summary_sentence,
+      "a freeze outside the GPU keeps its answer");
+    Require(AnyStartsWith(other.recommendations, driverTag) &&
+              std::any_of(other.evidence.begin(), other.evidence.end(),
+                [&](const auto& item) { return Contains(item.details, tenBefore); }),
+      "with the driver line and the time as evidence");
+
+    // A lock held by a thread in the driver is medium already: the error adds
+    // its time and the advice.
+    auto owned = MakeLockOwnerWait(/*confirmed=*/true, L"nvwgf2umx.dll");
+    const auto source = MakeFreezeWithDriverError(10.3);
+    owned.has_wct = true;
+    owned.wct_json_utf8 = source.wct_json_utf8;
+    owned.gpu_driver_log = source.gpu_driver_log;
+    owned.dump_path = source.dump_path;
+    const auto owner = analyzed(owned);
+    Require(owner.quick_answer.case_id == "gpu_driver" && owner.quick_answer.likelihood == "medium" &&
+              Contains(owner.summary_sentence, tenBefore) && Contains(nextAction(owner), tenBefore) &&
+              Contains(nextAction(owner), owner.quick_answer.action) && !Contains(owner.quick_answer.action, noRecovery),
+      "a lock owner in the driver gets the time and the same advice");
+  }
 }
 
 void TestLockOwnerWaitLeadsTheReport()
@@ -1558,6 +1719,7 @@ int main()
     TestThreadGroupDoesNotDenyAReportedWctCycle();
     TestStallOutranksTheWaitSummary();
     TestLockOwnerWaitLeadsTheReport();
+    TestDriverErrorAroundAGpuFreeze();
     TestMainThreadFromEvents();
     TestReportKeepsRecentEvents();
     TestFreezesGroupByTheMainThreadWait();

@@ -1071,9 +1071,20 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   if (ctx.gpuDriverErrorSecBeforeCrash && crashExplained) {
     addGpuDriverErrorBeforeCrash();
   }
+  // A driver error around a freeze that leads to the graphics driver: the
+  // [Main thread] line below gives the quick answer's advice, so the line for
+  // an error of the same game would only repeat it.
+  const bool gpuFreezeWithDriverError =
+    r.freeze_analysis.has_analysis && ctx.gpuDriverErrorNearFreeze && r.quick_answer.case_id == "gpu_driver";
+  const auto gpuFreezeAdvice = [&](const std::wstring& detected) {
+    return DescribeGpuDriverFreezeProblem(*ctx.gpuDriverErrorNearFreeze, en) + L" " + r.quick_answer.action +
+      (detected.empty() ? std::wstring{}
+                        : (en ? (L" Compare without the graphics injectors too" + detected + L".")
+                              : (L" 그래픽 인젝터" + detected + L"도 빼고 비교해 보세요.")));
+  };
   // ADR-0026: a GPU fault or driver reset can leave the game frozen with
   // nothing in any game log; the System log may still show it.
-  if (isHangLike && GpuDriverProblemCount(r.gpu_driver_log) > 0u) {
+  if (isHangLike && GpuDriverProblemCount(r.gpu_driver_log) > 0u && !gpuFreezeWithDriverError) {
     const auto driver = DescribeGpuDriverLog(r.gpu_driver_log, r.dump_capture_unix, en);
     r.recommendations.push_back(en
       ? (L"[GPU driver] The graphics driver logged errors while the game ran (" + driver +
@@ -1137,14 +1148,20 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       r.recommendations.push_back(en
         ? (L"[Main thread] The main thread was waiting for a " + DescribeLockType(owner, en) + L" held by " +
             DescribeLockOwnerThread(owner, en) + L", and that thread was inside the graphics driver (" + owner.top_module +
-            L"). Update or clean-install the GPU driver, then test without graphics injectors, upscalers and frame generation" +
-            detected + L"." +
+            L"). " +
+            (gpuFreezeWithDriverError
+              ? gpuFreezeAdvice(detected)
+              : (L"Update or clean-install the GPU driver, then test without graphics injectors, upscalers and frame "
+                  L"generation" + detected + L".")) +
             (mods.empty() ? std::wstring{}
                           : (L" The plugins on the main thread's stack (" + mods + L") only called into the wait.")))
         : (L"[메인 스레드] 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥔 " + DescribeLockType(owner, en) +
             L" 잠금을 기다리고 있었고, 그 스레드는 그래픽 드라이버(" + owner.top_module +
-            L") 안에 있었습니다. GPU 드라이버를 업데이트하거나 클린 설치한 뒤, 그래픽 인젝터·업스케일러·프레임 생성" + detected +
-            L" 없이 시험해 보세요." +
+            L") 안에 있었습니다. " +
+            (gpuFreezeWithDriverError
+              ? gpuFreezeAdvice(detected)
+              : (L"GPU 드라이버를 업데이트하거나 클린 설치한 뒤, 그래픽 인젝터·업스케일러·프레임 생성" + detected +
+                  L" 없이 시험해 보세요.")) +
             (mods.empty() ? std::wstring{}
                           : (L" 메인 스레드 스택의 플러그인(" + mods + L")은 그 대기를 호출했을 뿐입니다."))));
     } else if (isHangLike && r.main_thread_lock_owner.confirmed) {
@@ -1172,12 +1189,16 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
                         (running ? L") 안에서 코드를 실행 중이었습니다" : L") 안에서 대기 중이었습니다"))
                     : std::wstring(L"GPU를 기다리고 있었습니다(엔진이 Direct3D 쿼리 결과를 기다림)"));
       r.recommendations.push_back(en
-        ? (L"[Main thread] The main thread " + where +
-            L". Update or clean-install the GPU driver, then test without graphics injectors and upscalers" + detected +
-            L" and with lighter texture/video-memory load.")
-        : (L"[메인 스레드] 메인 스레드가 " + where +
-            L". GPU 드라이버를 업데이트하거나 클린 설치한 뒤, 그래픽 인젝터·업스케일러" + detected +
-            L" 없이, 그리고 텍스처/비디오 메모리 부담을 줄여서 시험해 보세요."));
+        ? (L"[Main thread] The main thread " + where + L". " +
+            (gpuFreezeWithDriverError
+              ? gpuFreezeAdvice(detected)
+              : (L"Update or clean-install the GPU driver, then test without graphics injectors and upscalers" + detected +
+                  L" and with lighter texture/video-memory load.")))
+        : (L"[메인 스레드] 메인 스레드가 " + where + L". " +
+            (gpuFreezeWithDriverError
+              ? gpuFreezeAdvice(detected)
+              : (L"GPU 드라이버를 업데이트하거나 클린 설치한 뒤, 그래픽 인젝터·업스케일러" + detected +
+                  L" 없이, 그리고 텍스처/비디오 메모리 부담을 줄여서 시험해 보세요."))));
     } else if (isHangLike && HasBlockedGameThread(wait)) {
       const std::wstring who = NameWithFile(wait.blocked_mod_name, wait.blocked_module);
       if (IsBlockedGameThreadActivelyRunning(wait)) {
