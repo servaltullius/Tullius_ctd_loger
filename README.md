@@ -74,6 +74,16 @@ Tullius complements CrashLogger rather than replacing it. There is no reviewed r
 
 ## Mod Organizer 2: Nothing Appears After a Crash
 
+### The output folder itself is missing
+
+The output folder is created every time the game starts, even without a crash. If `overwrite\SKSE\Plugins\Tullius Ctd Logs\` is not there, the helper did not start or the folder was created somewhere else. Open `Documents\My Games\Skyrim Special Edition\SKSE\SkyrimDiag.log` to tell the two apart.
+
+- **No log, or an old date:** the plugin was not loaded. Check that MO2 starts the game through SKSE, that the mod is enabled, and that SKSE64 and Address Library match the game version.
+- **`helper started`:** the folder may be somewhere else. If "Create files in mod instead of overwrite" is on for the executable in MO2, it is inside that mod's folder. Without MO2 it is the game's `Data\SKSE\Plugins\Tullius Ctd Logs\`. If that folder is not writable, it is `%LOCALAPPDATA%\SkyrimDiag\Tullius Ctd Logs\`. If you set `OutputDir`, look there.
+- **`failed to start helper` or `helper path does not exist`:** security software blocked `SkyrimDiagHelper.exe`, or files are missing. Install the whole ZIP again and check what your security software blocked.
+
+### The folder is there, but there is no dump or report
+
 MO2 runs Skyrim inside its USVFS virtual file system. The plugin starts `SkyrimDiagHelper.exe` from the game process, so the helper normally runs from the virtual copy of the mod files. MO2 users have reported that, with a mod-only install, the steps the helper performs after the game exits can fail silently: no new dump or report, or the viewer never opens ([#4](https://github.com/servaltullius/Tullius_ctd_loger/issues/4)).
 
 If that happens, first open `SkyrimDiagHelper.log` in the output folder (`overwrite\SKSE\Plugins\Tullius Ctd Logs\` by default) and check whether anything was logged after the crash (if the game was started again since, the crashed session's log is `SkyrimDiagHelper.previous.log`, or `SkyrimDiagHelper.previous.2.log` and so on for older sessions; the first line of each names its start time; when the helper finishes, each dump it wrote also gets a copy of that session's log beside it as `<dump name>_HelperLog.txt`; the plugin's own `Documents\My Games\Skyrim Special Edition\SKSE\SkyrimDiag.log` keeps its five earlier sessions the same way, from `SkyrimDiag.previous.log`). If the log stops at the crash, users report that deploying the files physically restores the post-crash steps:
