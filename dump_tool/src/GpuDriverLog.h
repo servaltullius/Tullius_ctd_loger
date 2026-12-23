@@ -36,6 +36,23 @@ struct GpuDriverLastProblem
 };
 std::optional<GpuDriverLastProblem> LastGpuDriverProblemBefore(const GpuDriverLog& log, std::uint64_t captureUnix);
 
+// The driver error or warning nearest to a freeze's start, the game's last
+// response (its last heartbeat): before it, or after it, since a hung GPU can
+// stop the game before the driver reports it. None farther than
+// kGpuDriverErrorNearCrashSec, or when the time of the response is not known.
+// dumpStem: the dump's file name, whose time is when the helper read the
+// heartbeat's age (secondsSinceResponse).
+struct GpuDriverFreezeProblem
+{
+  double seconds_before_response = 0.0;  // negative: after it
+  std::wstring name;  // "nvlddmkm 153"
+};
+std::optional<GpuDriverFreezeProblem> GpuDriverProblemNearFreeze(
+  const GpuDriverLog& log, std::wstring_view dumpStem, double secondsSinceResponse);
+
+// "게임의 마지막 응답 약 10초 전에 그래픽 드라이버 오류(nvlddmkm 153)가 기록됐습니다."
+std::wstring DescribeGpuDriverFreezeProblem(const GpuDriverFreezeProblem& problem, bool en);
+
 // The events that say something went wrong: critical, error and warning.
 std::size_t GpuDriverProblemCount(const GpuDriverLog& log);
 

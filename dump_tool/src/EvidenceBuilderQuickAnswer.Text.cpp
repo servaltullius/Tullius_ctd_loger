@@ -534,6 +534,36 @@ void AddGpuDriverErrorBeforeCrash(const EvidenceBuildContext& ctx, bool en, Quic
       L"튕길 수 있습니다. 다만 시각이 가깝다는 것만으로 드라이버 오류가 원인이라고 단정할 수는 없습니다.";
 }
 
+// A freeze in the graphics driver or on the GPU, with a driver error around
+// it: when the error came, and that waiting does not help if the device is gone
+// when the engine was polling its query. That loop sleeps and asks again
+// whenever GetData fails (SkyrimSE.exe+0xE46D60 in 1.6.1170, the same code in
+// 1.7.104), so it never ends then. The dump does not tell whether it is gone.
+void AddGpuDriverErrorNearFreeze(
+  const AnalysisResult& r, const Lead& lead, const EvidenceBuildContext& ctx, bool en, QuickAnswer& answer)
+{
+  if (lead.type != LeadType::kGpuDriver || !ctx.gpuDriverErrorNearFreeze) {
+    return;
+  }
+  answer.action = en
+    ? L"If it freezes again, reinstall the graphics driver cleanly and undo any GPU overclock or undervolt. If that "
+      L"does not help, turn frame generation and upscalers off and compare."
+    : L"또 멈추면 그래픽 드라이버를 깨끗이 다시 설치하고 GPU 오버클럭·언더볼트를 되돌려 보세요. 그래도 멈추면 프레임 "
+      L"생성과 업스케일러를 끄고 비교해 보세요.";
+  if (r.main_thread_wait.engine_wait_detail == "gpu_query_poll") {
+    answer.action = (en
+      ? L"If the game stays frozen, close it and start it again: if the driver error cost it the graphics device, it "
+        L"cannot recover on its own. "
+      : L"게임이 계속 멈춰 있으면 강제 종료한 뒤 다시 시작하세요. 드라이버 오류로 그래픽 장치를 잃었다면 게임은 스스로 "
+        L"회복하지 못합니다. ") + answer.action;
+  }
+  answer.why_not_certain = DescribeGpuDriverFreezeProblem(*ctx.gpuDriverErrorNearFreeze, en) + (en
+    ? L" That does not show whether the driver itself, a graphics mod such as an upscaler or frame generation, or the "
+      L"GPU caused the error."
+    : L" 하지만 드라이버 자체의 문제인지, 업스케일러·프레임 생성 같은 그래픽 모드나 GPU가 일으킨 오류인지는 이 기록만으로 "
+      L"알 수 없습니다.");
+}
+
 bool TryNonIncidentAnswer(const AnalysisResult& r, const EvidenceBuildContext& ctx, bool en, QuickAnswer& answer)
 {
   if (ctx.isFilteredCleanExit) {
@@ -1096,6 +1126,7 @@ QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const
 
   const Lead lead = FreezeLead(r, ctx);
   QuickAnswer freeze = Finish(kind, lead, en);
+  AddGpuDriverErrorNearFreeze(r, lead, ctx, en, freeze);
   ApplyFreezeAnswerOverrides(r, lead, en, freeze);
   AddConsoleCommandNote(r, en, freeze);
   AddMemoryPressureWithoutLead(r, en, freeze);
