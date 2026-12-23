@@ -4,8 +4,8 @@ Tullius records crashes, freezes and infinite loading screens in Skyrim SE/AE. O
 [b]Game stuck?[/b] Press [b]Ctrl+Shift+Backspace[/b] to capture it before closing Skyrim.
 [b]게임이 멈췄다면[/b] 종료 전에 [b]Ctrl+Shift+Backspace[/b]로 기록하세요.
 
-[url=https://www.nexusmods.com/skyrimspecialedition/mods/172272?tab=files]Download 0.2.85[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/issues]Report an issue[/url]
-[url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.85/README.md]English guide[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.85/docs/README_KO.md]한국어 사용법[/url]
+[url=https://www.nexusmods.com/skyrimspecialedition/mods/172272?tab=files]Download 0.2.86[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/issues]Report an issue[/url]
+[url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.86/README.md]English guide[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.86/docs/README_KO.md]한국어 사용법[/url]
 
 [size=4][b]Before you install[/b][/size]
 [list]
@@ -28,18 +28,17 @@ Open the file ending in [b]_SkyrimDiagReport.txt[/b] or open the mod in Explorer
 [code]SKSE\Plugins\SkyrimDiagWinUI\SkyrimDiagDumpToolWinUI.exe[/code]
 [b]Dashboard[/b] → [b]Select dump[/b] → choose the .dmp → [b]Analyze now[/b]
 
-[size=4][b]What changed in 0.2.85[/b][/size]
+[size=4][b]What changed in 0.2.86[/b][/size]
 [list]
-[*][b]Out of memory?[/b] The Helper sets aside 64 MB when it starts and releases it for a capture. You can now get a dump and a text report in cases that used to leave nothing. A capture can still fail, for example if the game takes that memory first.
-[*][b]Viewer closed while starting?[/b] A message shows the error code and offers to open the text report if there is one.
-[*][b]Crash inside a function a script called[/b] With MO2, the report can name the installed mods whose scripts call that function, so you know which ones to check first. The dump does not record which script made the call.
-[*][b]Caller or crash site?[/b] When an event or a spell leads to a crash, the report can point to the mod that sent the event or supplied the spell. It still names the file that crashed.
-[*][b]Fixed[/b] Mod functions no longer appear under unrelated Windows function names. Repeated crashes inside script calls are counted together.
+[*][b]Frozen on the GPU?[/b] If the graphics driver logged an error within a minute of the freeze, the report now rates the driver side Medium instead of Low. It says when the error came and when waiting will not help. It cannot tell whether the driver, the GPU or a graphics mod such as an upscaler caused the error.
+[*][b]Frozen inside the graphics driver?[/b] The report points to the driver and no longer to a mod far down the call path.
+[*][b]Crash during a console command?[/b] The report names the command, such as coc. Mods that only passed the command on are no longer suspects.
+[*][b]Deleted object?[/b] When the game calls a function of an object that was probably already deleted or overwritten, the report says so. It cannot tell who deleted it.
 [/list]
-[i]Tested on one MO2 setup running Skyrim 1.6.1170 with a forced script-call crash. For low memory, only the Helper, analyzer and viewer were limited. A PC with all its memory in use was not tested.[/i]
+[i]Tested in the game with one MO2 setup (Skyrim 1.6.1170, Crash Logger on): a manual snapshot and a crash. The new freeze and console command results come from analysing 146 saved dumps again, not from new incidents.[/i]
 
 [size=4][b]If something is missing[/b][/size]
-[b]No report[/b] Check SkyrimDiagHelper.log and SkyrimDiag_Preflight.json in the output folder. [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.85/README.md#mod-organizer-2-nothing-appears-after-a-crash]MO2 troubleshooting[/url]. Under Wine or Proton, read the text report instead of opening the Windows viewer.
+[b]No report[/b] Check SkyrimDiagHelper.log and SkyrimDiag_Preflight.json in the output folder. [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.86/README.md#mod-organizer-2-nothing-appears-after-a-crash]MO2 troubleshooting[/url]. Under Wine or Proton, read the text report instead of opening the Windows viewer.
 [b]No viewer[/b] Check that MO2 supplies the entire SkyrimDiagWinUI folder from one release. The viewer follows your Windows display language.
 [b]Disk space[/b] The defaults keep up to 20 crash dumps, 20 freezes and 20 manual snapshots. Older files can be removed before you reach 5 GB. Recent files may be protected above that total.
 
@@ -69,22 +68,21 @@ SkyrimDiagHelper.ini의 OutputDir을 바꾸지 않았다면 [b]Overwrite[/b] 아
 [code]SKSE\Plugins\SkyrimDiagWinUI\SkyrimDiagDumpToolWinUI.exe[/code]
 [b]최근 기록[/b] → [b]덤프 선택[/b] → .dmp 파일 열기 → [b]지금 분석[/b]
 
-[size=4][b]0.2.85에서 달라진 점[/b][/size]
+[size=4][b]0.2.86에서 달라진 점[/b][/size]
 [list]
-[*][b]메모리가 부족할 때[/b] Helper가 시작할 때 64MB를 미리 확보하고 캡처할 때 풀어서 씁니다. 전에는 아무것도 남지 않던 경우에도 덤프와 텍스트 보고서를 남길 수 있습니다. 풀린 메모리를 게임이 먼저 가져가는 경우처럼 여전히 실패할 때도 있습니다.
-[*][b]뷰어가 시작하다 꺼질 때[/b] 오류 코드를 알리고, 텍스트 보고서가 있으면 열지 묻습니다.
-[*][b]스크립트가 호출한 함수 안에서 튕겼을 때[/b] MO2를 쓰면 그 함수를 호출하는 스크립트가 든 모드를 찾아 무엇부터 확인할지 알려 줍니다. 어느 스크립트가 호출했는지는 덤프에 남지 않습니다.
-[*][b]호출한 모드와 튕긴 파일을 구분합니다[/b] 이벤트나 주문 때문에 튕겼다면 이벤트를 보낸 모드나 주문을 제공한 모드를 안내할 수 있습니다. 오류가 난 파일도 함께 표시합니다.
-[*][b]수정[/b] 모드의 함수가 엉뚱한 Windows 함수 이름으로 나오지 않습니다. 스크립트 호출 안에서 반복된 크래시를 같은 크래시로 셉니다.
+[*][b]GPU에서 멈췄을 때[/b] 멈추기 전후 1분 안에 그래픽 드라이버 오류가 기록됐으면 드라이버 쪽의 가능성을 낮음에서 중간으로 올립니다. 오류가 언제 났는지, 기다려도 소용없는 경우인지도 알려 줍니다. 오류를 일으킨 것이 드라이버인지, GPU인지, 업스케일러 같은 그래픽 모드인지는 알 수 없습니다.
+[*][b]그래픽 드라이버 안에서 멈췄을 때[/b] 호출 경로의 먼 곳에 있던 모드 대신 그래픽 드라이버를 안내합니다.
+[*][b]콘솔 명령을 처리하다 튕겼을 때[/b] coc처럼 어떤 명령이었는지 알려 줍니다. 명령을 넘겨주기만 한 모드는 의심하지 않습니다.
+[*][b]지워진 오브젝트[/b] 이미 지워졌거나 덮어써진 것으로 보이는 오브젝트의 함수를 게임이 부르다 튕겼으면 그렇게 알려 줍니다. 누가 지웠는지는 알 수 없습니다.
 [/list]
-[i]Skyrim 1.6.1170의 MO2 한 환경에서 스크립트 호출 크래시를 일부러 내어 확인했습니다. 메모리 부족은 Helper, 분석기, 뷰어가 쓸 메모리만 제한해 시험했고, PC 전체의 메모리가 찬 상태는 시험하지 않았습니다.[/i]
+[i]MO2 환경 하나(스카이림 1.6.1170, Crash Logger 켬)에서 수동 스냅샷과 크래시를 확인했습니다. 새로 바뀐 프리징과 콘솔 명령 안내는 보관해 둔 덤프 146개를 다시 분석해 확인한 것이고, 새로 낸 사고로 확인한 것은 아닙니다.[/i]
 
 [size=4][b]보고서가 안 보인다면[/b][/size]
-[b]파일이 없을 때[/b] 출력 폴더의 SkyrimDiagHelper.log와 SkyrimDiag_Preflight.json을 확인하세요. [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.85/docs/README_KO.md#mo2에서-ctd-후-덤프리포트가-안-생기거나-뷰어가-안-뜸]MO2 문제 해결 방법[/url]도 참고하세요. Wine이나 Proton에서는 텍스트 보고서를 이용하세요.
+[b]파일이 없을 때[/b] 출력 폴더의 SkyrimDiagHelper.log와 SkyrimDiag_Preflight.json을 확인하세요. [url=https://github.com/servaltullius/Tullius_ctd_loger/blob/v0.2.86/docs/README_KO.md#mo2에서-ctd-후-덤프리포트가-안-생기거나-뷰어가-안-뜸]MO2 문제 해결 방법[/url]도 참고하세요. Wine이나 Proton에서는 텍스트 보고서를 이용하세요.
 [b]뷰어가 열리지 않을 때[/b] MO2에서 SkyrimDiagWinUI 폴더 전체가 같은 버전인지 확인하세요. 뷰어 언어는 Windows 표시 언어를 따릅니다.
 [b]디스크 사용량[/b] 기본 보관 한도는 크래시·프리징·수동 덤프 각각 20개입니다. 총 5GB에 이르기 전에도 오래된 파일이 정리됩니다. 최근 기록을 보호할 때는 합계가 5GB를 넘을 수 있습니다.
 
 [b]도움을 요청할 때[/b] 분석 결과에서 [b]질문용 상세 진단 데이터 복사[/b]를 누르세요. 보고서는 내 PC에 저장됩니다. 원본 덤프와 로그에는 경로, 사용자 이름, 세이브 이름이 남을 수 있으니 공유할 내용을 먼저 확인하세요.
 
-[url=https://github.com/servaltullius/Tullius_ctd_loger/releases/tag/v0.2.85]Release notes · 변경 기록[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/tree/v0.2.85]Source · 소스[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/issues]Support · 제보[/url]
+[url=https://github.com/servaltullius/Tullius_ctd_loger/releases/tag/v0.2.86]Release notes · 변경 기록[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/tree/v0.2.86]Source · 소스[/url] · [url=https://github.com/servaltullius/Tullius_ctd_loger/issues]Support · 제보[/url]
 [i]GPL-3.0-or-later · [url=https://github.com/alandtse/CommonLibSSE-NG]CommonLibSSE-NG[/url] (GPL-3.0-or-later with modding exception)[/i]
