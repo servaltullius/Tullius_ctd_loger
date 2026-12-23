@@ -12,6 +12,7 @@
 
 #include "Analyzer.h"
 #include "CandidateConsensus.h"
+#include "GpuDriverLog.h"
 #include "PapyrusCall.h"
 #include "WctTypes.h"
 #include "Utf.h"
@@ -80,6 +81,9 @@ struct EvidenceBuildContext
   // closed. Its seconds and "nvlddmkm 153".
   std::optional<std::uint64_t> gpuDriverErrorSecBeforeCrash{};
   std::wstring gpuDriverErrorName;
+  // The driver error nearest to a freeze (GpuDriverProblemNearFreeze); not for
+  // a slow shutdown.
+  std::optional<GpuDriverFreezeProblem> gpuDriverErrorNearFreeze{};
 
   bool hasModule = false;
   // Also true for a GPU vendor tool or overlay (externalSoftware names it).

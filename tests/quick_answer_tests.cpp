@@ -3106,6 +3106,40 @@ void TestGpuDriverLog()
   Require(!dt::LastGpuDriverProblemBefore(log, 1400u) && !dt::LastGpuDriverProblemBefore(log, 0u) &&
             !dt::LastGpuDriverProblemBefore(none, 20u) && !dt::LastGpuDriverProblemBefore(dt::GpuDriverLog{}, 2000u),
     "none before it, no capture time, no errors, no log");
+
+  // The error nearest to a freeze's last response, which was 30 s before the
+  // helper read the heartbeat and named the dump (2026-12-22 14:25:54 UTC). It
+  // read the driver log `delay` seconds later. Seconds before the response.
+  constexpr std::int64_t kHeartbeatRead = 1797949554;
+  const auto nearFreeze = [](const std::vector<std::pair<std::int64_t, std::uint32_t>>& beforeAndLevel,
+                            std::int64_t delay = 44, std::wstring_view stem = L"SkyrimDiag_Hang_20261222_232554_199") {
+    dt::GpuDriverLog freeze{};
+    freeze.recorded = true;
+    freeze.until_unix = static_cast<std::uint64_t>(kHeartbeatRead + delay);
+    for (const auto& [before, level] : beforeAndLevel) {
+      const auto id = static_cast<std::uint32_t>(freeze.events.size() + 1u);
+      freeze.events.push_back({ L"nvlddmkm", id, level, static_cast<std::uint64_t>(kHeartbeatRead - 30 - before), L"" });
+    }
+    return dt::GpuDriverProblemNearFreeze(freeze, stem, 30.0);
+  };
+  const auto nearest = nearFreeze({ { 50, 2u }, { 5, 2u }, { -2, 3u }, { -20, 2u } });
+  Require(nearest && nearest->seconds_before_response == -2.0 && nearest->name == L"nvlddmkm 3",
+    "the nearest one, before or after the response");
+  for (const std::int64_t delay : { -1, 0, 5, 44, 600 }) {
+    Require(nearFreeze({ { 60, 2u } }, delay) && !nearFreeze({ { 61, 2u } }, delay),
+      "a minute before counts, more does not, however long the capture took");
+  }
+  Require(nearFreeze({ { -60, 2u } }) && !nearFreeze({ { -61, 2u } }), "the same after the response");
+  // UTC, +9, +5:45, -3:30 and +14: the reader's own time zone does not matter.
+  for (const auto* time : { L"20261222_142554", L"20261222_232554", L"20261222_201054", L"20261222_105554", L"20261223_042554" }) {
+    const auto found = nearFreeze({ { 5, 2u } }, 44, std::wstring(L"SkyrimDiag_Manual_") + time + L"_199");
+    Require(found && found->seconds_before_response == 5.0, "the dump's name gives the same time in every time zone");
+  }
+  Require(!nearFreeze({ { 5, 2u } }, 44, L"renamed") && !nearFreeze({ { 5, 2u } }, 44, L"SkyrimDiag_Hang_20260230_232554_199"),
+    "a dump without the time in its name has no known response time");
+  Require(!nearFreeze({ { 1, 4u } }) && !nearFreeze({ { -31, 2u } }, 0) && !nearFreeze({}) &&
+            !dt::GpuDriverProblemNearFreeze(dt::GpuDriverLog{}, L"SkyrimDiag_Hang_20261222_232554_199", 30.0),
+    "no information event, event after the log was read, empty log or missing log");
 }
 
 // ADR-0025 (2026-11-06): the loads the helper records, as the analyzer reads them.

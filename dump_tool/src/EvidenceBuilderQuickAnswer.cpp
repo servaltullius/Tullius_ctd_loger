@@ -347,14 +347,16 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
   return lead;
 }
 
-static Lead GpuLead(std::wstring_view driver, i18n::ConfidenceLevel level, bool en)
+// An error the driver logged around the freeze backs the lead up. Medium at
+// most: a graphics mod can be what made the driver fail.
+static Lead GpuLead(std::wstring_view driver, i18n::ConfidenceLevel level, const EvidenceBuildContext& ctx)
 {
   Lead lead;
   lead.type = LeadType::kGpuDriver;
   lead.case_id = "gpu_driver";
-  lead.name = en ? L"the graphics driver" : L"그래픽 드라이버";
+  lead.name = ctx.en ? L"the graphics driver" : L"그래픽 드라이버";
   lead.file = BaseName(driver);
-  lead.level = level;
+  lead.level = ctx.gpuDriverErrorNearFreeze ? i18n::ConfidenceLevel::kMedium : level;
   lead.doubt = Doubt::kGpu;
   return lead;
 }
@@ -438,7 +440,7 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
   if (owner.tid != 0u) {
     const auto level = owner.confirmed ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow;
     if (IsLockOwnerInGraphicsStack(owner)) {
-      return GpuLead(owner.top_module, level, en);
+      return GpuLead(owner.top_module, level, ctx);
     }
     if (IsModModule(r, owner.top_module) && !minidump::IsKnownHookFramework(owner.top_module)) {
       lead = ModLead(r, owner.top_module, owner.top_mod_name, level);
@@ -449,7 +451,7 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
   }
   if (IsBystanderWait(wait) && (r.suspects_from_main_thread || r.suspects.empty() || HasBlockedGameThread(wait))) {
     if (IsInGraphicsDriver(wait)) {
-      lead = GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, en);
+      lead = GpuLead(wait.waiting_module, i18n::ConfidenceLevel::kLow, ctx);
       if (wait.kind == "graphics_driver_running") {
         lead.doubt = Doubt::kGpuRunning;
       }
@@ -467,7 +469,7 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
       return lead;
     }
     if (wait.engine_wait_detail == "gpu_query_poll") {
-      return GpuLead(L"", i18n::ConfidenceLevel::kLow, en);
+      return GpuLead(L"", i18n::ConfidenceLevel::kLow, ctx);
     }
     return lead;
   }

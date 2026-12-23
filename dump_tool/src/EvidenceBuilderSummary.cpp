@@ -202,13 +202,24 @@ std::wstring DescribeBlockedState(const MainThreadWaitInfo& wait, bool en)
   return en ? L"was running the code of" : L" 코드를 실행하고 있었습니다";
 }
 
+// For a freeze that leads to the graphics driver: the driver error around it.
+std::wstring GpuFreezeErrorNote(const EvidenceBuildContext& ctx)
+{
+  return ctx.gpuDriverErrorNearFreeze ? (L" " + DescribeGpuDriverFreezeProblem(*ctx.gpuDriverErrorNearFreeze, ctx.en))
+                                      : std::wstring{};
+}
+
 // ADR-0009: the main thread sat in a wait, or in the graphics driver's own
 // work, that the plugins on its stack did not perform, so the sentence says
 // where it was instead of naming a module.
-std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang, bool en)
+std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
+  const bool en = ctx.en;
   const auto& wait = r.main_thread_wait;
   const std::wstring conf = ConfidenceText(lang, i18n::ConfidenceLevel::kLow);
+  // The quick answer's grade (GpuLead).
+  const std::wstring gpuConf =
+    ConfidenceText(lang, ctx.gpuDriverErrorNearFreeze ? i18n::ConfidenceLevel::kMedium : i18n::ConfidenceLevel::kLow);
   const std::wstring api = wait.wait_api.empty() ? std::wstring{} : (L", " + wait.wait_api);
   if (IsInGraphicsDriver(wait)) {
     const bool running = wait.kind == "graphics_driver_running";
@@ -216,11 +227,12 @@ std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang,
       ? (std::wstring(running ? L"The game main thread was running code inside the graphics driver ("
                               : L"The game main thread was waiting inside the graphics driver (") + wait.waiting_module + api +
           L"). That points to the GPU side - the driver itself, graphics mods (ENB, ReShade, upscalers, shader mods) or "
-          L"video memory - rather than to modules found on the stack. (Confidence: " + conf + L")")
+          L"video memory - rather than to modules found on the stack." + GpuFreezeErrorNote(ctx) + L" (Confidence: " +
+          gpuConf + L")")
       : (L"게임 메인 스레드가 그래픽 드라이버(" + wait.waiting_module + api +
           (running ? L") 안에서 코드를 실행 중이었습니다." : L") 안에서 대기 중이었습니다.") +
           L" 스택에서 보이는 모듈보다는 GPU 쪽(드라이버 자체, ENB·ReShade·업스케일러·셰이더 모드 같은 "
-          L"그래픽 모드, 비디오 메모리)을 가리킵니다. (신뢰도: " + conf + L")");
+          L"그래픽 모드, 비디오 메모리)을 가리킵니다." + GpuFreezeErrorNote(ctx) + L" (신뢰도: " + gpuConf + L")");
   }
   const std::wstring path = wait.path_modules.empty() ? std::wstring{} : JoinCommaSeparated(wait.path_modules);
   if (HasCallPathGameThread(wait)) {
@@ -270,17 +282,22 @@ std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang,
           L"). 이 플러그인이 이번 프리징의 가장 유력한 단서입니다. (신뢰도: " + medium + L")");
   }
   if (wait.engine_wait_detail == "gpu_query_poll") {
+    auto note = GpuFreezeErrorNote(ctx);
+    if (!note.empty()) {
+      note += en ? L" The engine never leaves this wait once such an error has cost it the graphics device."
+                 : L" 이런 오류로 그래픽 장치를 잃으면 엔진은 이 대기에서 빠져나오지 못합니다.";
+    }
     return en
       ? (L"The game main thread was waiting for the GPU: the engine was polling a Direct3D query "
           L"(ID3D11DeviceContext::GetData) in a Sleep loop (" + wait.waiting_module + api +
           L") until the GPU finished its work. That points to the GPU side - the driver, graphics mods (ENB, ReShade, "
           L"upscalers, shader mods) or video memory - rather than to the plugins on the stack" +
-          (path.empty() ? std::wstring{} : (L" (" + path + L")")) + L". (Confidence: " + conf + L")")
+          (path.empty() ? std::wstring{} : (L" (" + path + L")")) + L"." + note + L" (Confidence: " + gpuConf + L")")
       : (L"게임 메인 스레드는 GPU를 기다리고 있었습니다. 엔진이 GPU 작업이 끝나기를 Sleep 루프에서 Direct3D 쿼리"
           L"(ID3D11DeviceContext::GetData)로 확인하던 중이었습니다(" + wait.waiting_module + api +
           L"). 스택의 플러그인" + (path.empty() ? std::wstring{} : (L"(" + path + L")")) +
-          L"보다는 GPU 쪽(드라이버, ENB·ReShade·업스케일러·셰이더 모드 같은 그래픽 모드, 비디오 메모리)을 가리킵니다. (신뢰도: " +
-          conf + L")");
+          L"보다는 GPU 쪽(드라이버, ENB·ReShade·업스케일러·셰이더 모드 같은 그래픽 모드, 비디오 메모리)을 가리킵니다." +
+          note + L" (신뢰도: " + gpuConf + L")");
   }
   return en
     ? (L"The game main thread was not running mod code: it was waiting inside the game engine (" + wait.waiting_module +
@@ -297,8 +314,9 @@ std::wstring DescribeBystanderWait(const AnalysisResult& r, i18n::Language lang,
 
 // WCT named the thread holding the lock the main thread waits on, so the
 // sentence points at that thread, not at the module the main thread waited in.
-std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang, bool en)
+std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx)
 {
+  const bool en = ctx.en;
   const auto& wait = r.main_thread_wait;
   const auto& owner = r.main_thread_lock_owner;
   const std::wstring conf =
@@ -316,7 +334,8 @@ std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang,
                          : std::wstring(L". The stall may be on the thread holding the lock.")) +
         (ownerInGraphics
           ? (L" That thread was inside the graphics driver (" + owner.top_module +
-              L"), so look at the GPU side first - the driver and graphics mods such as upscalers or frame generation.")
+              L"), so look at the GPU side first - the driver and graphics mods such as upscalers or frame generation." +
+              GpuFreezeErrorNote(ctx))
           : std::wstring{}) +
         (path.empty() ? std::wstring{}
                       : (L" Plugins further down the main thread's stack (" + path +
@@ -329,7 +348,8 @@ std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang,
                          : std::wstring(L". 멈춘 곳은 그 잠금을 쥔 스레드 쪽일 수 있습니다.")) +
         (ownerInGraphics
           ? (L" 그 스레드는 그래픽 드라이버(" + owner.top_module +
-              L") 안에 있었으므로 GPU 쪽(드라이버, 업스케일러·프레임 생성 같은 그래픽 모드)부터 확인하세요.")
+              L") 안에 있었으므로 GPU 쪽(드라이버, 업스케일러·프레임 생성 같은 그래픽 모드)부터 확인하세요." +
+              GpuFreezeErrorNote(ctx))
           : std::wstring{}) +
         (path.empty() ? std::wstring{}
                       : (L" 메인 스레드 스택 아래쪽 플러그인(" + path + L")은 호출 경로일 뿐 원인으로 확인된 것이 아닙니다.")) +
@@ -1191,12 +1211,12 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
         // engine wait on the main thread does not overrule them.
         summary = hangPrefix + L" " + DescribeExplainedStall(r, lang, en, freezeSuspectWho, suspectConf);
       } else if (r.main_thread_lock_owner.tid != 0u) {
-        summary = hangPrefix + L" " + DescribeLockOwnerWait(r, lang, en);
+        summary = hangPrefix + L" " + DescribeLockOwnerWait(r, lang, ctx);
       } else if (IsBystanderWait(r.main_thread_wait) &&
                  (r.suspects_from_main_thread || !hasSuspect || HasBlockedGameThread(r.main_thread_wait))) {
         // Suspects from another thread (a WCT cycle member) are not the
         // main thread's call path; they keep their candidate below.
-        summary = hangPrefix + L" " + DescribeBystanderWait(r, lang, en);
+        summary = hangPrefix + L" " + DescribeBystanderWait(r, lang, ctx);
       } else if (ctx.mainThreadWaiter) {
         summary = hangPrefix + L" " + DescribePluginWait(r.main_thread_wait, en) +
           (en ? L" (Confidence: Medium)" : L" (신뢰도: 중간)");
