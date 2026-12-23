@@ -1577,9 +1577,13 @@ void ApplyStackScanFallback(
       excCtx ? &*excCtx : nullptr);
     // The walk or Crash Logger already showed these only wrap the thread's
     // entry; a raw stack slot holding their return address says no more.
+    // Nor does it of a plugin that handed a console command on (ADR-0050).
     std::erase_if(out.suspects, [&](const SuspectItem& suspect) {
-      return std::any_of(out.thread_entry_hook_modules.begin(), out.thread_entry_hook_modules.end(),
-        [&](const std::wstring& hook) { return _wcsicmp(hook.c_str(), suspect.module_filename.c_str()) == 0; });
+      const auto isSuspect = [&](const std::wstring& module) {
+        return _wcsicmp(module.c_str(), suspect.module_filename.c_str()) == 0;
+      };
+      return std::ranges::any_of(out.thread_entry_hook_modules, isSuspect) ||
+             std::ranges::any_of(out.console_command_passers, isSuspect);
     });
     if (hangLike) {
       DowngradeSuspectsToLow(out.suspects, opt.language, [&opt] {

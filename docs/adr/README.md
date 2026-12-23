@@ -52,3 +52,4 @@ ADR index:
 - `0047-candidate-rows.md`
 - `0048-capture-identity-and-reuse.md`
 - `0049-memory-set-aside-for-captures.md`
+- `0050-walk-on-through-hook-code-and-name-console-commands.md`

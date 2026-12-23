@@ -81,7 +81,7 @@ Accepted
   - 실행 테스트가 없는 것: SkyrimSE.exe 안의 반환 주소는 덤프의 명령 바이트로만 `call`을 확인하는 것. 로컬 파일도 읽게 바꿔도 테스트는 통과합니다(테스트의 호출자는 SkyrimSE.exe가 아님).
   - 실제 덤프 재분석(`scripts/compare_analyses.py`, v0.2.76-rc2 분석기 대비, 덤프 44개의 한·영 88건): 바뀐 것은 위 크래시 2건뿐입니다. 콜스택이 Crash Logger의 것과 같은 순서(`TraverseScenegraphObjects` ← `LightData::GenLight` ← `LightManager::AttachLight` ← … ← `SkyrimSE.exe` ID 68445)로 나오고, 빠른 답이 Light Placer를 "가능성 높음"으로, 후보 충돌 안내가 "DLL 후보부터"로 바뀌었습니다. 나머지 86건은 같습니다. 재검수 수정 뒤에 같은 비교를 다시 돌려도 같은 2건만 바뀌고, 그 리포트는 수정 전(main 23a7c8d) 빌드의 것과 한 글자도 다르지 않습니다.
   - 실게임 확인(2026-11-15, v0.2.76-rc3, Crash Logger 1.27이 있는 구성, 크래시 테스터의 Ctrl+Shift+End): `CrashTester.dll`이 빈 함수 포인터를 `call rax`로 부른 크래시에서, 판정이 `null_jump`이고 콜스택이 `0x0`, `CrashTester.dll!CallEmptyFunctionPointer+0x2e`, `skse64_1_6_1170.dll`, 게임 함수(ID 36588, 39092, 69378, 69380, 69344, 68445), `kernel32.dll`, `ntdll.dll` 순으로 나왔습니다. Crash Logger의 `[P]` 프레임 10줄과 둘째 줄부터 끝까지 같습니다. 호출 위치 문장(`CrashTester.dll+0x66bac`, `call rax`)도 나왔고, 빠른 답은 CrashTester.dll을 "가능성 높음"으로 짚었습니다.
-- 남은 것: 이 크래시에서도 호출 위치(`call qword ptr [rax+0x18]`) 문장은 나오지 않았습니다. 호출이 읽은 메모리(`[rax+0x18]`, 힙)가 덤프에 없어 그 호출이 0으로 갔는지 확인할 수 없기 때문입니다(`FindCallTo`).
+- 남은 것: 이 크래시에서도 호출 위치(`call qword ptr [rax+0x18]`) 문장은 나오지 않았습니다. 호출이 읽은 메모리(`[rax+0x18]`, 힙)가 덤프에 없어 그 호출이 0으로 갔는지 확인할 수 없기 때문입니다(`FindCallTo`). 2026-12-23부터 게임 코드의 가상 함수 호출이면 호출 위치와 오브젝트가 지워졌을 가능성을 알립니다(ADR-0050). 이 크래시는 모드 코드의 호출이라 그대로입니다.
 
 ## Addendum (2026-11-17): 포인터 자리에 든 FormID
 - `bad_pointer`의 기준 레지스터 값이 게임의 FormID 표에 있는 폼의 FormID이면, 근거 문장의 끝("오브젝트가 이미 해제됐거나 포인터가 망가졌을 가능성")과 빠른 답의 "어떻게 튕겼나"를 그 폼의 FormID라는 문장으로 바꿉니다. 조회와 조건은 ADR-0033에 있습니다. 판정 이름(`bad_pointer`)과 리포트의 예외 명령어 줄은 그대로이고, 그 줄 뒤에 폼이 붙습니다.

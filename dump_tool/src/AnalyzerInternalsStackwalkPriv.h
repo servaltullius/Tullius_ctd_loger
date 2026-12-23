@@ -36,6 +36,10 @@ public:
 
   bool Read(std::uint64_t addr, void* dst, std::size_t n, std::size_t& outRead) const;
 
+  // The verified local image of the module at addr, laid out as in memory;
+  // empty when there is none. Valid for the lifetime of this object.
+  std::span<const std::uint8_t> ImageAt(std::uint64_t addr) const;
+
   // x64 unwind entry (.pdata) covering addr, or nullptr when the module has no
   // verified local image or the address is in a leaf function. The pointer
   // stays valid for the lifetime of this object.
@@ -257,6 +261,7 @@ struct StackWalkEnd
 {
   StackWalkStop stop = StackWalkStop::kWalkEnded;
   std::uint64_t address = 0;  // the rejected caller address, or the last frame for kNoUnwind
+  CONTEXT caller{};           // kOutsideModules: the registers at the rejected caller address
 };
 
 // The x64 unwind entry covering addr, from the sources the stack walk uses

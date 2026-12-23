@@ -65,6 +65,23 @@ std::wstring OverwrittenTextSentence(const FaultInstructionInfo& info, bool en)
                 L"나온 파일(스크립트, 설정 파일 등)을 알 수 있습니다.");
 }
 
+// ADR-0050: what a function table outside every module says of its object.
+std::wstring ObjectTableSentence(const FaultInstructionInfo& info, bool en)
+{
+  if (info.object_table_register.empty()) {
+    return {};
+  }
+  const std::wstring table = WidenBytes(info.object_table_register) + L"=" + HexW(info.object_table_address);
+  return en ? (L" That call takes the function from the table (vtable) its object points to. The tables of the game's "
+               L"objects are in the game's or a mod's file, but this address (" + table +
+                L") was in data memory of no file: the object had probably been freed already or overwritten with other "
+                L"data.")
+            : (L" 이 호출은 오브젝트가 가리키는 함수 표(vtable)에서 부를 함수를 꺼냅니다. 게임 오브젝트의 함수 표는 게임이나 "
+               L"모드의 파일 안에 있는데, 이 주소(" + table +
+                L")는 어느 파일에도 속하지 않는 데이터 메모리였습니다. 이미 지워졌거나 다른 데이터로 덮어써진 오브젝트를 썼을 "
+                L"가능성이 큽니다.");
+}
+
 }  // namespace
 
 std::wstring DescribeFaultInstruction(const FaultInstructionInfo& info, std::wstring_view location, bool en)
@@ -77,7 +94,15 @@ std::wstring DescribeFaultInstruction(const FaultInstructionInfo& info, std::wst
   const std::wstring callSite = info.call_site.empty()
     ? std::wstring{}
     : (en ? (L" The call was made at " + info.call_site + L" (" + WidenBytes(info.call_instruction) + L").")
-          : (L" 호출한 곳은 " + info.call_site + L"(" + WidenBytes(info.call_instruction) + L")입니다."));
+          : (L" 호출한 곳은 " + info.call_site + L"(" + WidenBytes(info.call_instruction) + L")입니다.")) +
+      ObjectTableSentence(info, en);
+  if (info.verdict == "null_jump" && !info.object_table_register.empty()) {
+    return (en ? (L"The code tried to run instructions at " + address +
+                   L": it called a function through an empty (null) pointer.")
+               : (L"코드가 " + address + L" 주소의 명령을 실행하려 했습니다. 비어 있는(null) 함수 포인터로 함수를 불렀다는 "
+                   L"뜻입니다.")) +
+      callSite;
+  }
   if (info.verdict == "null_jump") {
     return (en ? (L"The code tried to run instructions at " + address +
                    L": it called a function through an empty (null) pointer, for example a function of an object that "
@@ -280,6 +305,11 @@ std::wstring DescribeFaultInstructionPlain(const FaultInstructionInfo& info, boo
     return en ? L"It crashed on a pointer that had been overwritten with other data (corrupted memory)."
               : L"다른 데이터로 덮어써진 포인터를 쓰다가 튕겼습니다(메모리 손상).";
   }
+  if (!info.object_table_register.empty() && info.target_state != "freed") {
+    return en ? L"It seems to have crashed calling a function of an object that was already freed or overwritten with "
+                L"other data."
+              : L"이미 지워졌거나 다른 데이터로 덮어써진 오브젝트의 함수를 부르다가 튕긴 것으로 보입니다.";
+  }
   if (v == "null_jump") {
     return en ? L"It crashed calling a function through an empty (null) pointer."
               : L"비어 있는(null) 함수 포인터로 함수를 부르다가 튕겼습니다.";
@@ -316,6 +346,9 @@ std::string FaultInstructionReportText(const FaultInstructionInfo& info)
     }
     if (!info.call_instruction.empty()) {
       text += ", from " + info.call_instruction;
+    }
+    if (!info.object_table_register.empty()) {
+      text += ", " + info.object_table_register + "=" + Hex(info.object_table_address) + " (no module)";
     }
   } else {
     text = info.mnemonic + " " + info.operand + " (" + info.bytes + "), " + info.access + " " + Hex(info.address);

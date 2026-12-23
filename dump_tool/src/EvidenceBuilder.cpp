@@ -284,6 +284,9 @@ std::optional<SuspectItem> MainThreadHookWaiter(const AnalysisResult& r, const i
 // module. It is not a possible plugin trampoline. Keep the scan as context
 // only when the faulting thread walked all the way back through the game
 // and the Windows thread start, with no independent support for a suspect.
+// A frame outside every module further down is a mod's hook code the walk
+// went through (ADR-0050): whose it is, the scan's addresses do not say.
+// What is below a console command's function only handed the command on.
 bool GameOnlyNullCallWithScanClues(const AnalysisResult& r)
 {
   const auto& modules = r.stackwalk_primary_modules;
@@ -295,9 +298,11 @@ bool GameOnlyNullCallWithScanClues(const AnalysisResult& r)
       (!r.fault_instruction.call_site.empty() && !minidump::IsGameExeModule(internal::FaultCallSiteModule(r)))) {
     return false;
   }
-  for (auto it = modules.begin() + 2; it != modules.end(); ++it) {
-    const auto name = minidump::WideLower(*it);
-    if (name != L"kernel32.dll" && name != L"ntdll.dll" && !minidump::IsGameExeModule(name)) {
+  const std::size_t end =
+    r.console_command_frame ? std::min(modules.size(), *r.console_command_frame + 1u) : modules.size();
+  for (std::size_t i = 2; i < end; ++i) {
+    const auto name = minidump::WideLower(modules[i]);
+    if (!name.empty() && name != L"kernel32.dll" && name != L"ntdll.dll" && !minidump::IsGameExeModule(name)) {
       return false;
     }
   }
