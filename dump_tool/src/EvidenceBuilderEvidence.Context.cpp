@@ -355,10 +355,12 @@ void BuildGpuDriverEvidence(AnalysisResult& r, i18n::Language lang, const Eviden
   e.title = problems
     ? (en ? L"The graphics driver logged errors while the game ran" : L"게임 중 그래픽 드라이버 오류가 기록됨")
     : (en ? L"Graphics driver events while the game ran" : L"게임 중 그래픽 드라이버 기록");
-  e.details = DescribeGpuDriverLog(log, r.dump_capture_unix, en) +
-    (problems ? (en ? L". Windows System log; happening in the same game does not make it the cause."
-                    : L". Windows 시스템 로그 기록이며, 같은 게임 중에 났다는 것만으로 원인이라고 단정할 수는 없습니다.")
-              : (en ? L". Windows System log." : L". Windows 시스템 로그 기록입니다."));
+  e.details = DescribeGpuDriverLog(log, r.dump_capture_unix, en) + L"." +
+    (ctx.gpuDriverErrorNearFreeze ? (L" " + DescribeGpuDriverFreezeProblem(*ctx.gpuDriverErrorNearFreeze, en))
+                                  : std::wstring{}) +
+    (problems ? (en ? L" Windows System log; happening in the same game does not make it the cause."
+                    : L" Windows 시스템 로그 기록이며, 같은 게임 중에 났다는 것만으로 원인이라고 단정할 수는 없습니다.")
+              : (en ? L" Windows System log." : L" Windows 시스템 로그 기록입니다."));
   r.evidence.push_back(std::move(e));
 }
 

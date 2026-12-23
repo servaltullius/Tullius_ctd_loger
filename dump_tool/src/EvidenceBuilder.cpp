@@ -434,6 +434,12 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
       ctx.gpuDriverErrorName = last->name;
     }
   }
+  // Before the first heartbeat, the age counts from the plugin's start instead.
+  const bool neverResponded = r.has_blackbox && r.blackbox_heartbeat_not_started;
+  if (isHangLike && !isCrashLike && !ctx.isSlowShutdown && wct && wct->heartbeat_age_known && !neverResponded) {
+    ctx.gpuDriverErrorNearFreeze = GpuDriverProblemNearFreeze(
+      r.gpu_driver_log, std::filesystem::path(r.dump_path).stem().wstring(), wct->secondsSinceHeartbeat);
+  }
   ctx.hasModule = hasModule;
   ctx.isSystem = isSystem;
   ctx.externalSoftware = r.fault_module_external_software;
