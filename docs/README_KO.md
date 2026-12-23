@@ -169,6 +169,16 @@ SkyrimDiagDumpToolWinUI.exe --lang en   # 영어 강제
 
 ## "MO2에서 CTD 후 덤프/리포트가 안 생기거나 뷰어가 안 뜸"
 
+### 출력 폴더 자체가 없을 때
+
+출력 폴더는 튕기지 않아도 게임을 켤 때마다 만들어집니다. `overwrite\SKSE\Plugins\Tullius Ctd Logs\`가 없으면 Helper가 켜지지 않았거나 다른 곳에 만들어진 것입니다. `문서\My Games\Skyrim Special Edition\SKSE\SkyrimDiag.log`를 열어 구분하세요.
+
+- **로그가 없거나 날짜가 예전이면** 플러그인이 불러와지지 않았습니다. MO2에서 SKSE로 게임을 켰는지, 모드가 켜져 있는지, SKSE64와 Address Library가 게임 버전에 맞는지 확인하세요.
+- **`helper started`가 있으면** 다른 곳에 만들어졌을 수 있습니다. MO2의 실행 파일 설정에서 "새 파일을 overwrite (*) 대신 모드 폴더에 생성"이 켜져 있으면 그 모드 폴더 안에 생깁니다. MO2를 쓰지 않으면 게임의 `Data\SKSE\Plugins\Tullius Ctd Logs\`입니다. 그 폴더에 쓸 수 없으면 `%LOCALAPPDATA%\SkyrimDiag\Tullius Ctd Logs\`에 만듭니다. `OutputDir`를 지정했다면 그 폴더를 보세요.
+- **`failed to start helper`나 `helper path does not exist`가 있으면** 보안 프로그램이 `SkyrimDiagHelper.exe`를 막았거나 파일이 빠진 것입니다. ZIP 전체를 다시 설치하고 보안 프로그램의 차단 기록을 확인하세요.
+
+### 폴더는 있는데 덤프나 리포트가 없을 때
+
 MO2는 USVFS 가상 파일 시스템 안에서 스카이림을 실행합니다. 플러그인은 게임 프로세스에서 `SkyrimDiagHelper.exe`를 시작하므로, Helper도 보통 모드 파일의 가상 사본에서 실행됩니다. MO2 사용자 제보에 따르면, 모드로만 설치한 경우 게임 종료 뒤 Helper가 해야 할 작업이 조용히 실패할 수 있습니다. 새 덤프나 리포트가 없거나 뷰어가 열리지 않습니다([#4](https://github.com/servaltullius/Tullius_ctd_loger/issues/4)).
 
 이 경우 먼저 출력 폴더(기본: `overwrite\SKSE\Plugins\Tullius Ctd Logs\`)의 `SkyrimDiagHelper.log`에 사고 이후 기록이 있는지 확인하세요(그 뒤에 게임을 다시 켰다면 사고 난 세션의 로그는 `SkyrimDiagHelper.previous.log`, 더 이전 세션은 `SkyrimDiagHelper.previous.2.log`부터 차례로 남습니다. 각 로그 첫 줄에 세션 시작 시각이 있습니다. Helper가 끝날 때, 그 세션에서 쓴 덤프마다 그 세션의 로그 사본이 `<덤프 이름>_HelperLog.txt`로 덤프 옆에 남습니다. 플러그인 로그 `문서\My Games\Skyrim Special Edition\SKSE\SkyrimDiag.log`도 같은 방식으로 이전 다섯 세션을 `SkyrimDiag.previous.log`부터 남깁니다). 로그가 사고 시점에서 끊겨 있다면, 파일을 실제 폴더에 배치해 사고 후 동작이 복구됐다는 제보가 있습니다.
