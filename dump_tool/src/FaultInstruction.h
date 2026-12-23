@@ -164,6 +164,13 @@ struct FaultInstructionInfo
   // address on the stack does not show one.
   std::wstring call_site;
   std::string call_instruction;
+  // null_jump / bad_jump by a call in the game's code that takes the function
+  // from the table (vtable) the object points to, when that table's address
+  // was in data memory of no module (ADR-0050): the register that held it.
+  // The tables of the game's objects are in a module, so the object was
+  // probably freed or overwritten.
+  std::string object_table_register;
+  std::uint64_t object_table_address = 0;
   // bad_jump: the target's memory in the dump's memory-info stream
   // (ProbeFaultInstruction): "freed" (MEM_FREE, e.g. a removed hook stub),
   // "reserved", "not_executable" (committed without execute access) or
@@ -217,6 +224,16 @@ std::optional<X64Instruction> FindCallTo(
   const X64Registers& registers,
   const std::function<std::optional<std::uint64_t>(std::uint64_t)>& readQword,
   std::size_t* outLength);
+
+// The call that ends at the end of before when it takes its target from a
+// table the code just before it had loaded from the start of an object, as a
+// call of a virtual function does: mov rax, [rdx] ... call qword ptr
+// [rax+0x60]. The call's base register is the table's, unchanged since the
+// load. nullopt for any other code, and for instructions in between that this
+// does not know to leave the register alone. Sets *outLength to the call's
+// length.
+std::optional<X64Instruction> FindCallThroughObjectTable(
+  const std::uint8_t* before, std::size_t size, std::size_t* outLength);
 
 // Whether a call instruction ends at the end of before (the bytes just
 // below a return address; before[size-1] is at returnAddress-1).

@@ -889,7 +889,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     std::vector<std::wstring> nearbyProbableDlls;
     const std::wstring faultLower = minidump::WideLower(r.fault_module_filename);
     for (const auto& module : r.crash_logger_top_modules) {
-      if (!IsNearbyProbableDll(module, faultLower)) {
+      if (!IsNearbyProbableDll(r, module, faultLower)) {
         continue;
       }
       nearbyProbableDlls.push_back(module);

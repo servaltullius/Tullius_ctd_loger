@@ -3,6 +3,7 @@
 #include "AddressResolver.h"
 #include "AnalyzerScoringPolicy.h"
 #include "AnalyzerInternalsStackwalkPriv.h"
+#include "ConsoleCommand.h"
 #include "EarlierException.h"
 #include "EngineSpinLoop.h"
 #include "FaultInstruction.h"
@@ -28,6 +29,8 @@ constexpr std::size_t kCrashStackWindowFrames = 12;
 constexpr std::size_t kFreezeStackFrames = 16;
 // ADR-0039: the earlier exception's own stack, from its faulting frame.
 constexpr std::size_t kEarlierExceptionFrames = 8;
+// One thread's walk, the part below a mod's hook code included.
+constexpr std::size_t kMaxWalkFrames = 64;
 
 using skydiag::dump_tool::internal::stackwalk_internal::DumpImageData;
 using skydiag::dump_tool::internal::stackwalk_internal::EnsureDumpExportSymbolsForAddresses;
@@ -304,6 +307,64 @@ std::vector<std::wstring> LabelGameFrames(
   return labels;
 }
 
+struct RunningConsoleCommand
+{
+  ConsoleCommandInfo info;
+  std::size_t depth = 0;  // the frame of the function that carries it out
+};
+
+// ADR-0050: the innermost frame of pcs whose function carries out a console
+// command, by the command table in the game's own file.
+std::optional<RunningConsoleCommand> FindRunningConsoleCommand(
+  const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs)
+{
+  const auto game = std::ranges::find_if(modules, &ModuleInfo::is_game_exe);
+  if (!mem.image_fallback || game == modules.end()) {
+    return std::nullopt;
+  }
+  std::vector<std::uint64_t> functions;
+  std::vector<std::size_t> depths;
+  for (std::size_t i = 0; i < pcs.size(); ++i) {
+    const auto idx = FindModuleIndexForAddress(modules, pcs[i]);
+    if (!idx || modules[*idx].base != game->base) {
+      continue;
+    }
+    if (const auto start =
+          FindFunctionStart(mem, game->base, PcForFunctionLookup(pcs[i], game->base, /*returnAddress=*/i > 0u))) {
+      functions.push_back(*start - game->base);
+      depths.push_back(i);
+    }
+  }
+  auto match = FindConsoleCommand(mem.image_fallback->ImageAt(game->base), functions);
+  if (!match) {
+    return std::nullopt;
+  }
+  return RunningConsoleCommand{ std::move(match->command), depths[match->index] };
+}
+
+// The plugins that are only below the command's function: they hooked the
+// console or ran the command, and the game was at work on it by itself.
+std::vector<std::wstring> ConsoleCommandPassers(
+  const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs, std::size_t commandDepth)
+{
+  std::vector<std::wstring> above;
+  std::vector<std::wstring> passers;
+  for (std::size_t i = 0; i < pcs.size(); ++i) {
+    const auto idx = FindModuleIndexForAddress(modules, pcs[i]);
+    if (!idx || modules[*idx].is_game_exe || modules[*idx].is_systemish || minidump::IsSkseModule(modules[*idx].filename)) {
+      continue;
+    }
+    const auto& name = modules[*idx].filename;
+    if (i < commandDepth) {
+      above.push_back(name);
+    } else if (std::find(above.begin(), above.end(), name) == above.end() &&
+               std::find(passers.begin(), passers.end(), name) == passers.end()) {
+      passers.push_back(name);
+    }
+  }
+  return passers;
+}
+
 }  // namespace
 
 namespace stackwalk {
@@ -342,7 +403,8 @@ std::vector<std::wstring> FormatCallstackForDisplay(
 // and the evidence line), but the frames above it are what the game was doing
 // when it crashed (2026-11-09: LockForRead <- GetExtraData <-
 // GetDisplayFullName <- IsInCombat, above a plugin's condition hook). They are
-// shown from frame 0; more than 8 of them shrink to the first 4 and a line
+// shown from frame 0; more than 8 of them shrink to the first 4 (or the first
+// keepFrames, when the report tells of a frame that far down) and a line
 // saying how many are left out. windowFrames is what FormatCallstackForDisplay
 // returned for the same pcs and maxFrames (not fromTop), and the counts are
 // its counts: the frames put before the window are added to them, so they end
@@ -357,7 +419,8 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
   const std::vector<std::wstring>& windowFrames,
   std::uint32_t* totalFrames,
   std::uint32_t* symbolizedFrames,
-  std::uint32_t* sourceLineFrames);
+  std::uint32_t* sourceLineFrames,
+  std::size_t keepFrames);
 
 }  // namespace stackwalk
 
@@ -602,8 +665,71 @@ void ReadModalProbeFrames(
   }
 }
 
+HookPageRecordInfo LoadHookPages(void* dumpBase, std::uint64_t dumpSize)
+{
+  void* ptr = nullptr;
+  ULONG size = 0;
+  HookPageRecordInfo record{};
+  if (minidump::ReadStreamSized(dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_HookPages, &ptr, &size) &&
+      ptr && size != 0u) {
+    (void)ParseHookPageRecordJson(std::string_view(static_cast<const char*>(ptr), size), &record);
+  }
+  return record;
+}
+
+// ADR-0050: a thread's walk that goes on below a mod's hook code. A hook in
+// the middle of a function jumps from there into code the mod made, which
+// runs in the function's own stack frame and jumps back. That code has no
+// unwind data, so a walk that comes to a call in it ends there, but the
+// registers there are the function's: from the jump back in the helper's
+// record the function's unwind data takes over. The record does not say that
+// the code runs on to that jump or leaves the stack pointer as it was, so
+// the frames below count only when they end where Windows starts a thread; a
+// wrong stack pointer does not lead there. Otherwise the walk stays cut.
+std::vector<std::uint64_t> WalkThroughHookCode(
+  HANDLE process, const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules,
+  const HookPageRecordInfo& hookPages, const CONTEXT& ctx, StackWalkEnd& end,
+  std::vector<std::uint64_t>* sps, std::vector<FrameRegisters>* registers)
+{
+  auto pcs = StackWalkAddrsForContext(process, mem, ctx, kMaxWalkFrames, &end, sps, registers);
+  std::vector<std::uint64_t> below;
+  std::vector<std::uint64_t> belowSps;
+  auto belowEnd = end;
+  while (belowEnd.stop == StackWalkStop::kOutsideModules && pcs.size() + below.size() + 1u < kMaxWalkFrames) {
+    const auto hook = FindHookCodeAt(hookPages, belowEnd.address);
+    if (!hook.has_next_stub || !FindModuleIndexForAddress(modules, hook.next_stub.target)) {
+      return pcs;
+    }
+    below.push_back(belowEnd.address);
+    belowSps.push_back(belowEnd.caller.Rsp);
+    auto resumed = belowEnd.caller;
+    resumed.Rip = hook.next_stub.target;
+    std::vector<std::uint64_t> partSps;
+    const auto part = StackWalkAddrsForContext(
+      process, mem, resumed, kMaxWalkFrames - pcs.size() - below.size(), &belowEnd, &partSps);
+    below.insert(below.end(), part.begin(), part.end());
+    belowSps.insert(belowSps.end(), partSps.begin(), partSps.end());
+  }
+  const auto last = below.empty() ? std::nullopt : FindModuleIndexForAddress(modules, below.back());
+  if (!last || !WalkReachedThreadStart(belowEnd) || _wcsicmp(modules[*last].filename.c_str(), L"ntdll.dll") != 0) {
+    return pcs;
+  }
+  end = belowEnd;
+  pcs.insert(pcs.end(), below.begin(), below.end());
+  if (sps) {
+    sps->insert(sps->end(), belowSps.begin(), belowSps.end());
+  }
+  if (registers) {
+    // The hook's own code may have changed them.
+    for (std::size_t i = 0; i < below.size(); ++i) {
+      registers->push_back({ false, below[i], belowSps[i], {} });
+    }
+  }
+  return pcs;
+}
+
 void RecordStackwalkTruncation(
-  void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& modules,
+  const HookPageRecordInfo& hookPages, const std::vector<ModuleInfo>& modules,
   const std::vector<minidump::UnloadedModule>& unloaded, const MinidumpMemoryView& mem,
   const AddressResolver* gameFunctions, const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end,
   AnalysisResult& out)
@@ -628,16 +754,7 @@ void RecordStackwalkTruncation(
     // ADR-0027: a mod's hook code (no unwind data) the helper recorded;
     // name the next jump recorded there (2026-11-09: a cut at 0x244c6e94012
     // was a detour returning to SkyrimSE.exe+0x37f9e6).
-    void* recordPtr = nullptr;
-    ULONG recordSize = 0;
-    HookPageRecordInfo record{};
-    if (!minidump::ReadStreamSized(
-          dumpBase, dumpSize, skydiag::protocol::kMinidumpUserStream_HookPages, &recordPtr, &recordSize) ||
-        !recordPtr || recordSize == 0u ||
-        !ParseHookPageRecordJson(std::string_view(static_cast<const char*>(recordPtr), recordSize), &record)) {
-      return;
-    }
-    const auto hook = FindHookCodeAt(record, end.address);
+    const auto hook = FindHookCodeAt(hookPages, end.address);
     if (!hook.found) {
       return;
     }
@@ -661,13 +778,19 @@ void RecordStackwalkTruncation(
 
 void RecordThreadEntryHooks(
   const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end,
-  AnalysisResult& out)
+  const std::optional<RunningConsoleCommand>& command, AnalysisResult& out)
 {
-  const auto marked = stackwalk::MarkThreadEntryHookPcs(modules, pcs, WalkReachedThreadStart(end));
+  const bool reachedStart = WalkReachedThreadStart(end);
+  const auto marked = stackwalk::MarkThreadEntryHookPcs(modules, pcs, reachedStart);
+  auto offThePath = marked;
+  if (command) {
+    // ADR-0050: what is below a console command's function handed it on.
+    std::fill(offThePath.begin() + static_cast<std::ptrdiff_t>(command->depth), offThePath.end(), true);
+  }
   out.stackwalk_complete_without_plugin_frames =
-    stackwalk::CompleteWalkWithoutPluginFrames(modules, pcs, marked, WalkReachedThreadStart(end));
+    stackwalk::CompleteWalkWithoutPluginFrames(modules, pcs, offThePath, reachedStart);
   out.stackwalk_only_thread_entry_hook_plugins =
-    out.stackwalk_complete_without_plugin_frames &&
+    stackwalk::CompleteWalkWithoutPluginFrames(modules, pcs, marked, reachedStart) &&
     std::find(marked.begin(), marked.end(), true) != marked.end();
   std::vector<std::wstring> frameModules;
   frameModules.reserve(pcs.size());
@@ -753,6 +876,7 @@ bool TryComputeStackwalkSuspects(
     std::vector<SuspectItem> suspects;
     std::uint32_t topScore = 0;
     StackWalkEnd end;
+    std::optional<RunningConsoleCommand> command;
   };
 
   WalkSideThreads(dumpBase, dumpSize, modules, threads, sideTids, outSideFrames, mem, sym, dumpImages,
@@ -760,6 +884,7 @@ bool TryComputeStackwalkSuspects(
 
   Candidate best{};
   Candidate bestAny{};
+  const auto hookPages = LoadHookPages(dumpBase, dumpSize);
   // ADR-0039: what the exception thread's walk found, kept when that walk is
   // the one the analysis uses.
   EarlierExceptionInfo excEarlier{};
@@ -806,7 +931,7 @@ bool TryComputeStackwalkSuspects(
       pcs.push_back(ctx.Rip);
       end = { StackWalkStop::kNoUnwind, ctx.Rip };
     } else {
-      pcs = StackWalkAddrsForContext(sym.process, mem, ctx, /*maxFrames=*/64, &end, tid == excTid ? &sps : nullptr,
+      pcs = WalkThroughHookCode(sym.process, mem, modules, hookPages, ctx, end, tid == excTid ? &sps : nullptr,
         lockWalk && tid == modalProbeTid && !nullJumpPc ? &lockWalk->main_registers : nullptr);
     }
     if (pcs.empty()) {
@@ -833,6 +958,7 @@ bool TryComputeStackwalkSuspects(
       ReadModalProbeFrames(modules, pcs, mem, sym, dumpImages, loadedVirtualExportBases, outModalProbeFrames);
     }
 
+    const auto command = FindRunningConsoleCommand(mem, modules, pcs);
     if (policy::ShouldSelectStackwalkCandidate(
           !bestAny.pcs.empty(),
           bestAny.tid,
@@ -844,12 +970,19 @@ bool TryComputeStackwalkSuspects(
       bestAny.tid = tid;
       bestAny.pcs = pcs;
       bestAny.end = end;
+      bestAny.command = command;
     }
 
+    // ADR-0050: only the frames down to a console command's function are
+    // suspected; the ones below it handed the command on.
+    auto suspected = pcs;
+    if (command && (!dispatcherIndex || command->depth > *dispatcherIndex)) {
+      suspected.resize(command->depth + 1u);
+    }
     auto suspects = dispatcherIndex
       ? stackwalk::ComputeEarlierExceptionSuspects(
-          modules, pcs, *dispatcherIndex, excEarlier.address, lang, WalkReachedThreadStart(end))
-      : stackwalk::ComputeCallstackSuspectsFromAddrs(modules, pcs, lang, WalkReachedThreadStart(end));
+          modules, suspected, *dispatcherIndex, excEarlier.address, lang, WalkReachedThreadStart(end))
+      : stackwalk::ComputeCallstackSuspectsFromAddrs(modules, suspected, lang, WalkReachedThreadStart(end));
     if (suspects.empty()) {
       continue;
     }
@@ -866,6 +999,7 @@ bool TryComputeStackwalkSuspects(
       best.tid = tid;
       best.pcs = std::move(pcs);
       best.end = end;
+      best.command = command;
       best.suspects = std::move(suspects);
       best.topScore = topScore;
     }
@@ -886,8 +1020,8 @@ bool TryComputeStackwalkSuspects(
 
   // Plugins that only wrap the entry of the shown thread, for the report.
   const auto emitPrimaryStack = [&](Candidate& candidate, bool hasSuspects) {
-    RecordThreadEntryHooks(modules, candidate.pcs, candidate.end, out);
-    RecordStackwalkTruncation(dumpBase, dumpSize, modules, unloaded, mem, gameFunctions, candidate.pcs, candidate.end, out);
+    RecordThreadEntryHooks(modules, candidate.pcs, candidate.end, candidate.command, out);
+    RecordStackwalkTruncation(hookPages, modules, unloaded, mem, gameFunctions, candidate.pcs, candidate.end, out);
     if (hasSuspects) {
       out.suspects_from_stackwalk = true;
       out.suspects = std::move(candidate.suspects);
@@ -901,7 +1035,22 @@ bool TryComputeStackwalkSuspects(
       const auto index = FindModuleIndexForAddress(modules, pc);
       out.stackwalk_primary_modules.push_back(index ? modules[*index].filename : std::wstring{});
     }
-    const auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);
+    // What the report tells of: shown even when the plugin frames are far below.
+    std::size_t toldOf = 0;
+    if (candidate.command) {
+      out.console_command = candidate.command->info;
+      out.console_command_frame = candidate.command->depth;
+      out.console_command_passers = ConsoleCommandPassers(modules, candidate.pcs, candidate.command->depth);
+      toldOf = candidate.command->depth + 1u;
+    }
+    auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);
+    labels.resize(candidate.pcs.size());
+    for (std::size_t i = 1; i < candidate.pcs.size(); ++i) {
+      if (out.stackwalk_primary_modules[i].empty()) {
+        labels[i] = lang == i18n::Language::kEnglish ? L"a mod's hook code" : L"모드의 후킹 코드";
+        toldOf = std::max(toldOf, i + 1u);
+      }
+    }
     out.stackwalk_primary_bucket_frames = stackwalk::BuildCanonicalCallstackFrames(
       modules,
       candidate.pcs,
@@ -923,7 +1072,7 @@ bool TryComputeStackwalkSuspects(
       out.stackwalk_display_frames = stackwalk::FormatCrashCallstackForReport(
         sym.process, modules, candidate.pcs, kCrashStackWindowFrames, &labels, lang == i18n::Language::kEnglish,
         out.stackwalk_primary_frames, &out.stackwalk_total_frames, &out.stackwalk_symbolized_frames,
-        &out.stackwalk_source_line_frames);
+        &out.stackwalk_source_line_frames, toldOf);
     }
   };
 

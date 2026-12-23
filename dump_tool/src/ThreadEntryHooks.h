@@ -79,9 +79,11 @@ inline std::vector<bool> MarkThreadEntryHookFrames(const std::vector<StackFrameK
 
 // ADR-0034: no plugin is on a walk that reached the thread start: every frame
 // is the game's or a system module's, or a plugin frame marked (by
-// MarkThreadEntryHookFrames, passed in as marked). A frame outside every
-// module may be a plugin's hook code, so it counts as a plugin. False for a
-// walk cut short, an empty one, or marks of another length.
+// MarkThreadEntryHookFrames, passed in as marked). A first frame outside
+// every module may be a plugin's hook code, so it counts as a plugin. One
+// further down is hook code the walk went through (ADR-0050): some mod's, but
+// the addresses a stack scan finds do not say whose. False for a walk cut
+// short, an empty one, or marks of another length.
 inline bool NoPluginOnCompleteWalk(
   const std::vector<StackFrameKind>& frames,
   const std::vector<bool>& marked,
@@ -91,7 +93,7 @@ inline bool NoPluginOnCompleteWalk(
     return false;
   }
   for (std::size_t i = 0; i < frames.size(); ++i) {
-    if (frames[i] == StackFrameKind::kUnknown || (frames[i] == StackFrameKind::kPlugin && !marked[i])) {
+    if ((frames[i] == StackFrameKind::kUnknown && i == 0u) || (frames[i] == StackFrameKind::kPlugin && !marked[i])) {
       return false;
     }
   }

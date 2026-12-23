@@ -24,6 +24,7 @@ using skydiag::dump_tool::ExplainFaultInstruction;
 using skydiag::dump_tool::FaultInstructionInfo;
 using skydiag::dump_tool::FaultInstructionReportText;
 using skydiag::dump_tool::FaultRecord;
+using skydiag::dump_tool::FindCallThroughObjectTable;
 using skydiag::dump_tool::FindCallTo;
 using skydiag::dump_tool::FormatX64Call;
 using skydiag::dump_tool::FormatX64MemoryOperand;
@@ -763,6 +764,90 @@ void TestFindCallTo()
   assert(call && length == 5u && call->call_is_relative);
 }
 
+// ADR-0050: the 2026-12-23 crash's call, a virtual function's: the table's
+// address loaded from the object, then two arguments, then the call.
+void TestFindCallThroughObjectTable()
+{
+  const auto find = [](std::vector<std::uint8_t> bytes, std::size_t* length = nullptr) {
+    bytes.insert(bytes.begin(), 8u, std::uint8_t{ 0xCC });
+    return FindCallThroughObjectTable(bytes.data(), bytes.size(), length);
+  };
+  std::size_t length = 0;
+  // mov rax, [rdx]; mov rcx, rsi; mov rdx, rbx; call qword ptr [rax+0x60]
+  auto call = find({ 0x48, 0x8B, 0x02, 0x48, 0x8B, 0xCE, 0x48, 0x8B, 0xD3, 0xFF, 0x50, 0x60 }, &length);
+  assert(call && length == 3u && call->memory.base == kRax && call->memory.displacement == 0x60);
+  // mov r8, [rcx]; lea rdx, [rsp+0x20]; movups [rsp+0x20], xmm0; call qword ptr [r8+0x18]
+  call = find({ 0x4C, 0x8B, 0x01, 0x48, 0x8D, 0x54, 0x24, 0x20, 0x0F, 0x11, 0x44, 0x24, 0x20, 0x41, 0xFF, 0x50, 0x18 },
+    &length);
+  assert(call && length == 4u && call->memory.base == 8 && call->memory.displacement == 0x18);
+  // mov rax, [r12]; mov edx, 1; call qword ptr [rax]
+  assert(find({ 0x49, 0x8B, 0x04, 0x24, 0xBA, 1, 0, 0, 0, 0xFF, 0x10 }));
+
+  // The register is something else by the time of the call: mov rax, rcx;
+  // mov rax, [rax+8]; xor eax, eax; a call in between; an instruction that is
+  // not known to leave it alone (add rax, 8).
+  assert(!find({ 0x48, 0x8B, 0x02, 0x48, 0x8B, 0xC1, 0xFF, 0x50, 0x60 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0x48, 0x8B, 0x40, 0x08, 0xFF, 0x50, 0x60 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0x33, 0xC0, 0xFF, 0x50, 0x60 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0xE8, 0, 0, 0, 0, 0xFF, 0x50, 0x60 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0x48, 0x83, 0xC0, 0x08, 0xFF, 0x50, 0x60 }));
+  // Another register's load, a pointer kept in the object or on the stack
+  // (no function table), and no load.
+  assert(!find({ 0x48, 0x8B, 0x0A, 0xFF, 0x50, 0x60 }));
+  assert(!find({ 0x48, 0x8B, 0x47, 0x58, 0xFF, 0x50, 0x08 }));
+  assert(!find({ 0x48, 0x8B, 0x04, 0x24, 0xFF, 0x50, 0x08 }));
+  assert(!find({ 0xFF, 0x50, 0x60 }));
+  // call rax, call [rip+0x10], call [rax+rcx*8], call [rax-8], and no slot of
+  // a table (call [rax+0x61]).
+  assert(!find({ 0x48, 0x8B, 0x02, 0xFF, 0xD0 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0xFF, 0x15, 0x10, 0, 0, 0 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0xFF, 0x14, 0xC8 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0xFF, 0x50, 0xF8 }));
+  assert(!find({ 0x48, 0x8B, 0x02, 0xFF, 0x50, 0x61 }));
+  assert(!FindCallThroughObjectTable(nullptr, 0, nullptr));
+}
+
+// ADR-0050: what a function table outside every module says of the object.
+void TestCallThroughTableOutsideModules()
+{
+  FaultRecord fault{};
+  fault.access_kind = kAccessViolationExecute;
+  auto info = ExplainFaultInstruction(fault, nullptr, 0);
+  assert(info.verdict == "null_jump");
+  info.call_site = L"SkyrimSE.exe+0x1c76ee";
+  info.call_instruction = "call qword ptr [rax+0x60]";
+  info.object_table_register = "rax";
+  info.object_table_address = 0x2791A18A200ull;
+  assert(DescribeFaultInstruction(info, L"", true) ==
+         L"The code tried to run instructions at 0x0: it called a function through an empty (null) pointer. The call "
+         L"was made at SkyrimSE.exe+0x1c76ee (call qword ptr [rax+0x60]). That call takes the function from the table "
+         L"(vtable) its object points to. The tables of the game's objects are in the game's or a mod's file, but this "
+         L"address (rax=0x2791A18A200) was in data memory of no file: the object had probably been freed already or "
+         L"overwritten with other data.");
+  assert(DescribeFaultInstruction(info, L"", false) ==
+         L"코드가 0x0 주소의 명령을 실행하려 했습니다. 비어 있는(null) 함수 포인터로 함수를 불렀다는 뜻입니다. 호출한 곳은 "
+         L"SkyrimSE.exe+0x1c76ee(call qword ptr [rax+0x60])입니다. 이 호출은 오브젝트가 가리키는 함수 표(vtable)에서 "
+         L"부를 함수를 꺼냅니다. 게임 오브젝트의 함수 표는 게임이나 모드의 파일 안에 있는데, 이 주소"
+         L"(rax=0x2791A18A200)는 어느 파일에도 속하지 않는 데이터 메모리였습니다. 이미 지워졌거나 다른 데이터로 덮어써진 "
+         L"오브젝트를 썼을 가능성이 큽니다.");
+  assert(DescribeFaultInstructionPlain(info, true) ==
+         L"It seems to have crashed calling a function of an object that was already freed or overwritten with other "
+         L"data.");
+  assert(DescribeFaultInstructionPlain(info, false) ==
+         L"이미 지워졌거나 다른 데이터로 덮어써진 오브젝트의 함수를 부르다가 튕긴 것으로 보입니다.");
+  assert(FaultInstructionReportText(info) ==
+         "execute 0x0, from call qword ptr [rax+0x60], rax=0x2791A18A200 (no module) -> null_jump");
+
+  // The same call that found some other value there; freed code says its own.
+  auto jump = info;
+  jump.verdict = "bad_jump";
+  jump.address = 0x1F2E3D4C5B60ull;
+  assert(DescribeFaultInstruction(jump, L"", true).ends_with(L"or overwritten with other data."));
+  assert(DescribeFaultInstructionPlain(jump, false) == DescribeFaultInstructionPlain(info, false));
+  jump.target_state = "freed";
+  assert(DescribeFaultInstructionPlain(jump, false) == L"해제된 메모리(예: 제거된 후킹 코드)로 이동하다가 튕겼습니다.");
+}
+
 void TestEndsWithCall()
 {
   const auto ends = [](std::vector<std::uint8_t> bytes) { return EndsWithCall(bytes.data(), bytes.size()); };
@@ -963,6 +1048,8 @@ int main()
   TestExecute();
   TestJumpTargetState();
   TestFindCallTo();
+  TestFindCallThroughObjectTable();
+  TestCallThroughTableOutsideModules();
   TestEndsWithCall();
   TestResumeAtCallerOfNullJump();
   return 0;

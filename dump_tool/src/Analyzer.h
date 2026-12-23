@@ -2,6 +2,7 @@
 
 #include "Bucket.h"
 #include "BsaIndex.h"
+#include "ConsoleCommand.h"
 #include "CrashHistory.h"
 #include "DisplayChanges.h"
 #include "DumpIdentity.h"
@@ -954,6 +955,13 @@ struct AnalysisResult
   std::uint64_t stackwalk_truncation_hook_page = 0;
   std::wstring stackwalk_truncation_hook_next_jump;
   std::uint32_t stackwalk_truncation_hook_next_jump_distance = 0;
+  // ADR-0050: the console command whose handler is on the shown thread's walk
+  // (name empty: none, or the game's file is not here to look it up in).
+  ConsoleCommandInfo console_command;
+  std::optional<std::size_t> console_command_frame;  // its function's, in stackwalk_primary_pcs
+  // The plugins on that stack only below the command's function: they hooked
+  // the console or ran the command. Left out of the suspects.
+  std::vector<std::wstring> console_command_passers;
   std::wstring fault_unloaded_module;  // the exception address lies in this unloaded DLL
   // ADR-0019: what the faulting instruction of an access violation did
   // (verdict empty: nothing to say).

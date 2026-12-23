@@ -57,7 +57,8 @@ std::vector<std::wstring> FormatCrashCallstackForReport(
   const std::vector<std::wstring>& windowFrames,
   std::uint32_t* totalFrames,
   std::uint32_t* symbolizedFrames,
-  std::uint32_t* sourceLineFrames);
+  std::uint32_t* sourceLineFrames,
+  std::size_t keepFrames = 0);
 
 std::vector<CrashBucketFrame> BuildCanonicalCallstackFrames(
   const std::vector<minidump::ModuleInfo>& modules,
@@ -419,6 +420,14 @@ void TestCrashStackIsShownFromTheTop()
   const auto cutKo = sw::FormatCrashCallstackForReport(
     nullptr, modules, deep, 12u, nullptr, false, deepWindow, nullptr, nullptr, nullptr);
   Require(cutKo[4] == L"... 프레임 6개 생략", "in Korean too");
+  // ADR-0050: down to a frame the report tells of, however deep it is.
+  const auto kept = sw::FormatCrashCallstackForReport(
+    nullptr, modules, deep, 12u, nullptr, true, deepWindow, nullptr, nullptr, nullptr, /*keepFrames=*/7u);
+  Require(kept.size() == 7u + 1u + 3u && kept[6] == L"SkyrimSE.exe+0x160" && kept[7] == L"... 3 frames left out",
+    "the first seven, then the line");
+  const auto all = sw::FormatCrashCallstackForReport(
+    nullptr, modules, deep, 12u, nullptr, true, deepWindow, nullptr, nullptr, nullptr, /*keepFrames=*/11u);
+  Require(all.size() == deep.size() && all.back() == L"Hook.dll+0x100", "nothing left out, nothing twice");
 }
 
 // 2026-12-18: one crash inside a native function got two bucket keys, because
@@ -906,6 +915,42 @@ void TestFreedHookIsResolvedFromTheRecord()
   Require(!ParseHookPageRecordJson("not json", &record) && !record.present, "no record");
 }
 
+// ADR-0050: Crash Logger's frames of a plugin that only handed the running
+// console command on are no lead, whichever way they name it. A plugin on the
+// command's own path and a fault inside the plugin still are.
+void TestCrashLoggerFramesBelowAConsoleCommandAreSetAside()
+{
+  AnalysisResult r{};
+  r.console_command = { "CenterOnCell", "COC" };
+  r.console_command_passers = { L"CCExtender.dll", L"LexiconSKSE.dll" };
+  r.crash_logger_direct_fault_module = L"CCExtender.dll";
+  r.crash_logger_direct_fault_eligible = true;
+  r.crash_logger_first_actionable_probable_module = L"ccextender.dll";
+  r.crash_logger_first_actionable_probable_eligible = true;
+  r.crash_logger_probable_streak_module = L"LexiconSKSE.dll";
+  r.crash_logger_probable_streak_eligible = true;
+  auto onThePath = r;
+  onThePath.crash_logger_first_actionable_probable_module = L"WorldHook.dll";
+  auto noCommand = r;
+  noCommand.console_command_passers.clear();
+
+  skydiag::dump_tool::SetAsideCrashLoggerCommandFrames(&r);
+  Require(!r.crash_logger_first_actionable_probable_eligible && !r.crash_logger_probable_streak_eligible,
+    "the frames of the plugins that handed the command on");
+  Require(r.crash_logger_direct_fault_eligible, "a fault inside one of them stays a lead");
+  Require(r.diagnostics.size() == 1u && r.diagnostics[0].starts_with(L"[CrashLogger]"), "the diagnostics say so");
+  skydiag::dump_tool::SetAsideCrashLoggerCommandFrames(&onThePath);
+  Require(onThePath.crash_logger_first_actionable_probable_eligible, "a plugin on the command's own path");
+  skydiag::dump_tool::SetAsideCrashLoggerCommandFrames(&noCommand);
+  Require(noCommand.crash_logger_first_actionable_probable_eligible && noCommand.diagnostics.empty(), "no command");
+
+  // Nor are they among the DLLs the report says to compare.
+  r.crash_logger_top_modules = { L"ccextender.dll", L"LexiconSKSE.dll" };
+  Require(!skydiag::dump_tool::internal::HasNearbyProbableDll(r), "no DLL to compare");
+  r.crash_logger_top_modules.push_back(L"WorldHook.dll");
+  Require(skydiag::dump_tool::internal::HasNearbyProbableDll(r), "a plugin on the command's own path");
+}
+
 // ADR-0027: a stack walk cut at an address in recorded hook code (11/09: a
 // detour's call at +0x12, its jump back to the game at +0x27) says so and
 // names the next jump recorded there, with its distance.
@@ -1185,7 +1230,8 @@ int main()
     TestCrashStackIsShownFromTheTop();
     TestScriptEnginePathDoesNotSplitTheCrashBucket();
     TestCallstackEvidenceTitleSaysWhereItStarts();
-    TestStackCutInHookCodeIsExplained();
+    TestCrashLoggerFramesBelowAConsoleCommandAreSetAside();
+  TestStackCutInHookCodeIsExplained();
     TestHookStubRaceNamesTheHookOwner();
     TestLocationRefIsNotTheCulprit();
     TestAmbiguousLogNamesNoCulprit();

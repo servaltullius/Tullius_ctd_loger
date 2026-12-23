@@ -157,6 +157,15 @@ bool LocalImageMemory::Read(std::uint64_t addr, void* dst, std::size_t n, std::s
   return copyN > 0;
 }
 
+std::span<const std::uint8_t> LocalImageMemory::ImageAt(std::uint64_t addr) const
+{
+  const Image* image = Resolve(addr);
+  if (!image) {
+    return {};
+  }
+  return { image->view, static_cast<std::size_t>(image->module->end - image->module->base) };
+}
+
 const RUNTIME_FUNCTION* LocalImageMemory::FindFunctionEntry(std::uint64_t addr) const
 {
   const Image* image = Resolve(addr);
@@ -489,18 +498,20 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
       SymGetModuleBase64,
       nullptr);
     if (!ok) {
-      end = { StackWalkStop::kWalkEnded, 0 };
+      end = { StackWalkStop::kWalkEnded };
       break;
     }
     const DWORD64 pc = frame.AddrPC.Offset;
     const DWORD64 sp = frame.AddrStack.Offset;
     if (pc == 0 || (!pcs.empty() && pc == lastPc && sp == lastSp)) {
-      end = { StackWalkStop::kNoProgress, 0 };
+      end = { StackWalkStop::kNoProgress };
       break;
     }
     // A caller frame must belong to a known module.
     if (!pcs.empty() && SymGetModuleBase64(process, pc) == 0) {
-      end = { StackWalkStop::kOutsideModules, static_cast<std::uint64_t>(pc) };
+      end = { StackWalkStop::kOutsideModules, static_cast<std::uint64_t>(pc), ctx };
+      end.caller.Rip = pc;
+      end.caller.Rsp = sp;
       break;
     }
     // ...and point into its code. A data address here (such as a vtable in
