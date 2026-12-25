@@ -1,5 +1,6 @@
 #include "MainThreadWait.h"
 #include "I18nCore.h"
+#include "TextFormat.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -270,6 +271,116 @@ bool IsInGraphicsDriver(const MainThreadWaitInfo& wait)
 bool IsBystanderWait(const MainThreadWaitInfo& wait)
 {
   return wait.kind == "engine_wait" || IsInGraphicsDriver(wait);
+}
+
+bool MainThreadIsOutsideDeadlock(const WaitCycleInfo& info)
+{
+  using MainThread = WaitCycleInfo::MainThread;
+  return info.main_thread == MainThread::kBehindCycle || info.main_thread == MainThread::kNotLinked;
+}
+
+bool SuspectsAreOutsideDeadlock(const AnalysisResult& r)
+{
+  return !r.wait_cycle.cycles.empty() &&
+         (!r.suspects_from_stackwalk || (r.suspects_from_main_thread && MainThreadIsOutsideDeadlock(r.wait_cycle)));
+}
+
+bool SuspectsAreMainThreadCallPath(const AnalysisResult& r)
+{
+  return (r.suspects_from_main_thread && IsBystanderWait(r.main_thread_wait)) || SuspectsAreOutsideDeadlock(r);
+}
+
+std::string_view WaitCycleMainThreadId(WaitCycleInfo::MainThread mainThread)
+{
+  switch (mainThread) {
+    case WaitCycleInfo::MainThread::kInCycle: return "in_cycle";
+    case WaitCycleInfo::MainThread::kBehindCycle: return "behind_cycle";
+    case WaitCycleInfo::MainThread::kNotLinked: return "not_linked";
+    case WaitCycleInfo::MainThread::kUnknown: break;
+  }
+  return "unknown";
+}
+
+const WaitCycleThread* FindWaitCycleThread(const WaitCycleInfo& info, std::uint32_t tid)
+{
+  for (const auto& cycle : info.cycles) {
+    if (const auto it = std::ranges::find(cycle, tid, &WaitCycleThread::tid); it != cycle.end()) {
+      return &*it;
+    }
+  }
+  return nullptr;
+}
+
+std::wstring DescribeWaitCycle(const std::vector<WaitCycleThread>& cycle, bool en)
+{
+  const auto name = [en](const WaitCycleThread& thread) {
+    std::vector<std::wstring> parts;
+    if (!thread.thread_name.empty()) {
+      parts.push_back(L"\"" + thread.thread_name + L"\"");
+    }
+    if (!thread.module_filename.empty()) {
+      parts.push_back((en ? L"mod on its stack: " : L"스택의 모드: ") + thread.module_filename);
+    }
+    std::wstring text = (en ? L"thread " : L"스레드 ") + std::to_wstring(thread.tid);
+    if (!parts.empty()) {
+      text += (en ? L" (" : L"(") + internal::JoinList(parts, parts.size(), L", ") + L")";
+    }
+    return text;
+  };
+  std::wstring out;
+  for (std::size_t i = 0; i < cycle.size(); ++i) {
+    const auto& waiter = cycle[i];
+    const auto holder = std::to_wstring(cycle[(i + 1u) % cycle.size()].tid);
+    out += out.empty() ? L"" : (en ? L"; " : L", ");
+    if (waiter.lock_type.empty()) {
+      out += name(waiter);
+    } else if (waiter.lock_type == "other") {
+      out += en ? (name(waiter) + L" waited for thread " + holder)
+                : (name(waiter) + L"은(는) 스레드 " + holder + L"을(를) 기다림");
+    } else {
+      const auto lock = DescribeLockType(waiter.lock_type, en);
+      out += en ? (name(waiter) + L" waited for a " + lock + L" held by thread " + holder)
+                : (name(waiter) + L"은(는) 스레드 " + holder + L"이(가) 쥔 " + lock +
+                      (waiter.lock_type == "mutex" ? L"를" : L"을") + L" 기다림");
+    }
+  }
+  return out;
+}
+
+std::vector<std::wstring> WaitCycleMods(const WaitCycleInfo& info, bool withCallPath)
+{
+  std::vector<std::wstring> mods;
+  for (const auto& cycle : info.cycles) {
+    for (const auto& thread : cycle) {
+      if (thread.call_path_only && !withCallPath) {
+        continue;
+      }
+      const auto mod = internal::NameWithFile(thread.mod_name, thread.module_filename);
+      if (!mod.empty() && std::ranges::find(mods, mod) == mods.end()) {
+        mods.push_back(mod);
+      }
+    }
+  }
+  return mods;
+}
+
+std::wstring DescribeMainThreadInWaitCycle(const WaitCycleInfo& info, bool en)
+{
+  switch (info.main_thread) {
+    case WaitCycleInfo::MainThread::kInCycle:
+      return en ? L"The game main thread was one of them." : L"게임 메인 스레드도 그중 하나였습니다.";
+    case WaitCycleInfo::MainThread::kBehindCycle:
+      return en ? L"The game main thread was not one of them, but its own wait could not end until they were released."
+                : L"게임 메인 스레드는 그중에 없었지만, 그 스레드들이 풀려야 끝나는 대기에 걸려 있었습니다.";
+    case WaitCycleInfo::MainThread::kNotLinked:
+      return en ? L"The game main thread was not one of them, and Windows shows no wait from it to them, so the dump "
+                  L"does not show directly that they froze the game."
+                : L"게임 메인 스레드는 그중에 없었고, 그 스레드들을 기다렸다는 기록도 없습니다. 그래서 이 교착이 게임을 "
+                  L"멈추게 했는지는 덤프에 직접 보이지 않습니다.";
+    case WaitCycleInfo::MainThread::kUnknown:
+      break;
+  }
+  return {};
 }
 
 bool IsGpuWait(const MainThreadWaitInfo& wait)
@@ -610,9 +721,9 @@ std::wstring DescribeLockOwnerThread(const MainThreadLockOwnerInfo& owner, bool 
   return en ? (L"thread " + tid + L" (" + details + L")") : (L"스레드 " + tid + L"(" + details + L")");
 }
 
-std::wstring DescribeLockType(const MainThreadLockOwnerInfo& owner, bool en)
+std::wstring DescribeLockType(std::string_view lockType, bool en)
 {
-  if (owner.lock_type == "mutex") {
+  if (lockType == "mutex") {
     return en ? L"mutex" : L"뮤텍스";
   }
   return en ? L"critical section" : L"크리티컬 섹션";

@@ -1260,6 +1260,27 @@ void AddFreezeLockAndObjectJson(nlohmann::json& summary, const AnalysisResult& r
       }
     }
   }
+  if (!r.wait_cycle.cycles.empty()) {
+    auto cycles = nlohmann::json::array();
+    for (const auto& cycle : r.wait_cycle.cycles) {
+      auto threads = nlohmann::json::array();
+      for (const auto& thread : cycle) {
+        threads.push_back({
+          { "tid", thread.tid },
+          { "waits_on", thread.lock_type },
+          { "thread_name", WideToUtf8(thread.thread_name) },
+          { "module", WideToUtf8(thread.module_filename) },
+          { "mod_name", WideToUtf8(thread.mod_name) },
+          { "call_path_only", thread.call_path_only },
+        });
+      }
+      cycles.push_back(std::move(threads));
+    }
+    summary["freeze_analysis"]["wait_cycle"] = {
+      { "main_thread", WaitCycleMainThreadId(r.wait_cycle.main_thread) },
+      { "cycles", std::move(cycles) },
+    };
+  }
   if (r.main_thread_lock_owner.tid != 0u) {
     const auto& owner = r.main_thread_lock_owner;
     auto frames = nlohmann::json::array();

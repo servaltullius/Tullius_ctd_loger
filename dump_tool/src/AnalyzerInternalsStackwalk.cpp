@@ -9,6 +9,7 @@
 #include "FaultInstruction.h"
 #include "FreedHook.h"
 #include "GameLockWait.h"
+#include "MainThreadWait.h"
 #include "ProcessExit.h"
 #include "SkyrimDiagProtocol.h"
 #include "ThreadEntryHooks.h"
@@ -974,6 +975,31 @@ void RecordThreadEntryHooks(
   }
 }
 
+// Keeps the first mod a deadlocked thread's stack points to (ADR-0054), and puts
+// it before the other suspects. False when it points to none: only hooks that
+// every thread runs through (usvfs, Crash Logger) or the graphics driver.
+bool RecordWaitCycleMod(
+  WaitCycleInfo& info, std::uint32_t tid, bool callPathOnly, std::vector<SuspectItem>& suspects)
+{
+  const auto mod = std::ranges::find_if(suspects, [](const SuspectItem& s) {
+    return !minidump::IsPassiveHookModule(s.module_filename) && !IsGraphicsDriverModule(s.module_filename);
+  });
+  if (mod == suspects.end()) {
+    return false;
+  }
+  for (auto& cycle : info.cycles) {
+    for (auto& thread : cycle) {
+      if (thread.tid == tid) {
+        thread.module_filename = mod->module_filename;
+        thread.mod_name = mod->inferred_mod_name;
+        thread.call_path_only = callPathOnly;
+      }
+    }
+  }
+  std::rotate(suspects.begin(), mod, mod + 1);
+  return true;
+}
+
 }  // namespace
 
 bool TryComputeStackwalkSuspects(
@@ -1059,6 +1085,20 @@ bool TryComputeStackwalkSuspects(
 
   Candidate best{};
   Candidate bestAny{};
+  bool mainThreadIsBystander = false;
+  const auto preference = [&](std::uint32_t tid) {
+    using policy::ThreadPreference;
+    const bool authoritative = tid != 0u && tid == preferredTid;
+    if (out.wait_cycle.cycles.empty()) {
+      return authoritative ? ThreadPreference::kAuthoritative : ThreadPreference::kOther;
+    }
+    // Modules under an engine or driver wait are only its call path (ADR-0009),
+    // so every other deadlocked thread's stack says more.
+    if (!FindWaitCycleThread(out.wait_cycle, tid) || (authoritative && mainThreadIsBystander)) {
+      return ThreadPreference::kOther;
+    }
+    return authoritative ? ThreadPreference::kAuthoritative : ThreadPreference::kDeadlocked;
+  };
   const auto hookPages = LoadHookPages(dumpBase, dumpSize);
   // ADR-0039: what the exception thread's walk found, kept when that walk is
   // the one the analysis uses.
@@ -1141,17 +1181,17 @@ bool TryComputeStackwalkSuspects(
     const auto& walkedEnd = lower.pcs.empty() ? end : lower.end;
     if (outModalProbeFrames && modalProbeTid != 0u && tid == modalProbeTid) {
       ReadModalProbeFrames(modules, pcs, mem, sym, dumpImages, loadedVirtualExportBases, outModalProbeFrames);
+      mainThreadIsBystander = IsBystanderWait(ClassifyMainThreadWait(*outModalProbeFrames));
     }
 
     const auto command = FindRunningConsoleCommand(mem, modules, walked);
     if (policy::ShouldSelectStackwalkCandidate(
           !bestAny.pcs.empty(),
-          bestAny.tid,
+          preference(bestAny.tid),
           static_cast<std::uint32_t>(bestAny.pcs.size()),
           !pcs.empty(),
-          tid,
-          static_cast<std::uint32_t>(pcs.size()),
-          preferredTid)) {
+          preference(tid),
+          static_cast<std::uint32_t>(pcs.size()))) {
       bestAny.tid = tid;
       bestAny.pcs = pcs;
       bestAny.end = end;
@@ -1173,15 +1213,19 @@ bool TryComputeStackwalkSuspects(
       continue;
     }
 
+    if (FindWaitCycleThread(out.wait_cycle, tid) &&
+        !RecordWaitCycleMod(out.wait_cycle, tid, tid == preferredTid && mainThreadIsBystander, suspects)) {
+      continue;
+    }
+
     const std::uint32_t topScore = suspects[0].score;
     if (policy::ShouldSelectStackwalkCandidate(
           !best.suspects.empty(),
-          best.tid,
+          preference(best.tid),
           best.topScore,
           !suspects.empty(),
-          tid,
-          topScore,
-          preferredTid)) {
+          preference(tid),
+          topScore)) {
       best.tid = tid;
       best.pcs = std::move(pcs);
       best.end = end;

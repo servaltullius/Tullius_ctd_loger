@@ -94,6 +94,16 @@ struct WctModalDialog
   bool owner_disabled = false;
 };
 
+// One thread of a deadlock WCT read, and the object it waits on, which the
+// next thread of the deadlock holds.
+struct WctCycleThread
+{
+  std::uint32_t tid = 0;
+  std::uint32_t object_type = 0;  // kWctObjectType*; 0 when the capture does not hold it
+
+  bool operator==(const WctCycleThread&) const = default;
+};
+
 struct WctFreezeSummary
 {
   bool has = false;
@@ -106,7 +116,13 @@ struct WctFreezeSummary
   bool cycle_consensus = false;
   bool transient_cycle = false;
   bool single_sample_cycle = false;
+  // WCT marks a thread that only waits behind a deadlock with isCycle too, so
+  // these are told apart by their chains (ADR-0054): the deadlocks, the threads
+  // in them, and the marked threads that are in none of them.
+  std::vector<std::vector<WctCycleThread>> wait_cycles;
   std::vector<std::uint32_t> cycle_thread_ids;
+  std::vector<std::uint32_t> behind_cycle_tids;
+  // Every marked thread, when the samples agree.
   std::vector<std::uint32_t> repeated_cycle_tids;
   bool consistent_loading_signal = false;
   // The blocked thread with the earliest wait start (a tick count, not a

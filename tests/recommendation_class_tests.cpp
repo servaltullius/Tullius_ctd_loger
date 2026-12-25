@@ -160,6 +160,8 @@ int main()
   Expect(L"[Modal 대화상자] 대화상자를 확인하세요.", "immediate", "modal_dialog");
   Expect(L"[Main thread] x", "immediate", "main_thread");
   Expect(L"[메인 스레드] x", "immediate", "main_thread");
+  Expect(L"[Deadlock] x", "immediate", "deadlock");
+  Expect(L"[교착] x", "immediate", "deadlock");
   Expect(L"[Synchronization stall] x", "immediate", "synchronization_stall");
   Expect(L"[동기화 정지] x", "immediate", "synchronization_stall");
   Expect(L"[actionable candidate] Check SmoothCam.dll first.", "immediate", "actionable_candidate");

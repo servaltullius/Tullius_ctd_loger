@@ -1736,12 +1736,54 @@ void ApplyEngineFreezeVerdicts(const AnalyzeOptions& opt, AnalysisResult& out)
   }
 }
 
+// The deadlocks WCT read, and where the main thread stood to them (ADR-0054).
+void ReadWaitCycleInfo(
+  void* dumpBase, std::uint64_t dumpSize, const internal::WctFreezeSummary& wct,
+  const std::optional<std::uint32_t>& mainTid, WaitCycleInfo& info)
+{
+  if (wct.wait_cycles.empty()) {
+    return;
+  }
+  const auto lockType = [](std::uint32_t objectType) -> std::string {
+    switch (objectType) {
+      case 0u: return {};
+      case internal::kWctObjectTypeCriticalSection: return "critical_section";
+      case internal::kWctObjectTypeMutex: return "mutex";
+      default: return "other";
+    }
+  };
+  for (const auto& wctCycle : wct.wait_cycles) {
+    auto& cycle = info.cycles.emplace_back();
+    for (const auto& link : wctCycle) {
+      WaitCycleThread thread{};
+      thread.tid = link.tid;
+      thread.lock_type = lockType(link.object_type);
+      thread.thread_name = minidump::ThreadNameForDisplay(minidump::FindThreadName(dumpBase, dumpSize, link.tid));
+      cycle.push_back(std::move(thread));
+    }
+  }
+  if (mainTid) {
+    using MainThread = WaitCycleInfo::MainThread;
+    info.main_thread = FindWaitCycleThread(info, *mainTid) ? MainThread::kInCycle
+      : std::ranges::find(wct.behind_cycle_tids, *mainTid) != wct.behind_cycle_tids.end() ? MainThread::kBehindCycle
+                                                                                         : MainThread::kNotLinked;
+  }
+}
+
 void UpdateFreezeSuspects(
   void* dumpBase, std::uint64_t dumpSize, const std::vector<ModuleInfo>& allModules,
   bool hangLike, const std::optional<std::uint32_t>& mainTid, const AnalyzeOptions& opt, AnalysisResult& out)
 {
-  if (IsBystanderWait(out.main_thread_wait) && out.suspects_from_main_thread && !out.engine_spin.nan_detected &&
-      !out.engine_lock_deadlock.detected) {
+  const bool engineVerdict = out.engine_spin.nan_detected || out.engine_lock_deadlock.detected;
+  if (out.suspects_from_main_thread && MainThreadIsOutsideDeadlock(out.wait_cycle) && !engineVerdict) {
+    DowngradeSuspectsToLow(out.suspects, opt.language, [&opt] {
+      return opt.language == i18n::Language::kEnglish
+        ? L" (other threads were deadlocked and the main thread was not one of them; modules on its stack are on the "
+          L"call path, not shown to be the freeze cause)"
+        : L" (서로를 기다리며 멈춘 것은 다른 스레드들이고 메인 스레드는 그중에 없었으므로 스택의 모듈은 호출 경로일 뿐 프리징 "
+          L"원인으로 확인된 것이 아님)";
+    });
+  } else if (out.suspects_from_main_thread && IsBystanderWait(out.main_thread_wait) && !engineVerdict) {
     // The main thread was sitting in a wait it did not get from these
     // modules, or in the graphics driver's own work: the engine's sleep/wait or
     // the driver. Plugins on its stack were only on the call path (ADR-0009).
@@ -1757,9 +1799,23 @@ void UpdateFreezeSuspects(
     });
   }
 
-  if (HasBlockedGameThread(out.main_thread_wait)) {
+  if (!out.wait_cycle.cycles.empty()) {
+    // A deadlocked thread's stack shows a mod that waited, not that it is the
+    // one at fault.
+    for (auto& suspect : out.suspects) {
+      if (suspect.confidence_level == i18n::ConfidenceLevel::kHigh) {
+        suspect.confidence_level = i18n::ConfidenceLevel::kMedium;
+        suspect.confidence = i18n::ConfidenceText(opt.language, suspect.confidence_level);
+      }
+    }
+  }
+
+  const bool deadlockedThreadLeads = !out.wait_cycle.cycles.empty() && !out.suspects_from_main_thread;
+  if (HasBlockedGameThread(out.main_thread_wait) &&
+      (!deadlockedThreadLeads || FindWaitCycleThread(out.wait_cycle, out.main_thread_wait.blocked_thread_tid))) {
     // The main thread waited for a game thread that was inside this plugin's
-    // code; that plugin, not the main thread's call path, is the lead.
+    // code; that plugin, not the main thread's call path, is the lead. It is
+    // not put before the module of a deadlocked thread when it is none itself.
     const auto& wait = out.main_thread_wait;
     const bool en = opt.language == i18n::Language::kEnglish;
     SuspectItem lead{};
@@ -1782,8 +1838,7 @@ void UpdateFreezeSuspects(
     out.suspects.insert(out.suspects.begin(), std::move(lead));
   }
 
-  if (hangLike && mainTid.has_value() && !out.suspects.empty() && !out.engine_spin.nan_detected &&
-      !out.engine_lock_deadlock.detected) {
+  if (hangLike && mainTid.has_value() && !out.suspects.empty() && !engineVerdict && !SuspectsAreOutsideDeadlock(out)) {
     constexpr std::size_t kNearStackSlots = 32u;
     constexpr std::size_t kMinimumThreadGroup = 4u;
     const auto matchingTids = internal::FindThreadsWithNearStackModule(
@@ -1849,18 +1904,26 @@ void ComputeSuspects(
     lockOwner = internal::FindWctLockOwner(out.wct_json_utf8, *mainTid);
   }
   const std::uint32_t lockOwnerTid = lockOwner ? lockOwner->owner_tid : 0u;
+  if (out.exc_tid == 0u) {
+    if (const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8)) {
+      ReadWaitCycleInfo(dumpBase, dumpSize, *wct, mainTid, out.wait_cycle);
+    }
+  }
   if (out.exc_tid != 0) {
     tids.push_back(out.exc_tid);
-  } else if (mainTid.has_value()) {
-    // ADR-0005: a freeze is judged from the game main thread. Other threads
-    // join only when WCT proves they are in a wait cycle, or hold the lock the
-    // main thread waits on; long-waiting worker threads (a plugin's own idle
-    // loop) are not evidence of the stall.
-    if (const auto wct = internal::TryParseWctFreezeSummary(out.wct_json_utf8)) {
-      for (const auto tid : wct->cycle_thread_ids) {
-        tids.push_back(tid);
+  } else if (!out.wait_cycle.cycles.empty()) {
+    // ADR-0054: the freeze is about the deadlocked threads. The owner of a lock
+    // the main thread waits on is none of them, or is here already.
+    for (const auto& cycle : out.wait_cycle.cycles) {
+      for (const auto& thread : cycle) {
+        tids.push_back(thread.tid);
       }
     }
+  } else if (mainTid.has_value()) {
+    // ADR-0005: a freeze is judged from the game main thread. Another thread
+    // joins only when WCT proves it holds the lock the main thread waits on;
+    // long-waiting worker threads (a plugin's own idle loop) are not evidence
+    // of the stall.
     if (lockOwnerTid != 0u) {
       tids.push_back(lockOwnerTid);
     }

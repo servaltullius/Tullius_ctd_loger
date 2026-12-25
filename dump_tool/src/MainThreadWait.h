@@ -45,6 +45,33 @@ bool IsInGraphicsDriver(const MainThreadWaitInfo& wait);
 // evidence of the cause.
 bool IsBystanderWait(const MainThreadWaitInfo& wait);
 
+// Other threads are deadlocked and the main thread is not one of them.
+bool MainThreadIsOutsideDeadlock(const WaitCycleInfo& info);
+
+// Threads are deadlocked, but the suspects are not from their call stacks
+// (ADR-0054): no deadlocked thread had a module to suspect, so they are from a
+// main thread outside the deadlock or from a pointer scan.
+bool SuspectsAreOutsideDeadlock(const AnalysisResult& r);
+
+// The suspects are from the main thread's stack and were only on its call path:
+// it sat in a bystander wait, or the deadlock is elsewhere.
+bool SuspectsAreMainThreadCallPath(const AnalysisResult& r);
+
+// "in_cycle" / "behind_cycle" / "not_linked" / "unknown", for the output files.
+std::string_view WaitCycleMainThreadId(WaitCycleInfo::MainThread mainThread);
+
+const WaitCycleThread* FindWaitCycleThread(const WaitCycleInfo& info, std::uint32_t tid);
+
+// Who waited for whom in one deadlock.
+std::wstring DescribeWaitCycle(const std::vector<WaitCycleThread>& cycle, bool en);
+
+// The mods on the deadlocked threads' stacks, once each. withCallPath: also
+// those that only called the engine or driver code that waited.
+std::vector<std::wstring> WaitCycleMods(const WaitCycleInfo& info, bool withCallPath);
+
+// Where the main thread stood to the deadlock; empty when it is not known.
+std::wstring DescribeMainThreadInWaitCycle(const WaitCycleInfo& info, bool en);
+
 // The main thread was waiting for the GPU: inside the graphics driver, or in
 // the engine's Direct3D query poll.
 bool IsGpuWait(const MainThreadWaitInfo& wait);
@@ -151,7 +178,7 @@ void DescribeLockOwnerFrames(MainThreadLockOwnerInfo& owner, const std::vector<M
 // "스레드 51944(nv.sl.dlss_g.thread.dlssg, 맨 위 모듈: nvwgf2umx.dll)".
 std::wstring DescribeLockOwnerThread(const MainThreadLockOwnerInfo& owner, bool en);
 // "critical section" / "크리티컬 섹션", "mutex" / "뮤텍스".
-std::wstring DescribeLockType(const MainThreadLockOwnerInfo& owner, bool en);
+std::wstring DescribeLockType(std::string_view lockType, bool en);
 
 // Both file names carry whole seconds and the heartbeat runs every 100 ms by
 // default, so a freeze that began just after the dump started can measure up

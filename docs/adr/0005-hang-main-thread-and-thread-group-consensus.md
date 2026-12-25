@@ -36,6 +36,9 @@ Accepted
 - 1.6.1170에서 SKSE 작업(하트비트 작업 포함)과 메뉴·히치 이벤트는 게임의 작업 스레드(BSJobs)에서 돌아, 그 이벤트의 스레드 ID는 메인 스레드가 아닙니다(v0.2.68-rc1 실게임 캡처: 43864, 39912, 41636, 25652로 계속 바뀜).
 - 그래서 기준 스레드는 `SessionStart`의 스레드(플러그인을 로드한 스레드)이고, 60초마다 쓰는 `Heartbeat`는 그 스레드 ID를 `payload.b`에 실어 링에서 `SessionStart`가 밀려난 긴 세션을 메웁니다(`skydiag::MainThreadIdFromEvent`). 이벤트 자신의 스레드 ID는 쓰지 않습니다.
 
+### 보충 (2026-12-26)
+- 스레드들이 서로를 기다리는 교착을 WCT가 찾으면, 교착에 묶인 스레드의 스택을 메인 스레드보다 먼저 본다. 메인 스레드도 교착에 묶였으면 그대로 메인 스레드가 먼저다([ADR-0054](0054-deadlock-names-its-threads.md)).
+
 ## Output Contract
 
 요약 JSON의 `freeze_analysis.thread_module_consensus`에는 다음이 기록된다.

@@ -328,7 +328,7 @@ std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang,
   // A confirmed owner inside the graphics driver points at the GPU side.
   const bool ownerInGraphics = IsLockOwnerInGraphicsStack(owner);
   return en
-    ? (L"The game main thread was waiting for a " + DescribeLockType(owner, en) + L" held by " +
+    ? (L"The game main thread was waiting for a " + DescribeLockType(owner.lock_type, en) + L" held by " +
         DescribeLockOwnerThread(owner, en) + (where.empty() ? std::wstring{} : (L" (in " + where + L")")) +
         (owner.confirmed ? std::wstring(L". The stall is on the thread holding the lock.")
                          : std::wstring(L". The stall may be on the thread holding the lock.")) +
@@ -342,7 +342,7 @@ std::wstring DescribeLockOwnerWait(const AnalysisResult& r, i18n::Language lang,
                           L") are on the call path, not shown to be the cause.")) +
         (owner.confirmed ? std::wstring{} : std::wstring(L" Only one WCT pass named this owner.")) +
         L" (Confidence: " + conf + L")")
-    : (L"게임 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥐고 있는 " + DescribeLockType(owner, en) +
+    : (L"게임 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥐고 있는 " + DescribeLockType(owner.lock_type, en) +
         L" 잠금을 기다리고 있었습니다" + (where.empty() ? std::wstring{} : (L"(대기 위치: " + where + L")")) +
         (owner.confirmed ? std::wstring(L". 멈춘 곳은 그 잠금을 쥔 스레드 쪽입니다.")
                          : std::wstring(L". 멈춘 곳은 그 잠금을 쥔 스레드 쪽일 수 있습니다.")) +
@@ -370,14 +370,14 @@ std::wstring DescribeCrashLoggerThreadDumpDeadlock(const AnalysisResult& r, i18n
     ? (L"Crash Logger's thread dump deadlocked and froze the game. It suspended " + DescribeLockOwnerThread(owner, en) +
         L" and then appears to have needed, while reading PDB symbols, a lock that suspended thread held, so it never "
         L"resumed it. "
-        L"The main thread was only waiting for a " + DescribeLockType(owner, en) + L" that thread holds; the mods on "
+        L"The main thread was only waiting for a " + DescribeLockType(owner.lock_type, en) + L" that thread holds; the mods on "
         L"the main thread's stack" + (mods.empty() ? std::wstring{} : (L" (" + mods + L")")) +
         L" are not the cause. (Confidence: " + conf + L")")
     : (L"Crash Logger의 스레드 덤프가 교착 상태(deadlock)에 빠져 게임이 멈췄습니다. 스레드 덤프가 " +
         DescribeLockOwnerThread(owner, en) +
         L"을(를) 일시 정지시킨 채 PDB(디버그 심볼)를 읽다가, 정지된 스레드가 쥔 잠금이 필요해져 덤프가 끝나지 못했고 "
         L"그 스레드도 재개되지 못한 것으로 보입니다. 메인 스레드는 그 스레드가 쥔 " +
-        DescribeLockType(owner, en) + L" 잠금을 기다리다 멈췄을 뿐이며, 메인 스레드 스택의 모드" +
+        DescribeLockType(owner.lock_type, en) + L" 잠금을 기다리다 멈췄을 뿐이며, 메인 스레드 스택의 모드" +
         (mods.empty() ? std::wstring{} : (L"(" + mods + L")")) + L"는 원인이 아닙니다. (신뢰도: " + conf + L")");
 }
 
@@ -447,7 +447,7 @@ std::wstring DescribeEngineLockDeadlock(const AnalysisResult& r, i18n::Language 
 
 // A WCT cycle or a loader stall explains the freeze (FreezeCandidateConsensus).
 // A stack module is named only when it does not come from a main thread that
-// sat in an engine or driver wait (ADR-0009).
+// sat in an engine or driver wait (ADR-0009) or outside the deadlock (ADR-0054).
 std::wstring DescribeExplainedStall(
   const AnalysisResult& r,
   i18n::Language lang,
@@ -459,8 +459,7 @@ std::wstring DescribeExplainedStall(
     ? i18n::ConfidenceLevel::kMedium
     : r.freeze_analysis.confidence_level;
   const std::wstring conf = ConfidenceText(lang, level);
-  const bool nameSuspect =
-    !suspectWho.empty() && !(IsBystanderWait(r.main_thread_wait) && r.suspects_from_main_thread);
+  const bool nameSuspect = !suspectWho.empty() && !SuspectsAreMainThreadCallPath(r);
   const bool deadlock = r.freeze_analysis.state_id == "deadlock_likely";
   std::wstring lead;
   if (nameSuspect && !r.suspects_from_stackwalk) {
@@ -480,6 +479,19 @@ std::wstring DescribeExplainedStall(
   } else if (nameSuspect) {
     lead = en ? (L" Stack candidate: " + suspectWho + L" (" + suspectConf + L").")
               : (L" 스택 후보: " + suspectWho + L"(" + suspectConf + L").");
+  }
+  if (deadlock && !r.wait_cycle.cycles.empty()) {
+    if (!nameSuspect) {
+      const auto mods = WaitCycleMods(r.wait_cycle, /*withCallPath=*/true);
+      lead = mods.empty()
+        ? (en ? L" No mod was found on those threads' stacks." : L" 그 스레드들의 스택에서 모드는 찾지 못했습니다.")
+        : ((en ? L" The mods on those threads' stacks were only on the call path: "
+               : L" 그 스레드들의 스택에 있는 모드는 호출 경로일 뿐입니다: ") +
+            JoinList(mods, 4, L", ") + L".");
+    }
+    if (const auto mainThread = DescribeMainThreadInWaitCycle(r.wait_cycle, en); !mainThread.empty()) {
+      lead += L" " + mainThread;
+    }
   }
   if (deadlock) {
     return en
