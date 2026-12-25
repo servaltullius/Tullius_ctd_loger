@@ -420,18 +420,25 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
     // from the dump's WCT stream and have no length limit.
     std::wstring details = L"threads=" + std::to_wstring(wct->threads) +
       L", cycleThreads=" + std::to_wstring(wct->cycles);
-    if (wct->transient_cycle) {
-      details += en ? L". A wait cycle appeared in just one sample. It does not establish a freeze."
-                    : L". 한 번만 관측된 순환 대기는 프리징 판정에서 제외했습니다.";
-    } else if (wct->single_sample_cycle) {
-      details += en ? L". Only one wait sample was available. The cycle could not be confirmed."
-                    : L". 대기 상태를 한 번만 기록해 순환이 계속됐는지 확인할 수 없습니다.";
-    }
     if (wct->has_capture && wct->thresholdSec > 0u) {
       details = L"capture=" + WidenBytes(wct->capture_kind) + L", " + details +
         L", heartbeatAge=" + FormatDecimal(wct->secondsSinceHeartbeat, 1) +
         L"s (threshold=" + std::to_wstring(wct->thresholdSec) +
         L"s, loading=" + (wct->isLoading ? L"1" : L"0") + L")";
+    }
+    if (wct->transient_cycle) {
+      details += en ? L". A wait cycle appeared in just one sample. It does not establish a freeze."
+                    : L". 한 번만 관측된 순환 대기는 프리징 판정에서 제외했습니다.";
+    } else if (wct->single_sample_cycle) {
+      details += en ? L". The wait cycle was read only once, so it could not be confirmed."
+                    : L". 순환 대기를 한 번만 읽어 계속됐는지 확인할 수 없습니다.";
+    }
+    if (wct->unread_chains > 0) {
+      const auto count = std::to_wstring(wct->unread_chains);
+      details += en ? L". Wait chains not read, so as not to delay the dump: " + count +
+                        L". A deadlock among only those threads would not show here."
+                    : L". 덤프를 늦추지 않으려고 대기 중인 스레드 " + count +
+                        L"개가 무엇을 기다리는지는 읽지 않았습니다. 그 스레드끼리만 서로 기다리는 교착은 여기에 나오지 않습니다.";
     }
     e.details = std::move(details);
     r.evidence.push_back(std::move(e));

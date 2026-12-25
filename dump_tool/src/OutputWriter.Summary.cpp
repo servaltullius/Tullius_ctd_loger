@@ -1516,6 +1516,7 @@ nlohmann::json BuildSummaryJson(
   AddHeartbeatDiagnostics(summary, r, freezeWct);
   summary["freeze_analysis"]["wct_consensus"] = {
     { "capture_passes", freezeWct ? freezeWct->capture_passes : 0u },
+    { "unread_chain_count", freezeWct ? freezeWct->unread_chains : 0 },
     { "cycle_consensus", freezeWct ? freezeWct->cycle_consensus : false },
     { "transient_cycle", freezeWct && freezeWct->transient_cycle },
     { "single_sample_cycle", freezeWct && freezeWct->single_sample_cycle },
