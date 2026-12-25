@@ -61,13 +61,27 @@ void AppendCrashDiagnosisEvidence(AnalysisResult& r, i18n::Language lang, const 
         _wcsicmp(earlier.handler_module_filename.c_str(), earlier.module_filename.c_str()) != 0) {
       e.details += (en ? L" | Handler's mod: " : L" | 처리기 모드: ") + earlier.handler_inferred_mod_name;
     }
-    e.details += en
-      ? (L" | Windows saved that exception's CONTEXT and EXCEPTION_RECORD on the crashing thread's stack at frame " +
-         std::to_wstring(earlier.dispatcher_depth) +
-         L" (KiUserExceptionDispatcher); the frames after it are the call stack of the exception being handled.")
-      : (L" | Windows가 그 예외의 CONTEXT와 EXCEPTION_RECORD를 크래시 스레드 스택의 " +
-         std::to_wstring(earlier.dispatcher_depth) +
-         L"번 프레임(KiUserExceptionDispatcher)에 남겼고, 그 다음 프레임부터가 처리 중이던 예외의 콜스택입니다.");
+    if (earlier.below_cut) {
+      e.details += en
+        ? (L" | The call stack of the reported exception is cut before it gets there. Windows had saved the first "
+           L"exception's CONTEXT and EXCEPTION_RECORD further down the crashing thread's stack (at " +
+           WideHexLower(earlier.context_address) +
+           L"), and its own call stack was walked from there. The frames between the cut and that place" +
+           (earlier.handler_unseen ? L", the exception handler's among them," : L"") + L" are not visible.")
+        : (L" | 보고된 예외의 콜스택은 그 전에 끊깁니다. Windows가 크래시 스레드 스택의 더 아래쪽(" +
+           WideHexLower(earlier.context_address) +
+           L")에 먼저 난 예외의 CONTEXT와 EXCEPTION_RECORD를 남겨 두었고, 거기서부터 그 예외의 콜스택을 따로 "
+           L"풀었습니다. 끊긴 곳과 그 자리 사이의 프레임" + (earlier.handler_unseen ? L"(예외 처리기 포함)" : L"") +
+           L"은 보이지 않습니다.");
+    } else {
+      e.details += en
+        ? (L" | Windows saved that exception's CONTEXT and EXCEPTION_RECORD on the crashing thread's stack at frame " +
+           std::to_wstring(earlier.dispatcher_depth) +
+           L" (KiUserExceptionDispatcher); the frames after it are the call stack of the exception being handled.")
+        : (L" | Windows가 그 예외의 CONTEXT와 EXCEPTION_RECORD를 크래시 스레드 스택의 " +
+           std::to_wstring(earlier.dispatcher_depth) +
+           L"번 프레임(KiUserExceptionDispatcher)에 남겼고, 그 다음 프레임부터가 처리 중이던 예외의 콜스택입니다.");
+    }
     r.evidence.push_back(std::move(e));
   }
 

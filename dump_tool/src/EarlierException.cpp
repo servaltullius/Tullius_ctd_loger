@@ -84,6 +84,34 @@ std::optional<Record> FindRecordAfter(std::uint64_t contextAddress, std::uint64_
   return std::nullopt;
 }
 
+// The exception whose CONTEXT lies at sp: a thread interrupted in 64-bit user
+// mode (its code segment, and a Rip and Rsp in user space above sp), and the
+// record dispatched with it. nextPc: the frame the walk goes on to from there,
+// when there is one.
+std::optional<Record> DispatchedAt(std::uint64_t sp, std::optional<std::uint64_t> nextPc, const ReadMemory& read,
+                                   Severity severity)
+{
+  std::uint8_t context[kContextRipOffset + 8u]{};
+  if (sp == 0u || sp > kMaxUserAddress || !read(sp, context, sizeof(context))) {
+    return std::nullopt;
+  }
+  std::uint16_t segCs = 0;
+  std::memcpy(&segCs, context + kContextSegCsOffset, sizeof(segCs));
+  const std::uint32_t flags = Load32(context + kContextFlagsOffset);
+  const std::uint64_t rsp = Load64(context + kContextRspOffset);
+  const std::uint64_t rip = Load64(context + kContextRipOffset);
+  if ((flags & kContextAmd64) == 0u || (flags & kContextControlBit) == 0u || segCs != kUserCodeSegment ||
+      rip < kMinUserAddress || rip > kMaxUserAddress || rsp <= sp || rsp > kMaxUserAddress ||
+      (nextPc && rip != *nextPc)) {
+    return std::nullopt;
+  }
+  auto record = FindRecordAfter(sp, rip, read, severity);
+  if (record) {
+    record->context_address = sp;
+  }
+  return record;
+}
+
 // "read", "write", "execute" of an access violation; empty for anything else.
 std::wstring_view AccessKind(const EarlierExceptionInfo& e)
 {
@@ -141,30 +169,39 @@ std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadM
   // From the bottom: the deepest dispatcher dispatched the first exception.
   for (std::size_t i = frames.size() - 1u; i >= 1u; --i) {
     const auto& frame = frames[i];
-    if (!frame.may_be_dispatcher || frame.sp == 0u || frame.sp > kMaxUserAddress) {
+    if (!frame.may_be_dispatcher) {
       continue;
     }
-    std::uint8_t context[kContextRipOffset + 8u]{};
-    if (!read(frame.sp, context, sizeof(context))) {
-      continue;
-    }
-    std::uint16_t segCs = 0;
-    std::memcpy(&segCs, context + kContextSegCsOffset, sizeof(segCs));
-    const std::uint32_t flags = Load32(context + kContextFlagsOffset);
-    const std::uint64_t rsp = Load64(context + kContextRspOffset);
-    const std::uint64_t rip = Load64(context + kContextRipOffset);
-    const bool hasNext = i + 1u < frames.size();
-    // A thread interrupted in 64-bit user mode: its code segment, and a Rip
-    // and Rsp in user space above the dispatcher's frame.
-    if ((flags & kContextAmd64) == 0u || (flags & kContextControlBit) == 0u || segCs != kUserCodeSegment ||
-        rip < kMinUserAddress || rip > kMaxUserAddress || rsp <= frame.sp || rsp > kMaxUserAddress ||
-        (hasNext && rip != frames[i + 1u].pc)) {
-      continue;
-    }
-    if (auto record = FindRecordAfter(frame.sp, rip, read, severity)) {
+    const auto nextPc = i + 1u < frames.size() ? std::optional(frames[i + 1u].pc) : std::nullopt;
+    if (auto record = DispatchedAt(frame.sp, nextPc, read, severity)) {
       record->dispatcher_index = i;
-      record->context_address = frame.sp;
       return record;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<Dispatch> FindDispatchAbove(
+  std::uint64_t from,
+  std::uint64_t to,
+  const std::function<bool(std::uint64_t pc)>& mayBeDispatcher,
+  const ReadMemory& read)
+{
+  if (!mayBeDispatcher || !read || from > kMaxUserAddress) {
+    return std::nullopt;
+  }
+  // The dispatcher's stack pointer, where the CONTEXT lies, is 16-byte aligned.
+  for (std::uint64_t sp = (from + 8u + 15u) & ~std::uint64_t{ 15u }; sp < to && sp <= kMaxUserAddress; sp += 16u) {
+    std::uint8_t slot[8]{};
+    if (!read(sp - 8u, slot, sizeof(slot))) {
+      return std::nullopt;  // a stack is one piece of memory: this is its end
+    }
+    const std::uint64_t pc = Load64(slot);
+    if (!mayBeDispatcher(pc)) {
+      continue;
+    }
+    if (auto record = DispatchedAt(sp, std::nullopt, read, Severity::kErrorsOnly)) {
+      return Dispatch{ pc, *std::move(record) };
     }
   }
   return std::nullopt;

@@ -492,6 +492,11 @@ void AddExceptionAndCrashLoggerJson(nlohmann::json& summary, const AnalysisResul
       { "text",
         WideToUtf8(earlier_exception::DescribeTechnical(earlier, r.exc_code, r.language == i18n::Language::kEnglish)) },
     };
+    // Additive: the crash stack is cut above this exception, and the frames
+    // between are missing from dispatcher_depth too.
+    if (earlier.below_cut) {
+      summary["exception"]["earlier_exception"]["below_cut"] = true;
+    }
   }
   summary["game_version"] = r.game_version;
 

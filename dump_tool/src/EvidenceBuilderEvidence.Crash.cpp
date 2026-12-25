@@ -386,12 +386,19 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     e.confidence_level = i18n::ConfidenceLevel::kMedium;
     e.confidence = ConfidenceText(lang, e.confidence_level);
     e.title = en ? L"Call stack cut short" : L"콜스택이 중간에 끊김";
-    e.details = en
-      ? (L"The walk stopped after " + depth + L" frames: " + why +
-         L". The frames below, often the mod that started the call, are not visible; a missing or weak suspect "
-         L"may be why.")
-      : (L"콜스택을 " + depth + L"번째 프레임까지만 풀었습니다. " + why +
-         L". 그 아래의 프레임(호출을 시작한 모드인 경우가 많음)은 보이지 않으므로, 후보가 없거나 약하면 이 때문일 수 있습니다.");
+    const bool earlierBelow = r.earlier_exception.detected && r.earlier_exception.below_cut;
+    const std::wstring below = earlierBelow
+      ? std::wstring(en ? L". The call stack of the exception that came first was found below it. The frames between "
+                          L"the two are not visible."
+                        : L". 그 아래에서 먼저 난 예외의 콜스택은 찾았습니다. 둘 사이의 프레임은 보이지 않습니다.") +
+          (!r.earlier_exception.callers_cut ? L""
+           : en ? L" That call stack is cut short too, so the mod that started the call may be missing."
+                : L" 그 콜스택도 중간에 끊겨서, 호출을 시작한 모드는 빠졌을 수 있습니다.")
+      : (en ? L". The frames below, often the mod that started the call, are not visible; a missing or weak suspect "
+              L"may be why."
+            : L". 그 아래의 프레임(호출을 시작한 모드인 경우가 많음)은 보이지 않으므로, 후보가 없거나 약하면 이 때문일 수 있습니다.");
+    e.details = en ? (L"The walk stopped after " + depth + L" frames: " + why + below)
+                   : (L"콜스택을 " + depth + L"번째 프레임까지만 풀었습니다. " + why + below);
     r.evidence.push_back(std::move(e));
   }
 
