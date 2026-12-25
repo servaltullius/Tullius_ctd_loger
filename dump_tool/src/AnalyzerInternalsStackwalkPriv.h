@@ -245,6 +245,11 @@ ProcessExitInfo FindProcessExit(
   const earlier_exception::ReadMemory& readStack,
   const AnalysisResult& out);
 
+// The dump's memory-info stream entry for `address` (MiniDumpWithFullMemoryInfo
+// lists free regions too): freed / reserved / not_executable / executable, or
+// empty when the stream is missing or does not cover it.
+std::string MemoryStateAt(void* dumpBase, std::uint64_t dumpSize, std::uint64_t address);
+
 // Why a walk stopped. kWalkEnded and kNoProgress are DbgHelp's own end
 // (normally the thread start); the others cut the stack short.
 enum class StackWalkStop
@@ -261,7 +266,9 @@ struct StackWalkEnd
 {
   StackWalkStop stop = StackWalkStop::kWalkEnded;
   std::uint64_t address = 0;  // the rejected caller address, or the last frame for kNoUnwind
-  CONTEXT caller{};           // kOutsideModules: the registers at the rejected caller address
+  // When the walk was cut short: the registers at the rejected caller address,
+  // or the last frame's for kNoUnwind.
+  CONTEXT caller{};
 };
 
 // The x64 unwind entry covering addr, from the sources the stack walk uses

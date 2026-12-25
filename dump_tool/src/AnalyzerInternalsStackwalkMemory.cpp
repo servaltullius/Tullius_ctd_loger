@@ -518,7 +518,9 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
     // .rdata) means the unwind read a stack slot that no longer holds the
     // return address, e.g. because the thread kept running after the fault.
     if (!pcs.empty() && mem.image_fallback && mem.image_fallback->IsKnownNonCodeAddress(pc)) {
-      end = { StackWalkStop::kNonCode, static_cast<std::uint64_t>(pc) };
+      end = { StackWalkStop::kNonCode, static_cast<std::uint64_t>(pc), ctx };
+      end.caller.Rip = pc;
+      end.caller.Rsp = sp;
       break;
     }
     if (outRegs) {
@@ -544,7 +546,9 @@ std::vector<std::uint64_t> StackWalkAddrsForContext(
     // stack slot, which yields heap and data addresses rather than callers.
     // (STACKFRAME64::FuncTableEntry is not filled on x64, so look it up.)
     if (pcs.size() > 1u && FindUnwindEntry(process, mem, pc) == nullptr) {
-      end = { StackWalkStop::kNoUnwind, static_cast<std::uint64_t>(pc) };
+      end = { StackWalkStop::kNoUnwind, static_cast<std::uint64_t>(pc), ctx };
+      end.caller.Rip = pc;
+      end.caller.Rsp = sp;
       break;
     }
   }
