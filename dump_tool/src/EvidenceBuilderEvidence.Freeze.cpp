@@ -281,6 +281,27 @@ void AppendEngineAndThreadObjectEvidence(AnalysisResult& r, i18n::Language lang,
   }
 }
 
+void AppendWaitCycleEvidence(AnalysisResult& r, i18n::Language lang, bool en)
+{
+  if (r.wait_cycle.cycles.empty()) {
+    return;
+  }
+  EvidenceItem e{};
+  e.confidence_level = r.freeze_analysis.confidence_level == i18n::ConfidenceLevel::kHigh
+    ? i18n::ConfidenceLevel::kHigh : i18n::ConfidenceLevel::kMedium;
+  e.confidence = ConfidenceText(lang, e.confidence_level);
+  e.title = en ? L"Threads that waited for each other (deadlock, WCT)" : L"서로를 기다리며 멈춘 스레드(교착, WCT)";
+  std::vector<std::wstring> parts;
+  for (const auto& cycle : r.wait_cycle.cycles) {
+    parts.push_back(DescribeWaitCycle(cycle, en));
+  }
+  if (auto mainThread = DescribeMainThreadInWaitCycle(r.wait_cycle, en); !mainThread.empty()) {
+    parts.push_back(std::move(mainThread));
+  }
+  e.details = JoinList(parts, parts.size(), L" | ");
+  r.evidence.push_back(std::move(e));
+}
+
 void AppendLockOwnerAndDialogEvidence(AnalysisResult& r, i18n::Language lang, bool en)
 {
   if (!r.modal_dialog_wait.detected && r.main_thread_lock_owner.tid != 0u) {
@@ -292,7 +313,7 @@ void AppendLockOwnerAndDialogEvidence(AnalysisResult& r, i18n::Language lang, bo
                  : L"메인 스레드가 기다린 잠금을 다른 스레드가 쥐고 있었음(WCT)";
     std::vector<std::wstring> parts = {
       (en ? L"owner: " : L"소유 스레드: ") + DescribeLockOwnerThread(owner, en),
-      (en ? L"lock: " : L"잠금: ") + DescribeLockType(owner, en),
+      (en ? L"lock: " : L"잠금: ") + DescribeLockType(owner.lock_type, en),
       owner.confirmed ? (en ? L"both WCT passes agree" : L"WCT 두 번 모두 일치")
                       : (en ? L"one WCT pass only" : L"WCT 한 번에서만 확인"),
     };
@@ -384,6 +405,8 @@ void BuildWctEvidence(AnalysisResult& r, i18n::Language lang, const EvidenceBuil
   AppendMainThreadWaitEvidence(r, lang, en);
 
   AppendEngineAndThreadObjectEvidence(r, lang, en);
+
+  AppendWaitCycleEvidence(r, lang, en);
 
   AppendLockOwnerAndDialogEvidence(r, lang, en);
 

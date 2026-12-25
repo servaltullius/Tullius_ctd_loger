@@ -434,6 +434,37 @@ struct MainThreadLockOwnerInfo
   std::string ip_state;
 };
 
+// One thread of a deadlock: it waits on a lock the next thread holds, and the
+// last thread on a lock the first one holds.
+struct WaitCycleThread
+{
+  std::uint32_t tid = 0;
+  std::string lock_type;     // critical_section / mutex / other; empty when WCT did not say
+  std::wstring thread_name;  // from the dump's ThreadNamesStream; empty when unnamed
+  // The first mod DLL its call stack points to; empty when the walk found none.
+  std::wstring module_filename;
+  std::wstring mod_name;
+  // The mod only called the engine or driver code that waited (ADR-0009): seen
+  // there, but none to check.
+  bool call_path_only = false;
+};
+
+// ADR-0054: the deadlocks WCT read in a freeze, and where the game main thread
+// stood. The threads in them are what the freeze is about; modules on another
+// thread's stack are not.
+struct WaitCycleInfo
+{
+  enum class MainThread : std::uint8_t
+  {
+    kUnknown,     // the capture does not say which thread is the main thread
+    kInCycle,
+    kBehindCycle, // its own wait chain runs into one of them
+    kNotLinked,   // WCT shows no wait from it to them
+  };
+  std::vector<std::vector<WaitCycleThread>> cycles;  // empty: no deadlock
+  MainThread main_thread = MainThread::kUnknown;
+};
+
 // crash_logger_thread_dump_deadlock: Crash Logger's thread dump suspended a
 // thread (the main thread's lock owner) that held a lock the dump's own PDB
 // loading then needed, so it never resumed it.
@@ -1042,6 +1073,7 @@ struct AnalysisResult
   ModalDialogWaitInfo modal_dialog_wait;
   MainThreadWaitInfo main_thread_wait;
   MainThreadLockOwnerInfo main_thread_lock_owner;
+  WaitCycleInfo wait_cycle;
   CrashLoggerThreadDumpDeadlockInfo crash_logger_thread_dump_deadlock;
   EngineSpinInfo engine_spin;
   // ADR-0021: game threads waiting in a delay under game code, with the held
@@ -1049,8 +1081,8 @@ struct AnalysisResult
   std::vector<GameLockWaitThread> game_lock_waits;
   EngineLockDeadlockInfo engine_lock_deadlock;
   // The suspects came from the game main thread's stack (a freeze's stack walk
-  // can pick a WCT cycle thread instead). A bystander wait only speaks for
-  // the main thread's own stack.
+  // picks a deadlocked thread instead when there is one). A bystander wait only
+  // speaks for the main thread's own stack.
   bool suspects_from_main_thread = false;
   FreezeAnalysisResult freeze_analysis;
 

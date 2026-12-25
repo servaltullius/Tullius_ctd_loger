@@ -24,6 +24,8 @@ struct PriorityKind
 //   before any module triage, and so does a graphics driver error moments
 //   before a crash (ADR-0029): with the graphics device gone, the module the
 //   crash is in is where it showed, not why.
+// - So does a deadlock (ADR-0054): its line names the mods of the deadlocked
+//   threads, or says that they had none.
 // - A snapshot of a running game has nothing to fix (its quick answer says so);
 //   a file two mods provide among its recent loads is no reason to act.
 // - A known crash mechanism whose signature fills the quick answer when no
@@ -41,6 +43,7 @@ constexpr PriorityKind kPriorityKinds[] = {
   { "damaged_save", 2 },
   { "modal_dialog", 3 },
   { "main_thread", 3 },
+  { "deadlock", 3 },
   { "driver_error_before_crash", 3 },
   { "actionable_candidate", 4 },
   { "top_suspect", 4 },
