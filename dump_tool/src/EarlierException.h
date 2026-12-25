@@ -50,6 +50,13 @@ struct EarlierExceptionInfo
   // as the crash stack is (the shown crash stack may end before it).
   std::vector<std::wstring> frames;
   std::uint32_t dispatcher_depth = 0;  // the dispatcher's frame in the crash stack
+  // The crash stack was cut above the dispatcher, and this exception was found
+  // by what the kernel had left further down (FindDispatchAbove). The frames
+  // between are not known: dispatcher_depth does not count them, and no
+  // handler is named that is not below the cut.
+  bool below_cut = false;
+  bool handler_unseen = false;  // the cut is right above its dispatcher
+  bool callers_cut = false;  // the walk was cut (again) below this exception
   std::uint64_t context_address = 0;   // where the saved CONTEXT lies on the stack
   std::uint64_t record_address = 0;    // and the EXCEPTION_RECORD
 };
@@ -118,6 +125,27 @@ enum class Severity { kErrorsOnly, kAny };
 // than one matching dispatcher, the deepest one (the first exception) wins.
 std::optional<Record> FindEarliest(const std::vector<Frame>& frames, const ReadMemory& read,
                                    Severity severity = Severity::kErrorsOnly);
+
+// A dispatch found on the stack without a walk: the dispatcher's frame (its
+// pc; its stack pointer is record.context_address) and what it dispatches.
+struct Dispatch
+{
+  std::uint64_t pc = 0;
+  Record record;
+};
+
+// The nearest dispatch of an error between from and to on a stack, for a walk
+// that was cut before it came to the dispatcher: a CONTEXT and its record as
+// FindEarliest takes them, with an address in ntdll (mayBeDispatcher) right
+// below the CONTEXT, where the dispatcher's own call left its return address.
+// A CONTEXT that code saved for itself (RtlCaptureContext, RaiseException)
+// has none there. The stack may still hold a dispatch that is over: whether
+// the frames around it are in use is for the caller to check.
+std::optional<Dispatch> FindDispatchAbove(
+  std::uint64_t from,
+  std::uint64_t to,
+  const std::function<bool(std::uint64_t pc)>& mayBeDispatcher,
+  const ReadMemory& read);
 
 // True when module (a file name, any case) has frames only on the handler's
 // side of the dispatcher.

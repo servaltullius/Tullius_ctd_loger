@@ -37,6 +37,7 @@ using skydiag::dump_tool::internal::stackwalk_internal::EnsureDumpExportSymbolsF
 using skydiag::dump_tool::internal::stackwalk_internal::FindFunctionStart;
 using skydiag::dump_tool::internal::stackwalk_internal::FindUnwindEntry;
 using skydiag::dump_tool::internal::stackwalk_internal::LocalImageMemory;
+using skydiag::dump_tool::internal::stackwalk_internal::MemoryStateAt;
 using skydiag::dump_tool::internal::stackwalk_internal::MinidumpMemoryView;
 using skydiag::dump_tool::internal::stackwalk_internal::PcForFunctionLookup;
 using skydiag::dump_tool::internal::stackwalk_internal::StackWalkAddrsForContext;
@@ -224,10 +225,23 @@ std::vector<earlier_exception::Frame> ExceptionFrames(
   return frames;
 }
 
+// Why a walk was cut short, or nullptr when it was not.
+const char* CutReason(const StackWalkEnd& end)
+{
+  return end.stop == StackWalkStop::kOutsideModules ? "outside_modules"
+         : end.stop == StackWalkStop::kNonCode      ? "non_code_address"
+         : end.stop == StackWalkStop::kNoUnwind     ? "no_unwind_info"
+                                                    : nullptr;
+}
+
 // ADR-0039: attribute an earlier error dispatched on this thread's stack.
+// seam: the first frame after the last cut the walk was taken up again below
+// (0: it was never cut); the frames before it did not call the ones after it.
 EarlierExceptionInfo DescribeEarlierException(
   const std::vector<ModuleInfo>& modules,
   const std::vector<std::uint64_t>& pcs,
+  std::size_t seam,
+  const StackWalkEnd& end,
   const earlier_exception::Record& record)
 {
   const auto moduleAt = [&](std::uint64_t address) -> const ModuleInfo* {
@@ -244,6 +258,9 @@ EarlierExceptionInfo DescribeEarlierException(
   info.dispatcher_depth = static_cast<std::uint32_t>(record.dispatcher_index);
   info.context_address = record.context_address;
   info.record_address = record.record_address;
+  info.below_cut = seam != 0u;
+  info.handler_unseen = info.below_cut && record.dispatcher_index == seam;
+  info.callers_cut = CutReason(end) != nullptr;
   if (const auto* module = moduleAt(record.address)) {
     info.module_filename = module->filename;
     info.module_path = module->path;
@@ -262,7 +279,7 @@ EarlierExceptionInfo DescribeEarlierException(
     return !module || (module->is_systemish && module->external_software.empty());
   };
   const auto handler = earlier_exception::FindHandlerFrame(record.dispatcher_index, passOver);
-  if (handler) {
+  if (handler && *handler >= seam) {
     const auto* module = moduleAt(pcs[*handler]);
     info.handler_module_filename = module->filename;
     if (!module->is_game_exe && module->external_software.empty()) {
@@ -555,6 +572,37 @@ void WalkOtherLockWaiters(
     mem, sym, dumpImages, loadedVirtualExportBases, /*collectRegisters=*/true);
 }
 
+bool IsModuleCode(const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, std::uint64_t address)
+{
+  return FindModuleIndexForAddress(modules, address).has_value() &&
+         !(mem.image_fallback && mem.image_fallback->IsKnownNonCodeAddress(address));
+}
+
+// The bytes right before address, enough for the call a return address
+// follows; empty when they cannot be read.
+std::vector<std::uint8_t> CodeBefore(
+  const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, std::uint64_t address)
+{
+  std::vector<std::uint8_t> bytes;
+  const auto mi = FindModuleIndexForAddress(modules, address);
+  if (!mi) {
+    return bytes;
+  }
+  const auto& module = modules[*mi];
+  const auto wanted = std::min<std::uint64_t>(kMaxX64InstructionBytes, address - module.base);
+  bytes.resize(static_cast<std::size_t>(wanted));
+  const std::uint64_t from = address - bytes.size();
+  std::size_t got = 0;
+  // The game's bytes from the dump alone (its local file has the code
+  // encrypted); other modules' local files fill in what the dump lacks.
+  const bool read = !bytes.empty() && (module.is_game_exe ? mem.ReadDump(from, bytes.data(), bytes.size(), got)
+                                                          : mem.Read(from, bytes.data(), bytes.size(), got));
+  if (!read || got != bytes.size()) {
+    bytes.clear();
+  }
+  return bytes;
+}
+
 bool ResumeNullJumpWalk(
   const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, HANDLE process,
   CONTEXT& ctx, std::optional<std::uint64_t>& nullJumpPc, bool& callerIsLastFrame)
@@ -568,30 +616,8 @@ bool ResumeNullJumpWalk(
     }
     return value;
   };
-  checks.isCode = [&](std::uint64_t address) {
-    return FindModuleIndexForAddress(modules, address).has_value() &&
-           !(mem.image_fallback && mem.image_fallback->IsKnownNonCodeAddress(address));
-  };
-  checks.codeBefore = [&](std::uint64_t address) {
-    std::vector<std::uint8_t> bytes;
-    const auto mi = FindModuleIndexForAddress(modules, address);
-    if (!mi) {
-      return bytes;
-    }
-    const auto& module = modules[*mi];
-    const auto wanted = std::min<std::uint64_t>(kMaxX64InstructionBytes, address - module.base);
-    bytes.resize(static_cast<std::size_t>(wanted));
-    const std::uint64_t from = address - bytes.size();
-    std::size_t got = 0;
-    // The game's bytes from the dump alone (its local file has the code
-    // encrypted); other modules' local files fill in what the dump lacks.
-    const bool read = !bytes.empty() && (module.is_game_exe ? mem.ReadDump(from, bytes.data(), bytes.size(), got)
-                                                            : mem.Read(from, bytes.data(), bytes.size(), got));
-    if (!read || got != bytes.size()) {
-      bytes.clear();
-    }
-    return bytes;
-  };
+  checks.isCode = [&](std::uint64_t address) { return IsModuleCode(mem, modules, address); };
+  checks.codeBefore = [&](std::uint64_t address) { return CodeBefore(mem, modules, address); };
   const auto caller = ResumeAtCallerOfNullJump(ctx.Rsp, checks);
   if (!caller) {
     return false;
@@ -608,7 +634,7 @@ bool ResumeNullJumpWalk(
 
 void ProbeEarlierExceptionStack(
   std::uint32_t tid, const std::vector<ModuleInfo>& modules,
-  const std::vector<std::uint64_t>& pcs, const std::vector<std::uint64_t>& sps,
+  const std::vector<std::uint64_t>& pcs, const std::vector<std::uint64_t>& sps, std::size_t seam,
   const std::optional<std::uint64_t>& nullJumpPc, const StackWalkEnd& end,
   const MinidumpMemoryView& mem, const SymSession& sym, const DumpImageData& dumpImages,
   std::unordered_set<std::uint64_t>& loadedVirtualExportBases, const AddressResolver* gameFunctions,
@@ -617,7 +643,7 @@ void ProbeEarlierExceptionStack(
   const auto exceptionFrames = ExceptionFrames(modules, pcs, sps);
   const auto readStack = DumpOnlyReader(mem);
   if (const auto record = earlier_exception::FindEarliest(exceptionFrames, readStack)) {
-    auto earlier = DescribeEarlierException(modules, pcs, *record);
+    auto earlier = DescribeEarlierException(modules, pcs, seam, end, *record);
     dispatcherIndex = earlier.dispatcher_depth;
     std::vector<std::uint64_t> earlierPcs(
       pcs.begin() + static_cast<std::ptrdiff_t>(earlier.dispatcher_depth) + 1, pcs.end());
@@ -677,6 +703,19 @@ HookPageRecordInfo LoadHookPages(void* dumpBase, std::uint64_t dumpSize)
   return record;
 }
 
+bool IsInNtdll(const std::vector<ModuleInfo>& modules, std::uint64_t pc)
+{
+  const auto index = FindModuleIndexForAddress(modules, pc);
+  return index && _wcsicmp(modules[*index].filename.c_str(), L"ntdll.dll") == 0;
+}
+
+// The walk ends where Windows starts a thread.
+bool EndsAtThreadStart(
+  const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end)
+{
+  return !pcs.empty() && WalkReachedThreadStart(end) && IsInNtdll(modules, pcs.back());
+}
+
 // ADR-0050: a thread's walk that goes on below a mod's hook code. A hook in
 // the middle of a function jumps from there into code the mod made, which
 // runs in the function's own stack frame and jumps back. That code has no
@@ -710,8 +749,7 @@ std::vector<std::uint64_t> WalkThroughHookCode(
     below.insert(below.end(), part.begin(), part.end());
     belowSps.insert(belowSps.end(), partSps.begin(), partSps.end());
   }
-  const auto last = below.empty() ? std::nullopt : FindModuleIndexForAddress(modules, below.back());
-  if (!last || !WalkReachedThreadStart(belowEnd) || _wcsicmp(modules[*last].filename.c_str(), L"ntdll.dll") != 0) {
+  if (!EndsAtThreadStart(modules, below, belowEnd)) {
     return pcs;
   }
   end = belowEnd;
@@ -728,16 +766,145 @@ std::vector<std::uint64_t> WalkThroughHookCode(
   return pcs;
 }
 
+// What was walked below a cut: the frames from an earlier exception's
+// dispatcher on.
+struct LowerStack
+{
+  std::vector<std::uint64_t> pcs;
+  std::vector<std::uint64_t> sps;
+  StackWalkEnd end;
+  std::size_t seam = 0;  // the first frame after the last cut in between
+};
+
+// Whether a dispatch found on the stack is still going on, for a stack cut at
+// atCut. If it is, the dispatcher called all that runs above it, and a return
+// address in between unwinds to that very frame. If it is long over and lies
+// in a buffer nobody has written since, the function with the buffer is still
+// running, and a return address into it unwinds past it to its caller.
+bool DispatchIsGoingOn(
+  void* dumpBase, std::uint64_t dumpSize, HANDLE process, const MinidumpMemoryView& mem,
+  const std::vector<ModuleInfo>& modules, const CONTEXT& atCut,
+  const earlier_exception::Record& dispatched)
+{
+  const auto dispatcherSp = dispatched.context_address;
+  const auto recordEnd = dispatched.record_address + earlier_exception::kRecordSize;
+  const auto read = DumpOnlyReader(mem);
+  // Whether a call returns to pc. Empty when nothing tells: memory that a dump
+  // without a memory list does not hold, or a module's code that can be read
+  // nowhere.
+  const auto isReturnAddress = [&](std::uint64_t pc) -> std::optional<bool> {
+    if (pc < earlier_exception::kMinUserAddress || pc > earlier_exception::kMaxUserAddress) {
+      return false;
+    }
+    if (!FindModuleIndexForAddress(modules, pc)) {
+      const auto state = MemoryStateAt(dumpBase, dumpSize, pc);
+      if (!state.empty()) {
+        return state == "executable";
+      }
+      std::array<std::uint8_t, kMaxX64InstructionBytes> before{};
+      return read(pc - before.size(), before.data(), before.size())
+        ? std::optional(EndsWithCall(before.data(), before.size()))
+        : std::nullopt;
+    }
+    if (!IsModuleCode(mem, modules, pc)) {
+      return false;
+    }
+    const auto before = CodeBefore(mem, modules, pc);
+    return before.empty() ? std::nullopt : std::optional(EndsWithCall(before.data(), before.size()));
+  };
+  bool leadsThere = false;
+  for (std::uint64_t slot = atCut.Rsp; slot + 16u <= dispatcherSp; slot += 8u) {
+    std::uint64_t pc = 0;
+    if (!read(slot, &pc, sizeof(pc)) || !FindModuleIndexForAddress(modules, pc)) {
+      continue;
+    }
+    const auto returnsHere = isReturnAddress(pc);
+    if (!returnsHere.value_or(true)) {
+      continue;
+    }
+    auto caller = atCut;
+    caller.Rip = pc;
+    caller.Rsp = slot + 8u;
+    StackWalkEnd end;
+    std::vector<std::uint64_t> sps;
+    const auto pcs = StackWalkAddrsForContext(process, mem, caller, kMaxWalkFrames, &end, &sps);
+    const auto at = static_cast<std::size_t>(
+      std::ranges::find_if(sps, [&](std::uint64_t sp) { return sp >= dispatcherSp; }) - sps.begin());
+    // Where the walk first is no longer above the dispatcher, if it came there.
+    const auto landed = at < sps.size()                             ? sps[at]
+                        : end.stop == StackWalkStop::kOutsideModules ? end.caller.Rsp
+                                                                     : 0u;
+    if (landed == dispatcherSp) {
+      leadsThere = leadsThere || returnsHere.has_value();
+      continue;
+    }
+    // A return address left over from before the exception unwinds to
+    // anywhere, but not to a caller: no frame ends in the CONTEXT and the
+    // record, which are whole. Where nothing tells, the dispatch does not
+    // count: naming nobody is better than naming the wrong mod.
+    if (landed > recordEnd && isReturnAddress(at < sps.size() ? pcs[at] : end.address).value_or(true)) {
+      return false;
+    }
+  }
+  return leadsThere;
+}
+
+// ADR-0051: the first exception below a cut. The handler of an exception
+// called into code the walk cannot get through, and the crash came there
+// (2026-12-23: the vectored handler of a frame generation DLL called a Windows
+// function that usvfs_x64.dll had hooked). The walk ends above the
+// dispatcher, but the kernel left the CONTEXT it dispatches on the stack, and
+// the dispatcher's frame is where that lies: a second walk starts there.
+// Returns no frames when there is none. The frames between the cut and the
+// dispatcher stay unknown.
+LowerStack WalkFromEarlierException(
+  void* dumpBase, std::uint64_t dumpSize, HANDLE process, const MinidumpMemoryView& mem,
+  const std::vector<ModuleInfo>& modules, const HookPageRecordInfo& hookPages, const StackWalkEnd& end,
+  std::uint64_t stackEnd)
+{
+  const auto mayBeDispatcher = [&](std::uint64_t pc) { return IsInNtdll(modules, pc); };
+  const auto read = DumpOnlyReader(mem);
+  LowerStack lower;
+  lower.end = end;
+  // The handler can fault itself, so the walk from its dispatcher may be cut
+  // in the same way.
+  while (CutReason(lower.end) && lower.pcs.size() < kMaxWalkFrames) {
+    const auto atCut = lower.end.caller;
+    auto dispatch = earlier_exception::FindDispatchAbove(atCut.Rsp, stackEnd, mayBeDispatcher, read);
+    while (dispatch &&
+           !DispatchIsGoingOn(dumpBase, dumpSize, process, mem, modules, atCut, dispatch->record)) {
+      dispatch = earlier_exception::FindDispatchAbove(dispatch->record.context_address, stackEnd, mayBeDispatcher, read);
+    }
+    if (!dispatch) {
+      break;
+    }
+    CONTEXT dispatcher{};  // its unwind data takes the registers from the CONTEXT
+    dispatcher.ContextFlags = CONTEXT_FULL;
+    dispatcher.Rip = dispatch->pc;
+    dispatcher.Rsp = dispatch->record.context_address;
+    StackWalkEnd next;
+    std::vector<std::uint64_t> sps;
+    const auto pcs = WalkThroughHookCode(process, mem, modules, hookPages, dispatcher, next, &sps, nullptr);
+    // The walk ends at the dispatcher when the exception came at an address in
+    // no module.
+    if (pcs.empty() || (pcs.size() == 1u ? next.address : pcs[1]) != dispatch->record.address) {
+      break;
+    }
+    lower.seam = lower.pcs.size();
+    lower.end = next;
+    lower.pcs.insert(lower.pcs.end(), pcs.begin(), pcs.end());
+    lower.sps.insert(lower.sps.end(), sps.begin(), sps.end());
+  }
+  return lower;
+}
+
 void RecordStackwalkTruncation(
   const HookPageRecordInfo& hookPages, const std::vector<ModuleInfo>& modules,
   const std::vector<minidump::UnloadedModule>& unloaded, const MinidumpMemoryView& mem,
   const AddressResolver* gameFunctions, const std::vector<std::uint64_t>& pcs, const StackWalkEnd& end,
   AnalysisResult& out)
 {
-  const char* reason = end.stop == StackWalkStop::kOutsideModules ? "outside_modules"
-                       : end.stop == StackWalkStop::kNonCode      ? "non_code_address"
-                       : end.stop == StackWalkStop::kNoUnwind     ? "no_unwind_info"
-                                                                  : nullptr;
+  const char* reason = CutReason(end);
   if (!reason || pcs.empty()) {
     return;
   }
@@ -785,7 +952,8 @@ void RecordThreadEntryHooks(
   auto offThePath = marked;
   if (command) {
     // ADR-0050: what is below a console command's function handed it on.
-    std::fill(offThePath.begin() + static_cast<std::ptrdiff_t>(command->depth), offThePath.end(), true);
+    const auto depth = std::min(command->depth, offThePath.size());
+    std::fill(offThePath.begin() + static_cast<std::ptrdiff_t>(depth), offThePath.end(), true);
   }
   out.stackwalk_complete_without_plugin_frames =
     stackwalk::CompleteWalkWithoutPluginFrames(modules, pcs, offThePath, reachedStart);
@@ -876,7 +1044,14 @@ bool TryComputeStackwalkSuspects(
     std::vector<SuspectItem> suspects;
     std::uint32_t topScore = 0;
     StackWalkEnd end;
-    std::optional<RunningConsoleCommand> command;
+    // ADR-0051: not part of the shown stack, which stays cut at end.
+    LowerStack lower;
+    std::optional<RunningConsoleCommand> command;  // its frame counted through pcs and lower
+  };
+  const auto withLower = [](const std::vector<std::uint64_t>& pcs, const LowerStack& lower) {
+    auto all = pcs;
+    all.insert(all.end(), lower.pcs.begin(), lower.pcs.end());
+    return all;
   };
 
   WalkSideThreads(dumpBase, dumpSize, modules, threads, sideTids, outSideFrames, mem, sym, dumpImages,
@@ -929,7 +1104,7 @@ bool TryComputeStackwalkSuspects(
     std::vector<std::uint64_t> sps;
     if (callerIsLastFrame) {
       pcs.push_back(ctx.Rip);
-      end = { StackWalkStop::kNoUnwind, ctx.Rip };
+      end = { StackWalkStop::kNoUnwind, ctx.Rip, ctx };
     } else {
       pcs = WalkThroughHookCode(sym.process, mem, modules, hookPages, ctx, end, tid == excTid ? &sps : nullptr,
         lockWalk && tid == modalProbeTid && !nullJumpPc ? &lockWalk->main_registers : nullptr);
@@ -949,16 +1124,26 @@ bool TryComputeStackwalkSuspects(
     // waits in a crash handler, whose dispatcher holds the reported
     // exception itself.
     std::optional<std::size_t> dispatcherIndex;
+    LowerStack lower;
     if (tid == excTid && excCtx && sps.size() == pcs.size()) {
+      const auto thread = std::ranges::find(threads, tid, &ThreadRecord::tid);
+      if (CutReason(end) && thread != threads.end()) {
+        lower = WalkFromEarlierException(dumpBase, dumpSize, sym.process, mem, modules, hookPages, end,
+          thread->stack.StartOfMemoryRange + thread->stack.Memory.DataSize);
+      }
+      sps.insert(sps.end(), lower.sps.begin(), lower.sps.end());
       ProbeEarlierExceptionStack(
-        tid, modules, pcs, sps, nullJumpPc, end, mem, sym, dumpImages, loadedVirtualExportBases,
+        tid, modules, withLower(pcs, lower), sps, lower.pcs.empty() ? 0u : pcs.size() + lower.seam, nullJumpPc,
+        lower.pcs.empty() ? end : lower.end, mem, sym, dumpImages, loadedVirtualExportBases,
         gameFunctions, dispatcherIndex, excEarlier, out);
     }
+    const auto walked = withLower(pcs, lower);
+    const auto& walkedEnd = lower.pcs.empty() ? end : lower.end;
     if (outModalProbeFrames && modalProbeTid != 0u && tid == modalProbeTid) {
       ReadModalProbeFrames(modules, pcs, mem, sym, dumpImages, loadedVirtualExportBases, outModalProbeFrames);
     }
 
-    const auto command = FindRunningConsoleCommand(mem, modules, pcs);
+    const auto command = FindRunningConsoleCommand(mem, modules, walked);
     if (policy::ShouldSelectStackwalkCandidate(
           !bestAny.pcs.empty(),
           bestAny.tid,
@@ -970,19 +1155,20 @@ bool TryComputeStackwalkSuspects(
       bestAny.tid = tid;
       bestAny.pcs = pcs;
       bestAny.end = end;
+      bestAny.lower = lower;
       bestAny.command = command;
     }
 
     // ADR-0050: only the frames down to a console command's function are
     // suspected; the ones below it handed the command on.
-    auto suspected = pcs;
+    auto suspected = walked;
     if (command && (!dispatcherIndex || command->depth > *dispatcherIndex)) {
       suspected.resize(command->depth + 1u);
     }
     auto suspects = dispatcherIndex
       ? stackwalk::ComputeEarlierExceptionSuspects(
-          modules, suspected, *dispatcherIndex, excEarlier.address, lang, WalkReachedThreadStart(end))
-      : stackwalk::ComputeCallstackSuspectsFromAddrs(modules, suspected, lang, WalkReachedThreadStart(end));
+          modules, suspected, *dispatcherIndex, excEarlier.address, lang, WalkReachedThreadStart(walkedEnd))
+      : stackwalk::ComputeCallstackSuspectsFromAddrs(modules, suspected, lang, WalkReachedThreadStart(walkedEnd));
     if (suspects.empty()) {
       continue;
     }
@@ -999,6 +1185,7 @@ bool TryComputeStackwalkSuspects(
       best.tid = tid;
       best.pcs = std::move(pcs);
       best.end = end;
+      best.lower = std::move(lower);
       best.command = command;
       best.suspects = std::move(suspects);
       best.topScore = topScore;
@@ -1039,9 +1226,12 @@ bool TryComputeStackwalkSuspects(
     std::size_t toldOf = 0;
     if (candidate.command) {
       out.console_command = candidate.command->info;
-      out.console_command_frame = candidate.command->depth;
-      out.console_command_passers = ConsoleCommandPassers(modules, candidate.pcs, candidate.command->depth);
-      toldOf = candidate.command->depth + 1u;
+      out.console_command_passers = ConsoleCommandPassers(
+        modules, withLower(candidate.pcs, candidate.lower), candidate.command->depth);
+      if (candidate.command->depth < candidate.pcs.size()) {
+        out.console_command_frame = candidate.command->depth;
+        toldOf = candidate.command->depth + 1u;
+      }
     }
     auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);
     labels.resize(candidate.pcs.size());

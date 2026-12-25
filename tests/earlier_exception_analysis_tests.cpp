@@ -349,6 +349,78 @@ void TestSummaryJsonAndReport()
   }
 }
 
+// The 2026-12-23 crash: the walk was cut in the hook of usvfs_x64.dll, and
+// the first exception was found below the cut. Its call stack is known, the
+// frames between are not, the handler among them.
+void TestBelowACut()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    auto r = NestedCrash(true);
+    r.suspects[1] = Suspect(L"usvfs_x64.dll", L"", i18n::ConfidenceLevel::kLow, 8);
+    r.stackwalk_truncation = "outside_modules";
+    r.stackwalk_truncation_depth = 13;
+    r.stackwalk_truncation_address = 0x7FF880010DD5ull;
+    auto& earlier = r.earlier_exception;
+    earlier.below_cut = true;
+    earlier.handler_unseen = true;
+    earlier.context_address = 0x3C2F5FE580ull;
+    earlier.handler_module_filename.clear();
+    earlier.handler_inferred_mod_name.clear();
+    earlier.handler_only_modules = { L"usvfs_x64.dll" };
+    auto uncut = r;
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.quick_answer.case_id == "earlier_exception" && r.quick_answer.suspect_file == L"Precision.dll" &&
+              r.quick_answer.likelihood == "medium",
+      "the first exception's module, as without a cut");
+    Require(!Contains(r.quick_answer.how_it_crashed, L"usvfs") && !Contains(r.summary_sentence, L"usvfs"),
+      "the module at the cut is not called the handler");
+
+    const auto details = [&](const AnalysisResult& of, std::wstring_view title) {
+      const auto item = std::find_if(of.evidence.begin(), of.evidence.end(), [&](const auto& e) { return e.title == title; });
+      Require(item != of.evidence.end(), "the evidence item");
+      return item->details;
+    };
+    const std::wstring_view first = en ? L"Crash while handling another exception" : L"다른 예외를 처리하던 중 난 크래시";
+    const std::wstring_view cut = en ? L"Call stack cut short" : L"콜스택이 중간에 끊김";
+    Require(Contains(details(r, first), L"0x3c2f5fe580") && Contains(details(r, first), en ? L"not visible" : L"보이지 않습니다"),
+      "where it was found, and that the frames between are missing");
+    Require(!Contains(details(r, first), en ? L"at frame" : L"번 프레임"), "no frame number: the frames are not all known");
+    // The handler can be below the cut: it faulted itself, and the cut came
+    // in the handling of that.
+    const std::wstring_view unseen = en ? L"the exception handler's among them" : L"예외 처리기 포함";
+    auto seen = uncut;
+    seen.earlier_exception.handler_unseen = false;
+    seen.earlier_exception.handler_module_filename = L"nvngx_dlssg.dll";
+    BuildEvidenceAndSummary(seen, lang);
+    Require(Contains(details(r, first), unseen), "the handler is not visible");
+    Require(Contains(details(seen, first), L"nvngx_dlssg.dll") && !Contains(details(seen, first), unseen),
+      "not said of a handler that is named");
+    const std::wstring_view found = en ? L"was found below it" : L"콜스택은 찾았습니다";
+    const std::wstring_view lost = en ? L"often the mod that started the call" : L"호출을 시작한 모드인 경우가 많음";
+    const std::wstring_view again = en ? L"cut short too" : L"그 콜스택도 중간에 끊겨서";
+    Require(Contains(details(r, cut), found) && !Contains(details(r, cut), lost) && !Contains(details(r, cut), again),
+      "the cut hides only the frames between");
+    auto twice = uncut;
+    twice.earlier_exception.callers_cut = true;
+    BuildEvidenceAndSummary(twice, lang);
+    Require(Contains(details(twice, cut), found) && Contains(details(twice, cut), again),
+      "unless the first exception's call stack is cut as well");
+
+    const auto temp = std::filesystem::temp_directory_path();
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(r, temp, L"stem", true);
+    Require(summary["exception"]["earlier_exception"]["below_cut"].get<bool>(), "the summary says so");
+
+    // Without a cut in between: the frame it was found at, and no key.
+    uncut.earlier_exception.below_cut = false;
+    BuildEvidenceAndSummary(uncut, lang);
+    Require(Contains(details(uncut, first), en ? L"at frame 10" : L"10번 프레임"), "the dispatcher's frame");
+    Require(Contains(details(uncut, cut), lost) && !Contains(details(uncut, cut), found), "a cut further down hides callers");
+    const auto uncutSummary = skydiag::dump_tool::BuildSummaryJson(uncut, temp, L"stem", true);
+    Require(!uncutSummary["exception"]["earlier_exception"].contains("below_cut"), "no key without a cut in between");
+  }
+}
+
 void TestCleanExitDropsIt()
 {
   // A validated clean exit names nothing (Analyzer.cpp clears the rest).
@@ -602,6 +674,7 @@ int main()
     { "QuickAnswerAndConclusion", TestQuickAnswerAndConclusion },
     { "TheHandlersModuleAsLead", TestTheHandlersModuleAsLead },
     { "SummaryJsonAndReport", TestSummaryJsonAndReport },
+    { "BelowACut", TestBelowACut },
     { "CleanExitDropsIt", TestCleanExitDropsIt },
     { "WalkEndingAtTheDispatcher", TestWalkEndingAtTheDispatcher },
     { "HookFrameworkPromotionKeepsTheHandlerBelow", TestHookFrameworkPromotionKeepsTheHandlerBelow },

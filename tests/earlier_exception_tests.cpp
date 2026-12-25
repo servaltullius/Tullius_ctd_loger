@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <map>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -315,6 +316,104 @@ void TestTheTopFrameIsNeverTheDispatcher()
   Require(!ee::FindEarliest(top, CrashMemory().Reader()), "frame 0 is not looked at");
 }
 
+bool InNtdll(std::uint64_t pc)
+{
+  return pc >= kNtdllBase && pc < kNtdllBase + 0x270000ull;
+}
+
+// The 2026-12-23 crash (Mod Organizer 2's usvfs_x64.dll on the handler's
+// side): the walk was cut at 0x3C2F5FD300, and further up lay the dispatch of
+// a read of 0x17FB6912000 at Precision.dll+0x3880b.
+void TestFindsADispatchTheWalkDidNotReach()
+{
+  constexpr std::uint64_t cut = 0x3C2F5FD300ull;
+  constexpr std::uint64_t context = 0x3C2F5FE580ull;
+  constexpr std::uint64_t stackEnd = 0x3C2F600000ull;
+  constexpr std::uint64_t dispatcher = kNtdllBase + 0x16A48Eull;
+  constexpr std::uint64_t fault = kPrecisionBase + 0x3880Bull;
+  FakeMemory mem;
+  mem.Fill(cut, stackEnd);
+  mem.Put64(context - 8u, dispatcher);
+  PutContext(mem, context, 0x0010005Fu, 0x3C2F5FF2C0ull, fault);
+  PutRecord(mem, context + 0x4F0u, 0xC0000005u, fault, { 0u, 0x17FB6912000ull });
+
+  const auto found = ee::FindDispatchAbove(cut, stackEnd, InNtdll, mem.Reader());
+  Require(found.has_value(), "the dispatch is found from the cut");
+  Require(found->pc == dispatcher, "with the dispatcher's frame");
+  Require(found->record.context_address == context, "the CONTEXT");
+  Require(found->record.record_address == context + 0x4F0u, "the record");
+  Require(found->record.code == 0xC0000005u && found->record.address == fault, "an access violation in Precision.dll");
+  Require(found->record.info.size() == 2u && found->record.info[1] == 0x17FB6912000ull, "and what it read");
+
+  Require(ee::FindDispatchAbove(context - 8u, stackEnd, InNtdll, mem.Reader()).has_value(), "right at the cut");
+  Require(!ee::FindDispatchAbove(context - 7u, stackEnd, InNtdll, mem.Reader()),
+    "the reported exception's own dispatch lies below the cut and is not looked at");
+  Require(!ee::FindDispatchAbove(cut, context, InNtdll, mem.Reader()), "nothing at the stack's end");
+  Require(!ee::FindDispatchAbove(cut, stackEnd, nullptr, mem.Reader()), "no way to tell a dispatcher");
+  Require(!ee::FindDispatchAbove(cut, stackEnd, InNtdll, nullptr), "no memory");
+  Require(!ee::FindDispatchAbove(~std::uint64_t{ 0 } - 3u, ~std::uint64_t{ 0 }, InNtdll, mem.Reader()),
+    "a corrupt stack pointer at the end of the address space");
+}
+
+// On any stack: a dispatch at or above the cut is found where it is, the
+// nearest one when there are more, and it is no dispatch when any one of the
+// things the kernel leaves is missing.
+void TestDispatchPropertiesOnAnyStack()
+{
+  std::mt19937_64 random(20261225u);
+  const auto below = [&](std::uint64_t limit) { return random() % limit; };
+  for (int round = 0; round < 400; ++round) {
+    const std::uint64_t base = 0x3C2F000000ull + 0x10000u * below(0x100u);
+    const std::uint64_t end = base + 0x3000u;
+    FakeMemory mem;
+    mem.Fill(base, end);
+    // What stacks are full of: addresses in ntdll and in a mod, small numbers.
+    for (int i = 0; i < 200; ++i) {
+      const std::uint64_t at = base + 8u * below(0x3000u / 8u);
+      const std::uint64_t kind = below(3u);
+      mem.Put64(at, kind == 0u ? kNtdllBase + below(0x260000u) : kind == 1u ? kPrecisionBase + below(0x100000u) : below(64u));
+    }
+    const std::uint64_t context = base + 0x100u + 16u * below(0x100u);
+    const std::uint64_t dispatcher = kNtdllBase + 1u + below(0x260000u);
+    const std::uint64_t fault = kPrecisionBase + below(0x100000u);
+    const std::uint32_t code = below(2u) == 0u ? 0xC0000005u : 0xC000001Du;
+    const std::uint64_t record = context + ee::kContextSize + 8u * below(0x40u);
+    const auto plant = [&](FakeMemory& where, std::uint64_t at, std::uint64_t recordAt) {
+      for (std::uint64_t a = at; a < recordAt + ee::kRecordSize; ++a) {
+        where.bytes[a] = 0u;
+      }
+      where.Put64(at - 8u, dispatcher);
+      PutContext(where, at, 0x0010005Fu, recordAt + 0x400u, fault);
+      PutRecord(where, recordAt, code, fault, { 0u, 0x10u });
+    };
+    plant(mem, context, record);
+    const std::uint64_t cut = base + 8u * below((context - 8u - base) / 8u + 1u);
+
+    const auto found = ee::FindDispatchAbove(cut, end, InNtdll, mem.Reader());
+    Require(found && found->pc == dispatcher && found->record.context_address == context &&
+              found->record.record_address == record && found->record.code == code && found->record.address == fault,
+      "found where it is, from any cut below it");
+    Require(!ee::FindDispatchAbove(context, end, InNtdll, mem.Reader()), "and not from above it");
+
+    auto two = mem;
+    plant(two, context + 0x1000u, record + 0x1000u);
+    const auto nearest = ee::FindDispatchAbove(cut, end, InNtdll, two.Reader());
+    Require(nearest && nearest->record.context_address == context, "the nearest of two");
+
+    auto broken = mem;
+    switch (below(7u)) {
+      case 0: broken.Put64(context - 8u, kPrecisionBase + 0x1000u); break;             // not ntdll's call
+      case 1: broken.Put32(context + ee::kContextFlagsOffset, 0x5Fu); break;           // not an x64 CONTEXT
+      case 2: broken.bytes[context + ee::kContextSegCsOffset] = 0x23u; break;          // not 64-bit user code
+      case 3: broken.Put64(context + ee::kContextRspOffset, context - 0x100u); break;  // a stack pointer below it
+      case 4: broken.Put64(context + ee::kContextRipOffset, fault + 1u); break;        // another place than the record's
+      case 5: broken.Put32(record, 0x80000003u); break;                                // a breakpoint
+      default: broken.Put32(record + ee::kRecordParameterCountOffset, 16u); break;     // no record
+    }
+    Require(!ee::FindDispatchAbove(cut, end, InNtdll, broken.Reader()), "nothing once one of its marks is gone");
+  }
+}
+
 void TestHandlerFrame()
 {
   const auto frames = CrashFrames();
@@ -456,6 +555,8 @@ int main()
     { "TheDeepestDispatcherWins", TestTheDeepestDispatcherWins },
     { "DispatcherAtTheEndOfTheWalk", TestDispatcherAtTheEndOfTheWalk },
     { "TheTopFrameIsNeverTheDispatcher", TestTheTopFrameIsNeverTheDispatcher },
+    { "FindsADispatchTheWalkDidNotReach", TestFindsADispatchTheWalkDidNotReach },
+    { "DispatchPropertiesOnAnyStack", TestDispatchPropertiesOnAnyStack },
     { "HandlerFrame", TestHandlerFrame },
     { "CodeNames", TestCodeNames },
     { "Descriptions", TestDescriptions },
