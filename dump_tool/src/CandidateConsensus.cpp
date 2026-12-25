@@ -44,6 +44,9 @@ struct CandidateRow
   // The index of the first signal that named it: equal candidates stay in the
   // order their signals came in.
   std::size_t first_signal = 0;
+  // The weight of the signal its DLL is from: a mod's folder can hold two,
+  // and the row names the one with the strongest signal.
+  std::uint32_t module_weight = 0;
 };
 
 bool RowHasFamily(const CandidateRow& row, std::string_view familyId)
@@ -518,8 +521,9 @@ std::vector<ActionableCandidate> BuildCandidateConsensus(const std::vector<Candi
     if (!identity.mod_name.empty()) {
       row.candidate.mod_name = identity.mod_name;
     }
-    if (!identity.module_filename.empty()) {
+    if (!identity.module_filename.empty() && signal.weight > row.module_weight) {
       row.candidate.module_filename = identity.module_filename;
+      row.module_weight = signal.weight;
     }
     if (!identity.detail.empty() && row.candidate.explanation.empty()) {
       row.candidate.explanation = identity.detail;
