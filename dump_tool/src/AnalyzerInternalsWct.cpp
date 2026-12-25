@@ -179,11 +179,12 @@ ChainLock ReadChainLock(const nlohmann::json& threads, std::uint32_t waiterTid)
 }
 
 // The thread's entry has only its own node and that node is blocked: WCT
-// found nothing it waits on.
+// found nothing it waits on. An entry whose chain the helper had no time to
+// read (ADR-0052) does not say that.
 bool IsBlockedWithoutWaitObject(const nlohmann::json& threads, std::uint32_t tid)
 {
   const auto* entry = FindThreadEntry(threads, tid);
-  if (!entry) {
+  if (!entry || !JsonValueOr(*entry, "chainRead", true)) {
     return false;
   }
   const auto nodesIt = entry->find("nodes");
@@ -253,6 +254,9 @@ WctFreezeSummary BuildWctFreezeSummaryFromObject(const nlohmann::json& j)
   const auto threadsIt = j.find("threads");
   if (threadsIt != j.end() && threadsIt->is_array()) {
     summary.threads = static_cast<int>(threadsIt->size());
+    summary.unread_chains = static_cast<int>(std::count_if(threadsIt->begin(), threadsIt->end(), [](const auto& t) {
+      return t.is_object() && !JsonValueOr(t, "chainRead", true) && !t.contains("error");
+    }));
     const auto waiter = FindLongestWaiter(*threadsIt);
     summary.longest_wait_tid = waiter.tid();
     summary.longest_wait_start_tick = waiter.wait_start_tick();

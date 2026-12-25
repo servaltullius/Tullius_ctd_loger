@@ -13,6 +13,7 @@
 //   no crash-during-loading advice for a snapshot there;
 // - L16: crash history shows UTF-8 module names as written.
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -1099,6 +1100,30 @@ void TestHistoryShowsUtf8ModuleNames()
   Require(shown, "the Korean module name is readable");
 }
 
+// The WCT summary says when a deadlock could have been missed (ADR-0052).
+void TestUnreadWaitChainsAreTold()
+{
+  for (const auto lang : { i18n::Language::kEnglish, i18n::Language::kKorean }) {
+    for (const bool unread : { false, true }) {
+      AnalysisResult r{};
+      r.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261224_150138_018.dmp";
+      r.has_wct = true;
+      r.wct_json_utf8 = std::string(R"({"capture":{"kind":"hang","secondsSinceHeartbeat":11.6,"thresholdSec":10},)") +
+        R"("threads":[{"tid":1,"isCycle":false,"nodes":[]},{"tid":2,"isCycle":false,"nodes":[])" +
+        (unread ? R"(,"chainRead":false)" : "") + "}]}";
+      BuildEvidenceAndSummary(r, lang);
+      const auto* told = lang == i18n::Language::kEnglish ? L"Wait chains not read, so as not to delay the dump: 1."
+                                                          : L"대기 중인 스레드 1개가 무엇을 기다리는지는 읽지 않았습니다";
+      const bool shown = std::any_of(
+        r.evidence.begin(), r.evidence.end(), [&](const auto& e) { return Contains(e.details, told); });
+      Require(shown == unread, "the threads whose wait chain was not read");
+      Require(
+        std::none_of(r.evidence.begin(), r.evidence.end(), [](const auto& e) { return Contains(e.details, L"., "); }),
+        "the sentence comes after the values");
+    }
+  }
+}
+
 // Text from the dump's WCT stream and from crash_history.json reaches the
 // evidence, summary and advice without a fixed buffer: swprintf_s ends the
 // process when the text does not fit.
@@ -1152,6 +1177,7 @@ int main()
     TestManualCaptureOfAStalledGame();
     TestManualWaitCycleOrder();
     TestHistoryShowsUtf8ModuleNames();
+    TestUnreadWaitChainsAreTold();
     TestLongDumpTextNeedsNoFixedBuffer();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

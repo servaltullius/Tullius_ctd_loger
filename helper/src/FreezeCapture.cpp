@@ -17,6 +17,7 @@
 #include "HelperLog.h"
 #include "PssSnapshot.h"
 #include "SkyrimDiagHelper/Config.h"
+#include "SkyrimDiagHelper/DumpWriter.h"
 #include "SkyrimDiagHelper/HangDetect.h"
 #include "SkyrimDiagHelper/ModalDialogProbe.h"
 #include "SkyrimDiagHelper/ProcessAttach.h"
@@ -72,9 +73,18 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
     return result;
   }
 
+  // What held the dump back, for the log (ADR-0052).
+  ULONGLONG stepStart = GetTickCount64();
+  const auto stepMs = [&stepStart] {
+    const ULONGLONG from = std::exchange(stepStart, GetTickCount64());
+    return std::to_wstring(stepStart - from);
+  };
+
   nlohmann::json wctJson;
   std::wstring wctErr;
-  if (!skydiag::helper::CaptureWct(proc.pid, &proc.shm->header.state_flags, wctJson, &wctErr, proc.crashEvent)) {
+  const auto mainTid = skydiag::helper::InferMainThreadIdFromSnapshot(proc.shm, proc.shmSize);
+  if (!skydiag::helper::CaptureWct(
+        proc.pid, mainTid.value_or(0u), &proc.shm->header.state_flags, wctJson, &wctErr, proc.crashEvent)) {
     if (yieldToCrash()) {
       return result;
     }
@@ -99,6 +109,13 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
 
   if (yieldToCrash()) {
     return result;
+  }
+  std::wstring steps = L"wait_chains_ms=" + stepMs();
+  if (const auto passes = wctJson.find("passes"); passes != wctJson.end()) {
+    const auto& first = passes->front();
+    steps += L" (threads=" + std::to_wstring(first.at("threads").size()) + L" read=" +
+      std::to_wstring(first.value("chains_read", 0u)) + L" not_read=" +
+      std::to_wstring(first.value("chains_not_read", 0u)) + L")";
   }
   if (request.captureModalDialogs) {
     // A main thread parked in a modal loop (e.g. a plugin's error MessageBox)
@@ -152,10 +169,12 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   if (yieldToCrash()) {
     return result;
   }
+  steps += L" windows_ms=" + stepMs();
   const std::string pluginScanJson = CollectPluginScanJson(proc, outBase);
   if (yieldToCrash()) {
     return result;
   }
+  steps += L" plugin_scan_ms=" + stepMs();
   result.dumpProfile = skydiag::helper::ResolveDumpProfile(cfg.dumpMode, request.profileKind, cfg.dumpAllModuleCode);
   auto pssSnapshot = TryCapturePssSnapshotForFreeze(cfg.enablePssSnapshotForFreeze, proc.process);
   if (yieldToCrash()) {
@@ -233,6 +252,8 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
     nullptr,
     &result.writeError);
   ReleasePssSnapshotForFreeze(proc.process, pssSnapshot.snapshotHandle);
+  steps += L" dump_ms=" + stepMs();
+  AppendLogLine(outBase, std::wstring(request.logName) + L" capture steps: " + steps);
   if (!result.dumpWritten) {
     // Only aggregate wait data belongs in a durable failure record. The
     // captured wait chains may include private window or object names.
