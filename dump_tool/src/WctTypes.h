@@ -99,6 +99,9 @@ struct WctFreezeSummary
   bool has = false;
   std::uint32_t capture_passes = 0;
   int threads = 0;
+  // Threads that could wait on a lock, but whose chain the helper had no time
+  // to read (ADR-0052). Not those WCT gave an error for: most had just ended.
+  int unread_chains = 0;
   int cycles = 0;
   bool cycle_consensus = false;
   bool transient_cycle = false;

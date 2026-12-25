@@ -1314,6 +1314,11 @@ if(WIN32)
   # Opens a MessageBox; a stuck one must fail the run, not hold the CI job.
   set_tests_properties(skydiag_helper_hang_runtime_tests PROPERTIES TIMEOUT 300)
 
+  # The wait-chain capture of real child processes, one with 3,000 threads.
+  add_executable(skydiag_wct_capture_tests wct_capture_tests.cpp)
+  target_link_libraries(skydiag_wct_capture_tests PRIVATE skydiag_helper_runtime_test_support synchronization)
+  add_test(NAME skydiag_wct_capture_tests COMMAND skydiag_wct_capture_tests)
+
   # Real MiniDumpWriteDump of the test process with crash contexts whose
   # registers point at unmapped memory (bad function-pointer calls).
   add_executable(skydiag_crash_dump_context_tests
