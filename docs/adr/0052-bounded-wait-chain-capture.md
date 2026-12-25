@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-25)
+Accepted (2026-12-25). critical section의 주인을 찾는 방법은 ADR-0053이 바꾸었다.
 
 ## Context
 
@@ -47,7 +47,7 @@ Windows는 기다리는 스레드가 부른 시스템 호출의 번호와 첫 �
 - 잠금을 기다릴 수 있는 스레드가 아주 많으면 메인 스레드와 관계없는 교착이 나오지 않을 수 있다. 이때는 그 사실을 근거에 적는다.
 - 첫 표본에 없다가 두 번째 표본에서 처음 생긴 순환 대기는 기록하지 않는다. 전에는 "한 번만 관측된 순환 대기"로 적고 판정에서는 뺐다.
 - `NtQuerySystemInformation`의 대기 시각, 문맥 전환 수, 대기 이유는 Microsoft가 문서에 이름을 적지 않은 필드다. 구조체의 크기와 문서에 있는 필드의 위치를 컴파일할 때 확인한다.
-- Windows Server 2025(26100.34034)의 `GetThreadWaitChain`은 critical section의 주인을 알려 주지 않는다. 조사는 제시간에 끝나고 뮤텍스 교착은 찾지만, critical section 교착은 찾지 못한다. Windows의 답이 그런 것이므로 이 변경 전에도 같다. 이 Windows에서 `skydiag_wct_capture_tests`는 그 이유를 말하며 실패한다. Windows 11 24H2도 빌드 번호가 26100이지만 재 보지 않았다.
+- Windows Server 2025(26100.34034)의 `GetThreadWaitChain`은 critical section의 주인을 알려 주지 않는다. 조사는 제시간에 끝나고 뮤텍스 교착은 찾지만, critical section 교착은 찾지 못한다. Windows의 답이 그런 것이므로 이 변경 전에도 같다. ADR-0053이 이것을 고쳤다.
 - `ThreadLastSystemCall`과 핸들 목록(`ProcessHandleInformation`)도 문서에 없다. Windows가 답하지 않으면 그 스레드를 조사 대상으로 남긴다. 그러면 처음에 만든 방식처럼 시간 안에서만 읽고, 남은 수를 근거에 적는다. 호출의 첫 인자가 critical section을 가리키지 않는 Windows는 Helper가 거리를 잴 때 드러난다. 그 밖에 뜻이 바뀐 답은 알아챌 수 없으므로, 메인 스레드의 사슬은 이 판정과 관계없이 읽는다.
 
 ## Verification

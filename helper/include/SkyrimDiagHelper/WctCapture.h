@@ -35,11 +35,13 @@ struct WctCaptureLimits
 };
 
 // Two samples of what every thread of the process does and waits on. The state
-// of a thread comes from the system's thread list. GetThreadWaitChain, which
-// takes a list of every thread in the system per call, is asked only about
-// threads that can wait on a lock: mainTid first (0: not known) with the
-// threads its chain names, however long those take, then the others while the
-// limits allow. A chain not read is marked "chainRead": false.
+// of a thread comes from the system's thread list, and the owner of a critical
+// section a thread waits on from the section (ADR-0053). GetThreadWaitChain,
+// which takes a list of every thread in the system per call, is asked only
+// about threads that can wait on another lock: mainTid first (0: not known)
+// with the threads its chain names, however long those take, then the others
+// while the limits allow. A chain not read to its end is marked
+// "chainRead": false.
 bool CaptureWct(
   std::uint32_t pid,
   std::uint32_t mainTid,
