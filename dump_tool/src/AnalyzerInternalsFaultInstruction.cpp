@@ -18,16 +18,16 @@
 
 namespace skydiag::dump_tool::internal {
 
+using stackwalk_internal::MemoryStateAt;
 using stackwalk_internal::MinidumpMemoryView;
 
 namespace {
 
 constexpr std::uint32_t kExceptionAccessViolation = 0xC0000005u;
 
-// The dump's memory-info stream entry for `address` (MiniDumpWithFullMemoryInfo
-// lists free regions too): freed / reserved / not_executable / executable, or
-// empty when the stream is missing or does not cover it.
-std::string MemoryStateAt(void* dumpBase, std::uint64_t dumpSize, std::uint64_t address)
+}  // namespace
+
+std::string stackwalk_internal::MemoryStateAt(void* dumpBase, std::uint64_t dumpSize, std::uint64_t address)
 {
   void* ptr = nullptr;
   ULONG size = 0;
@@ -61,8 +61,6 @@ std::string MemoryStateAt(void* dumpBase, std::uint64_t dumpSize, std::uint64_t 
   }
   return {};
 }
-
-}  // namespace
 
 FaultInstructionInfo ProbeFaultInstruction(
   void* dumpBase,

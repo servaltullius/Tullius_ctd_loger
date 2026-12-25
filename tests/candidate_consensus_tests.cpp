@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -158,6 +159,38 @@ void TestRepresentativeNamePrefersDllFilenameOverModFolderName()
   assert(candidates[0].display_name == L"paragon-perks.dll");
   assert(candidates[0].primary_identifier == L"paragon-perks.dll");
   assert(candidates[0].secondary_label == L"Faction Ranks");
+}
+
+// A mod's folder can hold two DLLs that are both suspects (2026-12-24: the
+// first, Precision.dll, scored 36, and the row named the other one, which
+// scored 12). The row names the DLL of its strongest signal, the first of
+// them when they are equal, whatever comes after it.
+void TestRowNamesTheDllOfItsStrongestSignal()
+{
+  std::mt19937 random(20261225u);
+  const auto below = [&](std::uint32_t limit) { return static_cast<std::uint32_t>(random() % limit); };
+  const char* const families[] = { "actionable_stack", "crash_logger_frame", "first_chance_context" };
+  for (int round = 0; round < 500; ++round) {
+    std::vector<CandidateSignal> signals;
+    std::wstring wanted;
+    std::uint32_t strongest = 0;
+    const std::uint32_t count = 2u + below(5u);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      // The first alone is enough for a candidate of its own.
+      const std::uint32_t weight = i == 0u ? 5u : 1u + below(8u);
+      const bool named = i == 0u || below(4u) != 0u;
+      const std::wstring file = named ? L"part" + std::to_wstring(i) + L".dll" : L"";
+      signals.push_back(MakeSignal(
+        i == 0u ? "actionable_stack" : families[below(3u)], L"two-dlls", L"Two DLLs", weight, L"", L"Two DLLs", file));
+      if (named && weight > strongest) {
+        strongest = weight;
+        wanted = file;
+      }
+    }
+    const auto candidates = BuildCandidateConsensus(signals, Language::kEnglish);
+    assert(candidates.size() == 1u);
+    assert(candidates[0].module_filename == wanted && "the DLL of the strongest signal");
+  }
 }
 
 void TestStrongStackOnlyBecomesMediumRelated()
@@ -991,6 +1024,7 @@ int main()
   TestSecondaryObjectRefCanStillCrossValidate();
   TestRepresentativeNamePrefersPluginFilenameOverFriendlyLabel();
   TestRepresentativeNamePrefersDllFilenameOverModFolderName();
+  TestRowNamesTheDllOfItsStrongestSignal();
   TestStrongStackOnlyBecomesMediumRelated();
   TestHangThreadGroupCorroboratesWeakMainStack();
   TestModalDialogOwnerAloneStaysMediumRelated();

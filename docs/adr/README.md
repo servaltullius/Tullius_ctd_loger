@@ -53,3 +53,4 @@ ADR index:
 - `0048-capture-identity-and-reuse.md`
 - `0049-memory-set-aside-for-captures.md`
 - `0050-walk-on-through-hook-code-and-name-console-commands.md`
+- `0051-earlier-exception-below-a-cut.md`

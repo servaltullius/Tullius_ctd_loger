@@ -2,8 +2,10 @@
 #include <DbgHelp.h>
 #include <Psapi.h>
 #include <intrin.h>
+#include <process.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +15,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -20,6 +23,7 @@
 #include "AnalyzerInternals.h"
 #include "AnalyzerInternalsStackwalkPriv.h"
 #include "AnalyzerPipeline.h"
+#include "EarlierException.h"
 #include "HangCaptureInternal.h"
 #include "HelperLog.h"
 #include "HelperRuntimeTestUtils.h"
@@ -78,6 +82,15 @@ bool g_nestedDumpWritten = false;
 DWORD g_nestedThreadId = 0;
 skydiag::SharedLayout* g_gameStream = nullptr;
 
+// What the helper asks of a crash dump with DumpMode=0, 1 and 2, as far as a
+// stack walk can tell. Only the default has the list of the memory.
+constexpr MINIDUMP_TYPE kMiniDump = MiniDumpNormal;
+constexpr auto kDefaultDump =
+  static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules | MiniDumpWithFullMemoryInfo);
+constexpr auto kFullDump =
+  static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules | MiniDumpWithFullMemory);
+MINIDUMP_TYPE g_nestedDumpType = kDefaultDump;
+
 LONG WriteNestedDump(EXCEPTION_POINTERS* ep, DWORD threadId = GetCurrentThreadId())
 {
   const HANDLE file =
@@ -91,7 +104,7 @@ LONG WriteNestedDump(EXCEPTION_POINTERS* ep, DWORD threadId = GetCurrentThreadId
       static_cast<ULONG>(sizeof(skydiag::SharedLayout)), g_gameStream};
     MINIDUMP_USER_STREAM_INFORMATION streams{1u, &blackbox};
     g_nestedDumpWritten = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
-                            static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &info,
+                            g_nestedDumpType, &info,
                             g_gameStream ? &streams : nullptr, nullptr) != FALSE;
     CloseHandle(file);
   }
@@ -107,13 +120,124 @@ __declspec(noinline) void RaiseInsideHandler()
   }
 }
 
+// Code the walk cannot get through, between the handler and what it calls, as
+// a trampoline on a Windows function is (2026-12-23: the one Mod Organizer 2's
+// usvfs_x64.dll puts there). The same bytes in three places stop the walk for
+// its three reasons.
+using CallThrough = void (*)(void (*callee)());
+#pragma section("hookcode", read, execute)
+__declspec(allocate("hookcode")) extern const std::array<std::uint8_t, 11> g_callThroughInModule = {
+  0x48, 0x83, 0xEC, 0x28,  // sub rsp, 28h
+  0xFF, 0xD1,              // call rcx
+  0x48, 0x83, 0xC4, 0x28,  // add rsp, 28h
+  0xC3,                    // ret
+};
+std::array<std::uint8_t, 11> g_callThroughInData{};
+CallThrough g_callThrough = nullptr;  // null: the handler calls directly
+// What the handler does, through that code; null: it faults itself, without
+// any in between. The dump is written in the end.
+void (*g_inHandler)() = &RaiseInsideHandler;
+constexpr std::uintptr_t kSecondFaultAddress = 0x18;
+void* g_noCode = nullptr;  // a page that cannot be run
+
+__declspec(noinline) void CallFromHandler(void (*callee)())
+{
+  if (g_callThrough) {
+    g_callThrough(callee);
+  } else {
+    callee();
+  }
+  g_sink.fetch_add(17);
+}
+
+__declspec(noinline) int ReadThroughBadPointer(volatile int* p);
+
+__declspec(noinline) void FaultInsideHandler()
+{
+  __try {
+    ReadThroughBadPointer(reinterpret_cast<volatile int*>(kSecondFaultAddress));
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_sink.fetch_add(19);
+  }
+}
+
+// What a handler's frames can hold from before the exception: return addresses
+// of calls that are over. Unwound from where they lie now, they come to values
+// that no call returns to.
+constexpr std::size_t kBigFrame = 0x3000;
+constexpr DWORD64 kNeverMapped = 0x7FFFFFFF8000u;  // above all memory a program can have: a dump tells nothing of it
+void* g_staleAddress = nullptr;
+std::uint64_t g_staleUnwindsBy = 0;  // from right after it to the caller's stack pointer
+const volatile std::uint64_t* g_noCallers = nullptr;  // two such values below the first exception
+int g_staleAddresses = 0;
+
+__declspec(noinline) void KeepReturnAddress()
+{
+  g_staleAddress = _ReturnAddress();
+}
+
+__declspec(noinline) void CallFromABigFrame()
+{
+  volatile std::uint8_t buffer[kBigFrame];
+  buffer[0] = 1;
+  KeepReturnAddress();
+  g_sink.fetch_add(buffer[0]);
+}
+
+void PrepareStaleAddress()
+{
+  CallFromABigFrame();
+  const auto pc = reinterpret_cast<DWORD64>(g_staleAddress);
+  std::vector<std::uint64_t> stack(2u * kBigFrame / sizeof(std::uint64_t));
+  CONTEXT context{};
+  context.Rip = pc;
+  context.Rsp = reinterpret_cast<DWORD64>(stack.data());
+  DWORD64 base = 0;
+  auto* const entry = RtlLookupFunctionEntry(pc, &base, nullptr);
+  Require(entry != nullptr, "the big frame has unwind data");
+  void* handlerData = nullptr;
+  DWORD64 frame = 0;
+  RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, pc, entry, &context, &handlerData, &frame, nullptr);
+  g_staleUnwindsBy = context.Rsp - reinterpret_cast<DWORD64>(stack.data());
+}
+
+#pragma warning(suppress : 6262)  // the size is the point
+__declspec(noinline) void HandleBelowStaleAddresses(const CONTEXT& dispatched, void (*handle)())
+{
+  std::uint64_t buffer[(kBigFrame + 0x1000) / sizeof(std::uint64_t)]{};
+  const auto leave = [&](const volatile void* value) {
+    const auto at = reinterpret_cast<std::uint64_t>(value) - g_staleUnwindsBy - reinterpret_cast<std::uint64_t>(buffer);
+    if (value != nullptr && at < sizeof(buffer)) {
+      buffer[at / sizeof(std::uint64_t)] = reinterpret_cast<std::uint64_t>(g_staleAddress);
+      ++g_staleAddresses;
+    }
+  };
+  g_staleAddresses = 0;
+  leave(&dispatched.P2Home);  // kNeverMapped, in the CONTEXT itself
+  leave(g_noCallers);
+  leave(g_noCallers ? g_noCallers + 1 : nullptr);
+  handle();
+  g_sink.fetch_add(static_cast<int>(buffer[0]));
+}
+
+__declspec(noinline) void CallInHandler()
+{
+  CallFromHandler(g_inHandler);
+  g_sink.fetch_add(31);
+}
+
 LONG CALLBACK FirstSeeingHandler(EXCEPTION_POINTERS* ep)
 {
   const auto* record = ep->ExceptionRecord;
   if (GetCurrentThreadId() == g_nestedThreadId && !g_nestedDumpWritten &&
-      record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2u &&
-      record->ExceptionInformation[1] == kNestedFaultAddress) {
-    RaiseInsideHandler();
+      record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2u) {
+    const auto address = record->ExceptionInformation[1];
+    if (address == kNestedFaultAddress || (g_noCode && address == reinterpret_cast<std::uintptr_t>(g_noCode))) {
+      ep->ContextRecord->P2Home = kNeverMapped;
+      HandleBelowStaleAddresses(*ep->ContextRecord, g_inHandler ? &CallInHandler : &FaultInsideHandler);
+    } else if (address == kSecondFaultAddress) {
+      CallFromHandler(&RaiseInsideHandler);
+    }
   }
   return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -190,12 +314,118 @@ __declspec(noinline) bool FaultUnderTheDumpingHandler()
 
 __declspec(noinline) bool FaultUnderTheHandler()
 {
+  // A number, and the address of data (what comes before it is no call).
+  volatile std::uint64_t noCallers[4] = { 1u, 0u, 0u, 0u };
+  noCallers[1] = reinterpret_cast<std::uint64_t>(noCallers + 4);
+  g_noCallers = noCallers;
   __try {
     ReadThroughBadPointer(reinterpret_cast<volatile int*>(kNestedFaultAddress));
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return true;
   }
   return false;
+}
+
+// The first exception is a call to an address that is no function.
+__declspec(noinline) bool CallWhatIsNoFunction()
+{
+  __try {
+    reinterpret_cast<void (*)()>(reinterpret_cast<std::uintptr_t>(g_noCode))();
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return true;
+  }
+  return false;
+}
+
+// The first exception's own callers are behind such code too.
+__declspec(noinline) bool FaultBelowAnotherCut()
+{
+  CallFromHandler([] { (void)FaultUnderTheHandler(); });
+  return true;
+}
+
+// A crash above the remains of an exception that was handled: its CONTEXT and
+// record lie in the unwritten buffer of a function that is still running.
+constexpr std::uintptr_t kHandledFaultAddress = 0x30;
+bool g_leftoverSeen = false;
+
+// Where they lie from buffer on; 0 when they are gone.
+std::uint64_t FindLeftover(std::uint64_t buffer, std::size_t size)
+{
+  MODULEINFO ntdll{};
+  if (GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(L"ntdll.dll"), &ntdll, sizeof(ntdll)) == 0) {
+    return 0;
+  }
+  const auto base = reinterpret_cast<std::uint64_t>(ntdll.lpBaseOfDll);
+  const auto left = skydiag::dump_tool::earlier_exception::FindDispatchAbove(
+    buffer, buffer + size, [&](std::uint64_t pc) { return pc >= base && pc < base + ntdll.SizeOfImage; },
+    [](std::uint64_t address, void* out, std::size_t bytes) {
+      std::memcpy(out, reinterpret_cast<const void*>(address), bytes);
+      return true;
+    });
+  g_leftoverSeen = left && left->record.info.size() == 2u && left->record.info[1] == kHandledFaultAddress;
+  return g_leftoverSeen ? left->record.context_address : 0u;
+}
+
+#pragma warning(suppress : 6262)  // the size is the point
+__declspec(noinline) void RunWithABigBuffer()
+{
+  std::uint8_t buffer[kBigFrame];  // left as it is
+  (void)FindLeftover(reinterpret_cast<std::uint64_t>(buffer), sizeof(buffer));
+  CallFromHandler(&RaiseInsideHandler);
+  g_sink.fetch_add(buffer[0]);
+}
+
+// The same, called by the code that cannot be walked: the last function that
+// is still seen has the buffer.
+#pragma warning(suppress : 6262)  // the size is the point
+__declspec(noinline) void RaiseUnderABigBuffer()
+{
+  std::uint8_t buffer[kBigFrame];  // left as it is
+  (void)FindLeftover(reinterpret_cast<std::uint64_t>(buffer), sizeof(buffer));
+  RaiseInsideHandler();
+  g_sink.fetch_add(buffer[0]);
+}
+
+// The same with the buffer in the frame of the code that cannot be walked,
+// and what called the handler back then written over. Nothing tells that the
+// exception is over, but nothing tells that it is not either: the pointer to a
+// function right below the dispatcher unwinds to it, but no call returns there.
+__declspec(noinline) void RaiseInABigHookFrame()
+{
+  const auto frame = reinterpret_cast<std::uint64_t>(_AddressOfReturnAddress()) + 8u;
+  if (const auto context = FindLeftover(frame, kBigFrame)) {
+    std::memset(reinterpret_cast<void*>(frame), 0, static_cast<std::size_t>(context - 8u - frame));
+    *reinterpret_cast<std::uint64_t*>(context - 16u) = reinterpret_cast<std::uint64_t>(&RaiseInsideHandler);
+  }
+  RaiseInsideHandler();
+}
+
+CallThrough g_hookPageCall = nullptr;
+CallThrough g_bigFrameCall = nullptr;
+enum class LeftoverIn { kBuffer, kBufferBelowACut, kLastSeenBuffer, kHookFrame };
+LeftoverIn g_leftoverIn = LeftoverIn::kBuffer;
+
+__declspec(noinline) bool CrashOverALeftoverDispatch()
+{
+  __try {
+    ReadThroughBadPointer(reinterpret_cast<volatile int*>(kHandledFaultAddress));
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_sink.fetch_add(23);
+  }
+  switch (g_leftoverIn) {
+    case LeftoverIn::kBuffer: RunWithABigBuffer(); break;
+    case LeftoverIn::kBufferBelowACut: g_hookPageCall(&RunWithABigBuffer); break;
+    case LeftoverIn::kLastSeenBuffer: CallFromHandler(&RaiseUnderABigBuffer); break;
+    case LeftoverIn::kHookFrame: g_bigFrameCall(&RaiseInABigHookFrame); break;
+  }
+  return true;
+}
+
+__declspec(noinline) void CrashOverALeftoverInHandler()
+{
+  (void)CrashOverALeftoverDispatch();
+  g_sink.fetch_add(29);
 }
 
 // ADR-0050: a mod's hook in the middle of HookedFunction. The hooked place
@@ -825,11 +1055,14 @@ void TestFindThreadsWithNearStackModulePrefersMatchingPathOverSystemCopy()
   Require(sysExplicit.empty(), "explicit System32 path must not match proxy addresses");
 }
 
-void TestEarlierExceptionFromARealDispatch()
+// Runs crash with FirstSeeingHandler in place and analyzes the dump written
+// under it.
+skydiag::dump_tool::AnalysisResult AnalyzeNestedCrash(bool (*crash)())
 {
   const auto outBase = MakeTempDir(L"skydiag_earlier_exception_e2e");
   g_nestedDumpPath = outBase / L"SkyrimDiag_Crash_20261128_100235_374.dmp";
   g_nestedDumpWritten = false;
+  g_noCallers = nullptr;
   g_nestedThreadId = GetCurrentThreadId();
   // The test executable simulates a game dispatch. Supply the same
   // validated game stream as the parked-thread tests above.
@@ -837,16 +1070,12 @@ void TestEarlierExceptionFromARealDispatch()
   g_gameStream = game.get();
   const PVOID handler = AddVectoredExceptionHandler(1, FirstSeeingHandler);
   Require(handler != nullptr, "AddVectoredExceptionHandler failed");
-  const bool caught = FaultUnderTheHandler();
+  const bool caught = crash();
   g_gameStream = nullptr;
   RemoveVectoredExceptionHandler(handler);
   g_nestedThreadId = 0;
   Require(caught, "the access violation reaches its own __except after the handler");
-  Require(g_nestedDumpWritten, "the dump was written from inside the handler");
-
-  wchar_t exePath[MAX_PATH]{};
-  Require(GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0, "GetModuleFileNameW failed");
-  const std::wstring exeName = std::filesystem::path(exePath).filename().wstring();
+  Require(g_nestedDumpWritten, "the dump was written");
 
   skydiag::dump_tool::AnalyzeOptions opt{};
   opt.language = skydiag::dump_tool::i18n::Language::kEnglish;
@@ -856,8 +1085,22 @@ void TestEarlierExceptionFromARealDispatch()
   std::wstring err;
   Require(skydiag::dump_tool::AnalyzeDump(g_nestedDumpPath.wstring(), outBase.wstring(), opt, result, &err),
     "AnalyzeDump failed on the nested exception dump");
+  Require(result.exc_code == kNestedRaisedCode, "the reported exception is the one raised last");
+  std::filesystem::remove_all(outBase);
+  return result;
+}
 
-  Require(result.exc_code == kNestedRaisedCode, "the reported exception is the one raised in the handler");
+std::wstring OwnFileName()
+{
+  wchar_t exePath[MAX_PATH]{};
+  Require(GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0, "GetModuleFileNameW failed");
+  return std::filesystem::path(exePath).filename().wstring();
+}
+
+void TestEarlierExceptionFromARealDispatch()
+{
+  const std::wstring exeName = OwnFileName();
+  const auto result = AnalyzeNestedCrash(&FaultUnderTheHandler);
   const auto& earlier = result.earlier_exception;
   Require(earlier.detected, "the access violation being handled is found on the stack");
   Require(earlier.code == EXCEPTION_ACCESS_VIOLATION, "an access violation");
@@ -876,8 +1119,177 @@ void TestEarlierExceptionFromARealDispatch()
   Require(!earlier.frames.empty() && earlier.frames[0].find(L"ReadThroughBadPointer") != std::wstring::npos,
     "its own call stack starts where it faulted");
   Require(earlier.handler_only_modules.empty(), "the handler's module is also below the dispatcher");
+  Require(!earlier.below_cut && result.stackwalk_truncation.empty(), "the walk came to it by itself");
+}
 
-  std::filesystem::remove_all(outBase);
+// ADR-0051: the walk from the reported exception ends in code it cannot get
+// through, above the dispatcher. The first exception is still named, from
+// what the kernel left on the stack, and nothing is said of the frames
+// between that the walk did not see.
+void CheckEarlierExceptionBelowACut(CallThrough through, const char* reason)
+{
+  struct Case
+  {
+    const char* name;
+    void (*in_handler)();
+    bool (*crash)();
+  };
+  constexpr Case kCases[] = {
+    { "", &RaiseInsideHandler, &FaultUnderTheHandler },
+    { ", the handler faulting once itself", &FaultInsideHandler, &FaultUnderTheHandler },
+    { ", the handler faulting itself", nullptr, &FaultUnderTheHandler },
+    { ", an exception handled in the handler before", &CrashOverALeftoverInHandler, &FaultUnderTheHandler },
+    { ", the first exception's callers cut off too", &RaiseInsideHandler, &FaultBelowAnotherCut },
+  };
+  const std::wstring exeName = OwnFileName();
+  for (const auto& c : kCases) {
+    g_callThrough = through;
+    g_inHandler = c.in_handler;
+    g_leftoverIn = LeftoverIn::kBuffer;
+    g_leftoverSeen = false;
+    const auto result = AnalyzeNestedCrash(c.crash);
+    g_callThrough = nullptr;
+    g_inHandler = &RaiseInsideHandler;
+
+    const std::string what =
+      std::string(reason) + c.name + ", dump type " + std::to_string(g_nestedDumpType) + ": ";
+    const auto require = [&](bool condition, const char* message) { Require(condition, (what + message).c_str()); };
+    require(g_staleAddresses == 3, "the stale return addresses are there");
+    require(g_leftoverSeen == (c.in_handler == &CrashOverALeftoverInHandler), "what a handled exception left");
+    require(result.stackwalk_truncation == reason && !result.stackwalk_reached_thread_start, "the walk is cut");
+    require(FindFrame(result.stackwalk_primary_frames, L"RaiseInsideHandler") < result.stackwalk_primary_frames.size() &&
+              FindFrame(result.stackwalk_primary_frames, L"CallFromHandler") == result.stackwalk_primary_frames.size(),
+      "and shown as far as it came");
+    const auto& earlier = result.earlier_exception;
+    require(earlier.detected && earlier.below_cut, "the first exception is found below the cut");
+    require(earlier.code == EXCEPTION_ACCESS_VIOLATION && earlier.info.size() == 2u && earlier.info[0] == 0u &&
+              earlier.info[1] == kNestedFaultAddress,
+      "the first one, a read of 0x10");
+    require(_wcsicmp(earlier.module_filename.c_str(), exeName.c_str()) == 0, "in this test's own module");
+    require(!earlier.frames.empty() && earlier.frames[0].find(L"ReadThroughBadPointer") != std::wstring::npos &&
+              FindFrame(earlier.frames, L"FaultUnderTheHandler") < earlier.frames.size(),
+      "with its own call stack");
+    require(earlier.callers_cut == (c.crash == &FaultBelowAnotherCut), "and whether that is cut");
+    require(earlier.handler_unseen == (c.in_handler != nullptr) && earlier.handler_module_filename.empty() == earlier.handler_unseen,
+      "the handler is named when it was seen");
+    require(!result.suspects.empty() && result.suspects[0].reason.find(L"exception being handled") != std::wstring::npos,
+      "the suspects come from its call stack");
+  }
+}
+
+// The first exception came at an address in no module, so the walk from its
+// dispatcher has no frame after that.
+void CheckEarlierExceptionOutsideModulesBelowACut(CallThrough through, const char* reason)
+{
+  g_noCode = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  Require(g_noCode != nullptr, "a page without code");
+  const auto address = reinterpret_cast<std::uint64_t>(g_noCode);
+  g_callThrough = through;
+  const auto result = AnalyzeNestedCrash(&CallWhatIsNoFunction);
+  g_callThrough = nullptr;
+  VirtualFree(g_noCode, 0, MEM_RELEASE);
+  g_noCode = nullptr;
+
+  const auto require = [&](bool condition, const char* message) {
+    Require(condition, (std::string(reason) + ", a call to no function: " + message).c_str());
+  };
+  require(result.stackwalk_truncation == reason, "the walk is cut");
+  const auto& earlier = result.earlier_exception;
+  require(earlier.detected && earlier.below_cut, "the first exception is found below the cut");
+  require(earlier.code == EXCEPTION_ACCESS_VIOLATION && earlier.address == address && earlier.info.size() == 2u &&
+            earlier.info[0] == 8u && earlier.info[1] == address,
+    "the call to that address");
+  require(earlier.module_filename.empty() && earlier.frames.size() == 1u, "which is in no module");
+  require(earlier.callers_cut, "and hides its caller");
+}
+
+// An exception that was handled long ago is not the first one of a crash, even
+// when its CONTEXT and record are still where nobody has written.
+void CheckLeftoverDispatchIsNoEarlierException(CallThrough through)
+{
+  for (const auto in :
+    { LeftoverIn::kBuffer, LeftoverIn::kBufferBelowACut, LeftoverIn::kLastSeenBuffer, LeftoverIn::kHookFrame }) {
+    g_callThrough = through;
+    g_leftoverIn = in;
+    g_leftoverSeen = false;
+    const auto result = AnalyzeNestedCrash(&CrashOverALeftoverDispatch);
+    g_callThrough = nullptr;
+    const std::string what =
+      "leftover " + std::to_string(static_cast<int>(in)) + ", dump type " + std::to_string(g_nestedDumpType) + ", " +
+      result.stackwalk_truncation + ": ";
+    Require(g_leftoverSeen, (what + "what the handled exception left is still on the stack").c_str());
+    Require(!result.stackwalk_truncation.empty(), (what + "the walk is cut above it").c_str());
+    Require(!result.earlier_exception.detected, (what + "a dispatch that is over is no earlier exception").c_str());
+  }
+}
+
+// asGame: this program runs as SkyrimSE.exe, whose code is never read from
+// the file.
+void TestEarlierExceptionBelowACut(bool asGame)
+{
+  auto* page = static_cast<std::uint8_t*>(
+    VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  Require(page != nullptr, "a page for the code");
+  DWORD before = 0;
+  Require(VirtualProtect(g_callThroughInData.data(), g_callThroughInData.size(), PAGE_EXECUTE_READWRITE, &before) != 0,
+    "code that runs in the data section");
+  std::memcpy(page, g_callThroughInModule.data(), g_callThroughInModule.size());
+  g_callThroughInData = g_callThroughInModule;
+  static_assert(kBigFrame == 0x3000);
+  PrepareStaleAddress();
+  constexpr std::array<std::uint8_t, 17> kBigFrameCall = {
+    0x48, 0x81, 0xEC, 0x28, 0x30, 0x00, 0x00,  // sub rsp, 3028h
+    0xFF, 0xD1,                                // call rcx
+    0x48, 0x81, 0xC4, 0x28, 0x30, 0x00, 0x00,  // add rsp, 3028h
+    0xC3,                                      // ret
+  };
+  std::memcpy(page + 0x100, kBigFrameCall.data(), kBigFrameCall.size());
+  FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+
+  const auto at = [](const std::uint8_t* code) {
+    return reinterpret_cast<CallThrough>(reinterpret_cast<std::uintptr_t>(code));
+  };
+  g_hookPageCall = at(page);
+  g_bigFrameCall = at(page + 0x100);
+  const std::pair<CallThrough, const char*> cuts[] = {
+    { at(page), "outside_modules" },
+    { at(g_callThroughInModule.data()), "no_unwind_info" },
+    { at(g_callThroughInData.data()), "non_code_address" },
+  };
+  if (!asGame) {
+    for (const auto& [through, reason] : cuts) {
+      CheckEarlierExceptionBelowACut(through, reason);
+      CheckEarlierExceptionOutsideModulesBelowACut(through, reason);
+      CheckLeftoverDispatchIsNoEarlierException(through);
+    }
+    for (const auto type : { kFullDump, kMiniDump }) {
+      g_nestedDumpType = type;
+      CheckEarlierExceptionBelowACut(at(page), "outside_modules");
+      CheckLeftoverDispatchIsNoEarlierException(at(page));
+    }
+  }
+  if (asGame) {
+    g_nestedDumpType = kMiniDump;
+    CheckLeftoverDispatchIsNoEarlierException(at(page));
+  }
+  g_nestedDumpType = kDefaultDump;
+  g_hookPageCall = nullptr;
+  g_bigFrameCall = nullptr;
+
+  VirtualProtect(g_callThroughInData.data(), g_callThroughInData.size(), before, &before);
+  VirtualFree(page, 0, MEM_RELEASE);
+}
+
+// The same in the game: a small dump does not have its code, so nothing tells
+// which of its addresses a call returns to.
+void TestLeftoverDispatchInTheGame()
+{
+  wchar_t self[MAX_PATH]{};
+  const DWORD length = GetModuleFileNameW(nullptr, self, MAX_PATH);
+  Require(length != 0 && length < MAX_PATH, "this program's path");
+  const auto game = MakeTempDir(L"skydiag_leftover_in_game_e2e") / L"SkyrimSE.exe";
+  std::filesystem::copy_file(self, game);
+  Require(_wspawnl(_P_WAIT, game.c_str(), L"SkyrimSE.exe", L"--as-game", nullptr) == 0, "the checks as SkyrimSE.exe");
 }
 
 // The crash handler's own dispatch is no earlier exception: the walk that
@@ -1038,11 +1450,17 @@ void TestWalkGoesOnBelowHookCode()
     "no jump back near the cut: cut in hook code, as before");
 }
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
   try {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--as-game") {
+      TestEarlierExceptionBelowACut(/*asGame=*/true);
+      return 0;
+    }
     TestWalkGoesOnBelowHookCode();
     TestEarlierExceptionFromARealDispatch();
+    TestEarlierExceptionBelowACut(/*asGame=*/false);
+    TestLeftoverDispatchInTheGame();
     TestCrashHandlersOwnDispatchIsNoEarlierException();
     TestCompleteGameWalkSkipsStackScan();
     TestDetermineHangLikeIncludesWctDeadlockCycles();
