@@ -114,7 +114,8 @@ FreezeCaptureResult CaptureFreezeDumpAndWct(
   if (const auto passes = wctJson.find("passes"); passes != wctJson.end()) {
     const auto& first = passes->front();
     steps += L" (threads=" + std::to_wstring(first.at("threads").size()) + L" read=" +
-      std::to_wstring(first.value("chains_read", 0u)) + L" not_read=" +
+      std::to_wstring(first.value("chains_read", 0u)) + L" critical_sections=" +
+      std::to_wstring(first.value("critical_section_waits", 0u)) + L" not_read=" +
       std::to_wstring(first.value("chains_not_read", 0u)) + L")";
   }
   if (request.captureModalDialogs) {
