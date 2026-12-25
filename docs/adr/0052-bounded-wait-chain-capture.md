@@ -16,14 +16,14 @@ Accepted (2026-12-25)
 
 그런데 게임의 스레드는 대부분 잠금을 기다리지 않는다. 할 일을 기다리는 일꾼이다. 실제 게임에서 메인 스레드를 멈춰 얻은 캡처에는 스레드가 309개 있었고, 254개가 `Sleep`이나 풀 대기가 아닌 대기 중이었다. 덤프의 콜스택을 보면 107개는 조건 변수, 5개는 `WaitOnAddress`, 126개는 핸들 하나를 기다렸다. 시스템의 목록에 있는 대기 이유로는 조건 변수와 critical section을 구별할 수 없다. 두 대기의 이유가 모두 `WrAlertByThreadId`이기 때문이다.
 
-Windows는 기다리는 스레드가 부른 시스템 호출의 번호와 첫 인자를 알려 준다(`NtQueryInformationThread`의 `ThreadLastSystemCall`). critical section을 기다리면 첫 인자가 그 critical section의 주소다. 핸들 하나를 기다리면 첫 인자가 그 핸들이다. 묻는 데는 스레드마다 약 1마이크로초가 걸리고, 물어도 스레드의 대기 시각과 문맥 전환 수는 바뀌지 않는다.
+Windows는 기다리는 스레드가 부른 시스템 호출의 번호와 첫 인자를 알려 준다(`NtQueryInformationThread`의 `ThreadLastSystemCall`). critical section을 기다리면 첫 인자가 그 critical section을 가리킨다. 가리키는 자리는 Windows마다 다르다. Windows 11 26300과 Windows Server 2025(26100)에서는 시작 주소이고, Windows Server 2022(20348)에서는 8바이트 뒤의 `LockCount`다. 핸들 하나를 기다리면 첫 인자가 그 핸들이다. 묻는 데는 스레드마다 약 1마이크로초가 걸리고, 물어도 스레드의 대기 시각과 문맥 전환 수는 바뀌지 않는다.
 
 ## Decision
 
 1. **스레드의 상태는 시스템의 스레드 목록(`NtQuerySystemInformation`)에서 읽는다.** 표본마다 한 번이다. 결과의 모양은 전과 같다.
 2. **대기 사슬은 잠금을 기다릴 수 있는 스레드만 조사한다.** 사슬을 읽기 전에 마지막 시스템 호출로 가린다.
    - 실행 중이거나, `Sleep` 중이거나, 할 일이 없는 풀 스레드는 조사하지 않는다.
-   - 주소를 기다리면 그 주소에 주인이 있는 critical section이 있을 때만 조사한다. 이 판정은 critical section을 기다리는 호출의 첫 인자가 그 주소일 때만 맞다. Helper가 자기 스레드 하나를 critical section에서 기다리게 해 먼저 확인하고, 다르면 주소를 기다리는 스레드를 모두 조사 대상으로 둔다.
+   - 주소를 기다리면 그 주소에 주인이 있는 critical section이 있을 때만 조사한다. Helper가 자기 스레드 하나를 critical section에서 기다리게 해 첫 인자가 시작 주소에서 얼마나 떨어져 있는지 먼저 재고, 그만큼 빼서 critical section을 읽는다. 첫 인자가 critical section 밖을 가리키면 주소를 기다리는 스레드를 모두 조사 대상으로 둔다.
    - 핸들 하나를 기다리면 그 핸들이 뮤텍스, 스레드, 프로세스일 때만 조사한다. 핸들의 종류는 Helper가 직접 연 뮤텍스, 스레드, 프로세스 핸들의 종류 번호와 비교한다.
    - `SendMessage`, RPC, 일시 정지, 여러 핸들 대기는 조사한다. Windows가 답하지 않은 스레드도 조사한다.
 3. **메인 스레드부터 조사한다.** 메인 스레드의 사슬은 무엇을 기다리든 읽는다. 그 사슬에 나온 스레드의 사슬까지는 시간 한도와 관계없이 읽는다. 사슬 하나는 최대 16칸이다. 나머지는 잠금이 확실하거나 가능성이 큰 대기부터 읽는다.
@@ -47,14 +47,16 @@ Windows는 기다리는 스레드가 부른 시스템 호출의 번호와 첫 �
 - 잠금을 기다릴 수 있는 스레드가 아주 많으면 메인 스레드와 관계없는 교착이 나오지 않을 수 있다. 이때는 그 사실을 근거에 적는다.
 - 첫 표본에 없다가 두 번째 표본에서 처음 생긴 순환 대기는 기록하지 않는다. 전에는 "한 번만 관측된 순환 대기"로 적고 판정에서는 뺐다.
 - `NtQuerySystemInformation`의 대기 시각, 문맥 전환 수, 대기 이유는 Microsoft가 문서에 이름을 적지 않은 필드다. 구조체의 크기와 문서에 있는 필드의 위치를 컴파일할 때 확인한다.
-- `ThreadLastSystemCall`과 핸들 목록(`ProcessHandleInformation`)도 문서에 없다. Windows가 답하지 않으면 그 스레드를 조사 대상으로 남긴다. 그러면 처음에 만든 방식처럼 시간 안에서만 읽고, 남은 수를 근거에 적는다. 호출의 첫 인자가 critical section의 주소가 아닌 Windows는 Helper의 확인에서 드러난다. 그 밖에 뜻이 바뀐 답은 알아챌 수 없으므로, 메인 스레드의 사슬은 이 판정과 관계없이 읽는다.
+- Windows Server 2025(26100.34034)의 `GetThreadWaitChain`은 critical section의 주인을 알려 주지 않는다. 조사는 제시간에 끝나고 뮤텍스 교착은 찾지만, critical section 교착은 찾지 못한다. Windows의 답이 그런 것이므로 이 변경 전에도 같다. 이 Windows에서 `skydiag_wct_capture_tests`는 그 이유를 말하며 실패한다. Windows 11 24H2도 빌드 번호가 26100이지만 재 보지 않았다.
+- `ThreadLastSystemCall`과 핸들 목록(`ProcessHandleInformation`)도 문서에 없다. Windows가 답하지 않으면 그 스레드를 조사 대상으로 남긴다. 그러면 처음에 만든 방식처럼 시간 안에서만 읽고, 남은 수를 근거에 적는다. 호출의 첫 인자가 critical section을 가리키지 않는 Windows는 Helper가 거리를 잴 때 드러난다. 그 밖에 뜻이 바뀐 답은 알아챌 수 없으므로, 메인 스레드의 사슬은 이 판정과 관계없이 읽는다.
 
 ## Verification
 
 - 자동 테스트
   - `skydiag_wct_capture_tests`: 실제 자식 프로세스를 조사한다. 스레드 3,000개에서도 시간 한도를 지키는지, 메인 스레드의 사슬과 그 사슬에 나온 스레드를 한도와 관계없이 읽는지, critical section·뮤텍스·스레드를 기다리는 스레드를 찾고 조건 변수·`WaitOnAddress`·이벤트·`Sleep`은 조사하지 않는지, 두 표본에 모두 나온 교착만 확정하는지, 다른 잠금을 다시 읽을 시간이 없어도 교착은 다시 읽는지, 읽지 못한 사슬을 표시하는지 확인한다.
   - `skydiag_wct_parsing_tests`, `skydiag_evidence_interpretation_tests`: 읽지 않은 사슬을 "기다리는 잠금이 없다"나 "순환 대기가 사라졌다"로 읽지 않는 것, 양 언어의 근거 문장.
-- 규칙을 하나씩 되돌린 18가지에서 모두 `skydiag_wct_capture_tests`가 실패한다. critical section을 기다리는 호출의 첫 인자가 다른 주소인 Windows도 흉내 냈다. Helper의 확인이 있으면 쉬는 스레드까지 조사하면서 교착을 찾고, 확인을 빼면 교착을 놓친다.
+- 규칙을 하나씩 되돌린 19가지에서 모두 `skydiag_wct_capture_tests`가 실패한다. 첫 인자가 critical section 밖을 가리키는 Windows도 흉내 냈다. Helper의 확인이 있으면 쉬는 스레드까지 조사하면서 교착을 찾고, 확인을 빼면 교착을 놓친다.
+- 다른 Windows: 처음 만든 확인은 첫 인자가 시작 주소와 같은지만 보았다. 그래서 CI의 Windows Server 2022에서 쉬는 스레드까지 조사 대상이 되어 `skydiag_wct_capture_tests`가 실패했다. 거리를 재도록 고친 뒤 같은 Windows에서 세 번 모두 통과했다. 조사만 따로 재면 스레드 4,009개에 Windows Server 2022(20348)와 2025(26100) 모두 2.1초가 걸렸다.
 - 실제 게임(Skyrim SE 1.6.1170, 모드 4,415개, Crash Logger 사용, 2026-12-25): 메인 스레드를 밖에서 멈추고, 멈춤을 확인한 때부터 덤프가 다 써질 때까지를 쟀다. 조건마다 한 번씩이다.
 
   | Helper | 게임의 스레드 | 덤프까지 | 그중 대기 조사 |
