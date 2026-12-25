@@ -14,8 +14,8 @@ struct WctCycleEvidence
 {
   int cycles = 0;  // usable for classification
   bool consensus = false;
-  bool transient = false;
-  bool single_sample = false;
+  bool transient = false;      // in one sample and not in the other
+  bool single_sample = false;  // its chains were read in one sample only
   std::vector<std::uint32_t> tids;
 };
 
@@ -43,15 +43,28 @@ inline WctCycleEvidence AssessWctCycles(const nlohmann::json& wct)
     return count;
   };
 
+  // Threads whose chain the helper had no time to read (ADR-0052). One with an
+  // error had ended.
+  const auto collectUnread = [&](const nlohmann::json& pass, std::set<std::uint32_t>& tids) {
+    const auto threads = pass.find("threads");
+    if (threads == pass.end() || !threads->is_array()) return;
+    for (const auto& t : *threads) {
+      const auto read = t.find("chainRead");
+      if (read == t.end() || !read->is_boolean() || read->get<bool>() || t.contains("error")) continue;
+      if (const auto tid = t.find("tid"); tid != t.end() && validTid(*tid)) tids.insert(validTid(*tid));
+    }
+  };
+
   const auto passes = wct.find("passes");
   if (passes != wct.end() && passes->is_array() && passes->size() >= 2) {
-    std::set<std::uint32_t> seen, repeated;
+    std::set<std::uint32_t> seen, repeated, unread;
     bool observed = false;
     for (const auto& pass : *passes) {
       if (const auto usable = pass.find("capture_usable");
           usable != pass.end() && usable->is_boolean() && !usable->get<bool>()) continue;
       std::set<std::uint32_t> sample;
       if (collect(pass, sample)) observed = true;
+      collectUnread(pass, unread);
       for (auto tid : sample) {
         if (!seen.insert(tid).second) repeated.insert(tid);
       }
@@ -59,7 +72,11 @@ inline WctCycleEvidence AssessWctCycles(const nlohmann::json& wct)
     result.tids.assign(repeated.begin(), repeated.end());
     result.cycles = static_cast<int>(result.tids.size());
     result.consensus = !repeated.empty();
-    result.transient = observed && (repeated.empty() || seen.size() != repeated.size());
+    const bool wentAway = std::any_of(seen.begin(), seen.end(), [&](std::uint32_t tid) {
+      return repeated.count(tid) == 0 && unread.count(tid) == 0;
+    });
+    result.transient = observed && (seen.empty() || wentAway);
+    result.single_sample = observed && !result.transient && repeated.empty();
     return result;
   }
 

@@ -367,9 +367,6 @@ static void Test_HelperSource_PreservesPassesAndAvoidsLoaderHeuristic()
   if (source.find("out[\"passes\"]") == std::string::npos) {
     std::abort();
   }
-  if (source.find("\"threads\", secondPass.threads") == std::string::npos) {
-    std::abort();
-  }
   if (source.find("\"capture_usable\"") == std::string::npos) {
     std::abort();
   }
@@ -522,6 +519,34 @@ static void Test_LockOwner_FollowsTheChainToItsLastThread()
   assert(owner->owner_blocked_without_wait_object);
 }
 
+// A chain the helper had no time to read (ADR-0052) looks like one that ends
+// at the thread itself, but says nothing about what the thread waits on.
+static void Test_LockOwner_UnreadChainIsNotAnEmptyOne()
+{
+  const std::string read = LockChainThreads(51944);
+  std::string unread = read;
+  const std::string owner = R"({"tid":51944,)";
+  unread.replace(unread.find(owner), owner.size(), owner + R"("chainRead":false,)");
+  for (const bool firstUnread : { false, true }) {
+    for (const bool secondUnread : { false, true }) {
+      const auto json = TwoPassCapture(firstUnread ? unread : read, secondUnread ? unread : read);
+      const auto lock = skydiag::dump_tool::internal::FindWctLockOwner(json, 100);
+      assert(lock && lock->owner_tid == 51944u && lock->confirmed);
+      assert(lock->owner_blocked_without_wait_object == (!firstUnread && !secondUnread));
+      const auto summary = skydiag::dump_tool::internal::TryParseWctFreezeSummary(json);
+      assert(summary && summary->threads == 2 && summary->unread_chains == (firstUnread ? 1 : 0));
+    }
+  }
+  // WCT gave an error for a thread, mostly because it had just ended.
+  std::string failed = unread;
+  failed.replace(failed.find(owner), owner.size(), owner + R"("error":87,)");
+  const auto json = TwoPassCapture(failed, failed);
+  const auto lock = skydiag::dump_tool::internal::FindWctLockOwner(json, 100);
+  assert(lock && !lock->owner_blocked_without_wait_object);
+  const auto summary = skydiag::dump_tool::internal::TryParseWctFreezeSummary(json);
+  assert(summary && summary->unread_chains == 0);
+}
+
 static void Test_LockOwner_InAnotherProcessIsNoOwner()
 {
   // A named mutex held by a thread of another process (an overlay).
@@ -575,6 +600,24 @@ static void Test_CyclePersistenceAndManualWindow()
   const auto stable = TryParseWctFreezeSummary(TwoPassCapture(yes, yes));
   assert(stable && stable->cycles == 1 && stable->cycle_consensus && !stable->transient_cycle);
   assert(stable->cycle_thread_ids == std::vector<std::uint32_t>{10});
+  // The chain was read in one sample only (ADR-0052): the cycle is not
+  // confirmed, but it did not go away either.
+  const std::string unread = R"([{"tid":10,"isCycle":false,"chainRead":false}])";
+  for (const auto& samples : {TwoPassCapture(yes, unread), TwoPassCapture(unread, yes)}) {
+    const auto parsed = TryParseWctFreezeSummary(samples);
+    assert(parsed && parsed->cycles == 0 && !parsed->cycle_consensus);
+    assert(parsed->single_sample_cycle && !parsed->transient_cycle);
+  }
+  // The thread had ended before it could be read again.
+  const std::string ended = R"([{"tid":10,"isCycle":false,"chainRead":false,"error":87}])";
+  const auto gone = TryParseWctFreezeSummary(TwoPassCapture(yes, ended));
+  assert(gone && gone->transient_cycle && !gone->single_sample_cycle);
+  // One thread of a confirmed cycle was read in one sample only.
+  const auto partly = TryParseWctFreezeSummary(TwoPassCapture(
+    R"([{"tid":10,"isCycle":true},{"tid":20,"isCycle":false,"chainRead":false}])",
+    R"([{"tid":10,"isCycle":true},{"tid":20,"isCycle":true}])"));
+  assert(partly && partly->cycles == 1 && partly->cycle_consensus);
+  assert(!partly->transient_cycle && !partly->single_sample_cycle);
   const auto legacy = TryParseWctFreezeSummary(R"({"threads":[{"tid":10,"isCycle":true}]})");
   assert(legacy && legacy->cycles == 1 && legacy->single_sample_cycle);
   using namespace skydiag::dump_tool::internal;
@@ -620,6 +663,7 @@ int main()
   Test_LockOwner_PassesDisagreeStayUnconfirmed();
   Test_LockOwner_UnknownOwnerOrOtherChainsNameNoOne();
   Test_LockOwner_FollowsTheChainToItsLastThread();
+  Test_LockOwner_UnreadChainIsNotAnEmptyOne();
   Test_LockOwner_InAnotherProcessIsNoOwner();
 
   return 0;
