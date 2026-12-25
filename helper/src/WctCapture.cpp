@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace skydiag::helper {
@@ -166,26 +167,39 @@ WAITCHAIN_NODE_INFO OwnNode(const SystemThread& thread)
   return node;
 }
 
-// Whether GetThreadWaitChain can name what a thread waits on.
+// Whether a thread waits on a lock.
 enum class LockWait
 {
   kNo,
   kMaybe,
   kLikely,
+  kCriticalSection,  // it does, and the critical section names its owner
+};
+
+struct ThreadWait
+{
+  LockWait lock = LockWait::kNo;
+  // The critical section the thread names, if any, its owner and how many
+  // threads it says wait on it.
+  std::uintptr_t section = 0;
+  std::uint32_t sectionOwner = 0;
+  std::uint32_t sectionWaiters = 0;
 };
 
 // Tells a thread that waits on a lock from an idle one, which most of a game's
 // threads are, without the cost of GetThreadWaitChain: by the system call the
 // thread waits in and that call's first argument. Asking for them does not
 // disturb the wait. When an answer is missing, the thread may wait on a lock.
+// The owner of a critical section is read from the section, because
+// GetThreadWaitChain names none on Windows Server 2025, and on no Windows seen
+// when the section has no debug info.
 class LockWaitFinder
 {
 public:
   explicit LockWaitFinder(std::uint32_t pid) :
     process_(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid)),
     queryThread_(NtdllFunction<QueryFn>("NtQueryInformationThread")),
-    criticalSectionOffset_(FindCriticalSectionOffset()),
-    handleTypes_(ReadHandleTypes(process_.get()))
+    criticalSectionOffset_(FindCriticalSectionOffset())
   {
     // mov r10, rcx; mov eax, <the call's number>
     constexpr std::array<std::uint8_t, 4> kStub{ 0x4C, 0x8B, 0xD1, 0xB8 };
@@ -208,28 +222,36 @@ public:
     }
   }
 
-  LockWait Find(const SystemThread& thread) const
+  // For the threads of one sample: the process opens and closes handles.
+  void ReadHandles() { handleTypes_ = ReadHandleTypes(process_.get()); }
+
+  ThreadWait Find(const SystemThread& thread) const
   {
     if (thread.state != kThreadStateWaiting) {
-      return LockWait::kNo;
+      return { LockWait::kNo };
     }
     switch (thread.waitReason) {
     case kWaitWrQueue:
     case kWaitDelayExecution:
     case kWaitWrDelayExecution:
-      return LockWait::kNo;
+      return { LockWait::kNo };
     case kWaitUserRequest:
-      return ObjectWait(thread);
+      return { ObjectWait(thread) };
     case kWaitWrAlertByThreadId:
       return AddressWait(thread);
     case kWaitSuspended:
-    case kWaitWrSuspended:
+    case kWaitWrSuspended: {
+      // It can be suspended in a wait on a critical section, which counts it.
+      auto wait = AddressWait(thread);
+      wait.lock = LockWait::kLikely;
+      return wait;
+    }
     case kWaitWrUserRequest:
     case kWaitWrLpcReply:
     case kWaitWrKeyedEvent:
-      return LockWait::kLikely;
+      return { LockWait::kLikely };
     default:
-      return LockWait::kMaybe;
+      return { LockWait::kMaybe };
     }
   }
 
@@ -305,9 +327,11 @@ private:
   // points, seen on a thread of this process: 0 on Windows 11, 8 (LockCount) on
   // Windows Server 2022. Nothing documents it, and with a wrong offset a
   // deadlock would be taken for idle threads. nullopt when it points elsewhere.
+  // Without it no critical section is read, and the thread can be slow to start
+  // on a PC as busy as one with a frozen game on it, so the limit is long.
   std::optional<std::uintptr_t> FindCriticalSectionOffset() const
   {
-    constexpr ULONGLONG kLimitMs = 250;
+    constexpr ULONGLONG kLimitMs = 2000;
     CRITICAL_SECTION section;
     InitializeCriticalSection(&section);
     EnterCriticalSection(&section);
@@ -355,22 +379,30 @@ private:
     return lock ? LockWait::kLikely : LockWait::kNo;
   }
 
-  // A wait on an address is a wait on a lock when a held critical section is
-  // there. SRW locks and condition variables name no owner.
-  LockWait AddressWait(const SystemThread& thread) const
+  // A wait on an address is a wait on a lock when a held critical section that
+  // threads wait on is there. SRW locks and condition variables name no owner.
+  // A thread that sleeps on a condition variable can name its critical section
+  // here, but the section does not count it.
+  ThreadWait AddressWait(const SystemThread& thread) const
   {
     const auto call = ReadLastSystemCall(thread);
     if (!call || !process_ || !criticalSectionOffset_) {
-      return LockWait::kLikely;
+      return { LockWait::kLikely };
     }
     RTL_CRITICAL_SECTION section{};
     const auto at = reinterpret_cast<std::uintptr_t>(call->firstArgument) - *criticalSectionOffset_;
     if (!ReadProcessMemory(process_.get(), reinterpret_cast<const void*>(at), &section, sizeof(section), nullptr)) {
-      return LockWait::kNo;
+      return { LockWait::kNo };
     }
     const auto owner = reinterpret_cast<std::uintptr_t>(section.OwningThread);
     const bool held = section.RecursionCount > 0 && owner != 0 && owner % 4 == 0 && owner <= MAXDWORD;
-    return held ? LockWait::kLikely : LockWait::kNo;
+    // Bit 0 is clear while the section is held. The bits from bit 2 on are the
+    // number of waiting threads, inverted.
+    const long waiters = section.LockCount < 0 && (section.LockCount & 1) == 0 ? (-1 - section.LockCount) >> 2 : 0;
+    if (!held || waiters == 0) {
+      return { LockWait::kNo };
+    }
+    return { LockWait::kCriticalSection, at, static_cast<std::uint32_t>(owner), static_cast<std::uint32_t>(waiters) };
   }
 
   UniqueHandle process_;
@@ -400,13 +432,24 @@ nlohmann::json NodeJson(const WAITCHAIN_NODE_INFO& n)
   return node;
 }
 
+// A thread that waits on a critical section.
+struct SectionWait
+{
+  std::uint32_t tid;
+  std::uint32_t owner;
+};
+
 struct WctPassResult
 {
   // "chainRead": false marks a thread that can wait on a lock and whose chain
-  // is not read (yet).
+  // is not read (yet), or ends at such a thread.
   nlohmann::json threads = nlohmann::json::array();
+  // Of each of them, when the sample was taken.
+  std::vector<std::uint32_t> contextSwitches;
   // The threads whose chain is to be read, the likely waits on a lock first.
   std::vector<std::uint32_t> toRead;
+  // By thread id.
+  std::vector<SectionWait> sectionWaits;
   std::uint32_t chainsRead = 0;
   // Threads whose chain goes on past themselves.
   std::vector<std::uint32_t> lockWaiters;
@@ -439,28 +482,67 @@ bool CrashPending(HANDLE crashEvent, DWORD waitMs = 0)
 // Every thread with its own state, no chain read yet. The main thread's is
 // always to be read.
 WctPassResult SampleThreads(
-  const std::vector<SystemThread>& threads, std::uint32_t pid, std::uint32_t mainTid,
+  LockWaitFinder& finder, const std::vector<SystemThread>& threads, std::uint32_t pid, std::uint32_t mainTid,
   const volatile std::uint32_t* captureStateFlags)
 {
   WctPassResult pass;
-  const LockWaitFinder finder(pid);
+  finder.ReadHandles();
   std::vector<std::uint32_t> maybe;
   pass.hasLoadingSignal = ReadLoadingSignal(captureStateFlags);
   pass.hasUsableData = !threads.empty();
+  std::vector<ThreadWait> waits;
+  std::unordered_map<std::uintptr_t, std::uint32_t> namedBy;
   for (const auto& thread : threads) {
-    const auto self = OwnNode(thread);
+    waits.push_back(finder.Find(thread));
+    if (waits.back().section != 0) {
+      ++namedBy[waits.back().section];
+    }
+  }
+  // The sections were read one after the other, while threads that only
+  // contend for them went on. Their owners fit together only for the waits that
+  // lasted until all were read.
+  std::unordered_map<std::uint32_t, std::uint32_t> afterwards;
+  if (!namedBy.empty()) {
+    for (const auto& thread : ReadSystemThreads(pid).value_or(std::vector<SystemThread>{})) {
+      const auto node = OwnNode(thread);
+      afterwards.emplace(node.ThreadObject.ThreadId, node.ThreadObject.ContextSwitches);
+    }
+  }
+  for (std::size_t i = 0; i < threads.size(); ++i) {
+    const auto self = OwnNode(threads[i]);
     const std::uint32_t tid = self.ThreadObject.ThreadId;
     // The wait time is when the thread started waiting (a tick count).
     pass.longestWaiter.Observe(tid, static_cast<std::uint32_t>(self.ObjectStatus), self.ThreadObject.WaitTime);
     pass.threads.push_back({ { "tid", tid }, { "isCycle", false }, { "nodes", nlohmann::json::array({ NodeJson(self) }) } });
-    const auto wait = finder.Find(thread);
-    if (tid == mainTid || wait != LockWait::kNo) {
+    pass.contextSwitches.push_back(self.ThreadObject.ContextSwitches);
+    auto& wait = waits[i];
+    if (wait.lock == LockWait::kCriticalSection) {
+      const auto after = afterwards.find(tid);
+      const bool lasted = after != afterwards.end() && after->second == self.ThreadObject.ContextSwitches;
+      // With more threads than the section counts, some sleep on a condition
+      // variable, and nothing here tells which.
+      if (lasted && namedBy[wait.section] <= wait.sectionWaiters) {
+        pass.sectionWaits.push_back({ tid, wait.sectionOwner });
+      } else {
+        wait.lock = LockWait::kLikely;  // the system is asked
+      }
+    }
+    if (tid == mainTid || wait.lock == LockWait::kMaybe || wait.lock == LockWait::kLikely) {
       pass.threads.back()["chainRead"] = false;
-      (wait == LockWait::kLikely ? pass.toRead : maybe).push_back(tid);
+      (wait.lock == LockWait::kLikely ? pass.toRead : maybe).push_back(tid);
     }
   }
   pass.toRead.insert(pass.toRead.end(), maybe.begin(), maybe.end());
+  std::sort(pass.sectionWaits.begin(), pass.sectionWaits.end(), [](const auto& a, const auto& b) { return a.tid < b.tid; });
   return pass;
+}
+
+// nullptr when the thread waits on no critical section.
+const SectionWait* FindSectionWait(const WctPassResult& pass, std::uint32_t tid)
+{
+  const auto wait = std::lower_bound(
+    pass.sectionWaits.begin(), pass.sectionWaits.end(), tid, [](const auto& w, std::uint32_t id) { return w.tid < id; });
+  return wait != pass.sectionWaits.end() && wait->tid == tid ? &*wait : nullptr;
 }
 
 // Puts the thread's wait chain in its entry and returns the other threads of
@@ -469,12 +551,19 @@ std::vector<std::uint32_t> ReadChain(
   HWCT session, std::uint32_t pid, std::uint32_t tid, nlohmann::json& entry, WctPassResult& pass)
 {
   std::vector<std::uint32_t> named;
-  DWORD nodeCount = WCT_MAX_NODE_COUNT;
+  DWORD nodeCount = 0;
   WAITCHAIN_NODE_INFO nodes[WCT_MAX_NODE_COUNT]{};
   BOOL isCycle = FALSE;
-  const BOOL ok = GetThreadWaitChain(session, /*Context=*/0, WCTP_GETINFO_ALL_FLAGS, tid, &nodeCount, nodes, &isCycle);
-  const DWORD lastErr = GetLastError();
-  if ((!ok && lastErr != ERROR_MORE_DATA) || nodeCount == 0) {
+  // While a program with thousands of threads starts or ends, the call can
+  // miss a thread that is there. The next call finds it.
+  constexpr int kAttempts = 3;
+  DWORD lastErr = ERROR_NOT_FOUND;
+  for (int i = 0; i < kAttempts && lastErr == ERROR_NOT_FOUND; ++i) {
+    nodeCount = WCT_MAX_NODE_COUNT;
+    const BOOL ok = GetThreadWaitChain(session, /*Context=*/0, WCTP_GETINFO_ALL_FLAGS, tid, &nodeCount, nodes, &isCycle);
+    lastErr = ok ? ERROR_SUCCESS : GetLastError();
+  }
+  if ((lastErr != ERROR_SUCCESS && lastErr != ERROR_MORE_DATA) || nodeCount == 0) {
     entry["error"] = lastErr;
     return named;
   }
@@ -485,9 +574,6 @@ std::vector<std::uint32_t> ReadChain(
   // exceed the array; only its first WCT_MAX_NODE_COUNT nodes were written.
   nodeCount = std::min<DWORD>(nodeCount, WCT_MAX_NODE_COUNT);
   entry["isCycle"] = isCycle != FALSE;
-  if (isCycle) {
-    pass.cycleTids.push_back(tid);
-  }
   auto chain = nlohmann::json::array();
   for (DWORD i = 0; i < nodeCount; ++i) {
     chain.push_back(NodeJson(nodes[i]));
@@ -496,10 +582,97 @@ std::vector<std::uint32_t> ReadChain(
     }
   }
   entry["nodes"] = std::move(chain);
-  if (nodeCount > 1) {
-    pass.lockWaiters.push_back(tid);
-  }
   return named;
+}
+
+// 0 for a lock.
+std::uint32_t NodeThreadId(const nlohmann::json& node)
+{
+  return node.contains("thread") ? node["thread"].at("threadId").get<std::uint32_t>() : 0u;
+}
+
+// Goes on with each chain that ends at a thread that waits on a critical
+// section: with the section, its owner and what the owner waits on, as
+// GetThreadWaitChain does where it names critical sections.
+void FollowCriticalSections(WctPassResult& pass)
+{
+  std::unordered_map<std::uint32_t, std::size_t> indexes;
+  for (std::size_t i = 0; i < pass.threads.size(); ++i) {
+    indexes.emplace(pass.threads[i]["tid"].get<std::uint32_t>(), i);
+  }
+  // Whether the thread was still in the wait of the sample when the chain with
+  // this node was read. If so, it released no lock in between.
+  const auto stayed = [&](const nlohmann::json& node) {
+    const auto index = indexes.find(NodeThreadId(node));
+    return index != indexes.end() && node.at("objectStatus") == static_cast<std::uint32_t>(WctStatusBlocked) &&
+           node["thread"].at("contextSwitches") == pass.contextSwitches[index->second];
+  };
+  for (auto& entry : pass.threads) {
+    if (entry.contains("chainRead")) {
+      continue;
+    }
+    auto& nodes = entry["nodes"];
+    bool isCycle = entry["isCycle"].get<bool>();
+    bool ownerUnread = false;
+    // Where the chain names each thread first.
+    std::unordered_map<std::uint32_t, std::size_t> firstAt;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+      firstAt.emplace(NodeThreadId(nodes[i]), i);
+    }
+    while (!isCycle && nodes.size() + 1 < WCT_MAX_NODE_COUNT) {
+      const auto* wait = FindSectionWait(pass, NodeThreadId(nodes.back()));
+      if (!wait || !stayed(nodes.back())) {
+        break;
+      }
+      const auto ownerIndex = indexes.find(wait->owner);
+      const bool ended = ownerIndex == indexes.end();
+      nodes.push_back({ { "objectType", static_cast<std::uint32_t>(WctCriticalSectionType) },
+        { "objectStatus", static_cast<std::uint32_t>(ended ? WctStatusAbandoned : WctStatusOwned) },
+        { "objectName", "" } });
+      ownerUnread = false;
+      if (ended) {
+        break;
+      }
+      // A copy: the owner's chain is this one when the owner is its first thread.
+      const auto owner = pass.threads[ownerIndex->second];
+      const auto& ownersNodes = owner.at("nodes");
+      const bool ownersCycle = owner.at("isCycle").get<bool>();
+      ownerUnread = owner.contains("chainRead") && !owner.contains("error");
+      bool closed = false;
+      for (std::size_t i = 0; i < ownersNodes.size() && !closed && nodes.size() < WCT_MAX_NODE_COUNT; ++i) {
+        const auto tid = NodeThreadId(ownersNodes[i]);
+        nodes.push_back(ownersNodes[i]);
+        if (tid == 0) {
+          continue;
+        }
+        const auto [first, added] = firstAt.emplace(tid, nodes.size() - 1);
+        closed = !added;
+        if (closed) {
+          isCycle = ownersCycle ||
+                    std::all_of(nodes.begin() + static_cast<std::ptrdiff_t>(first->second), nodes.end(),
+                      [&](const auto& node) { return NodeThreadId(node) == 0 || stayed(node); });
+        }
+      }
+      isCycle = isCycle || ownersCycle;
+      if (closed && !isCycle) {
+        // The chain leads back to a thread that went on while it was read, so
+        // its parts are of different moments.
+        nodes.erase(nodes.end() - 2, nodes.end());
+        break;
+      }
+    }
+    entry["isCycle"] = isCycle;
+    if (ownerUnread && !isCycle) {
+      entry["chainRead"] = false;
+    }
+    const auto tid = entry["tid"].get<std::uint32_t>();
+    if (isCycle) {
+      pass.cycleTids.push_back(tid);
+    }
+    if (nodes.size() > 1) {
+      pass.lockWaiters.push_back(tid);
+    }
+  }
 }
 
 // Reads the chains of `first`, however long they take, then those of `others`
@@ -516,9 +689,16 @@ void ReadChains(
   }
   const auto readFrom = [&](std::uint32_t tid, bool always) {
     std::vector<std::uint32_t> next{ tid };
+    std::unordered_set<std::uint32_t> visited;
     while (!next.empty()) {
       const std::uint32_t current = next.back();
       next.pop_back();
+      if (!visited.insert(current).second) {
+        continue;
+      }
+      if (const auto* wait = FindSectionWait(pass, current)) {
+        next.push_back(wait->owner);
+      }
       const auto entry = unread.find(current);
       if (entry == unread.end()) {
         continue;
@@ -538,6 +718,7 @@ void ReadChains(
   if (readAll(first, /*always=*/true)) {
     readAll(others, /*always=*/false);
   }
+  FollowCriticalSections(pass);
 }
 
 nlohmann::json PassJson(std::uint32_t index, ULONGLONG takenAtMs, const WctPassResult& pass)
@@ -547,6 +728,7 @@ nlohmann::json PassJson(std::uint32_t index, ULONGLONG takenAtMs, const WctPassR
     { "taken_at_ms", takenAtMs },
     { "capture_usable", pass.hasUsableData },
     { "threads", pass.threads },
+    { "critical_section_waits", pass.sectionWaits.size() },
     { "chains_read", pass.chainsRead },
     { "chains_not_read", std::count_if(pass.threads.begin(), pass.threads.end(), [](const auto& entry) {
        return entry.contains("chainRead");
@@ -649,12 +831,13 @@ bool CaptureWct(
   };
 
   const ULONGLONG start = GetTickCount64();
+  LockWaitFinder finder(pid);
   const auto firstThreads = ReadSystemThreads(pid);
   if (!firstThreads) {
     return listFailed();
   }
   const ULONGLONG secondAt = start + limits.sampleIntervalMs;
-  passes.push_back(SampleThreads(*firstThreads, pid, mainTid, captureStateFlags));
+  passes.push_back(SampleThreads(finder, *firstThreads, pid, mainTid, captureStateFlags));
   ReadChains(session, pid, { mainTid }, passes[0].toRead, secondAt, crashEvent, passes[0]);
 
   // Whether a thread moved is judged over this time, so it is not cut short
@@ -676,7 +859,7 @@ bool CaptureWct(
   if (!secondThreads) {
     return listFailed();
   }
-  passes.push_back(SampleThreads(*secondThreads, pid, mainTid, captureStateFlags));
+  passes.push_back(SampleThreads(finder, *secondThreads, pid, mainTid, captureStateFlags));
   std::vector<std::uint32_t> first{ mainTid };
   first.insert(first.end(), passes[0].cycleTids.begin(), passes[0].cycleTids.end());
   ReadChains(session, pid, first, passes[0].lockWaiters, recheckStart + limits.recheckMs, crashEvent, passes[1]);

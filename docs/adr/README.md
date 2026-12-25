@@ -55,3 +55,4 @@ ADR index:
 - `0050-walk-on-through-hook-code-and-name-console-commands.md`
 - `0051-earlier-exception-below-a-cut.md`
 - `0052-bounded-wait-chain-capture.md`
+- `0053-critical-section-owners-from-the-section.md`
