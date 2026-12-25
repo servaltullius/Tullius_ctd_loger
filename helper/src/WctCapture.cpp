@@ -184,7 +184,7 @@ public:
   explicit LockWaitFinder(std::uint32_t pid) :
     process_(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid)),
     queryThread_(NtdllFunction<QueryFn>("NtQueryInformationThread")),
-    namesCriticalSections_(NamesCriticalSections()),
+    criticalSectionOffset_(FindCriticalSectionOffset()),
     handleTypes_(ReadHandleTypes(process_.get()))
   {
     // mov r10, rcx; mov eax, <the call's number>
@@ -301,10 +301,11 @@ private:
     return ReadLastSystemCall(static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread.id.UniqueThread)));
   }
 
-  // Whether the wait on a critical section has the section's address as its
-  // first argument, seen on a thread of this process. Nothing documents it, and
-  // where it is not so, a deadlock would be taken for idle threads.
-  bool NamesCriticalSections() const
+  // How far into a critical section the first argument of the wait on it
+  // points, seen on a thread of this process: 0 on Windows 11, 8 (LockCount) on
+  // Windows Server 2022. Nothing documents it, and with a wrong offset a
+  // deadlock would be taken for idle threads. nullopt when it points elsewhere.
+  std::optional<std::uintptr_t> FindCriticalSectionOffset() const
   {
     constexpr ULONGLONG kLimitMs = 250;
     CRITICAL_SECTION section;
@@ -319,19 +320,23 @@ private:
         return 0;
       },
       &section, 0, &tid));
-    bool named = false;
+    std::optional<std::uintptr_t> offset;
     const ULONGLONG start = GetTickCount64();
-    while (waiter && !named && GetTickCount64() - start < kLimitMs) {
+    while (waiter && !offset && GetTickCount64() - start < kLimitMs) {
       Sleep(1);
-      const auto call = ReadLastSystemCall(tid);
-      named = call && call->firstArgument == &section;
+      if (const auto call = ReadLastSystemCall(tid)) {
+        const auto from = reinterpret_cast<std::uintptr_t>(call->firstArgument) - reinterpret_cast<std::uintptr_t>(&section);
+        if (from < sizeof(section)) {
+          offset = from;
+        }
+      }
     }
     LeaveCriticalSection(&section);
     if (waiter) {
       WaitForSingleObject(waiter.get(), INFINITE);
     }
     DeleteCriticalSection(&section);
-    return named;
+    return offset;
   }
 
   // A wait on one handle is a wait on a lock when the handle is a mutex, a
@@ -355,11 +360,12 @@ private:
   LockWait AddressWait(const SystemThread& thread) const
   {
     const auto call = ReadLastSystemCall(thread);
-    if (!call || !process_ || !namesCriticalSections_) {
+    if (!call || !process_ || !criticalSectionOffset_) {
       return LockWait::kLikely;
     }
     RTL_CRITICAL_SECTION section{};
-    if (!ReadProcessMemory(process_.get(), call->firstArgument, &section, sizeof(section), nullptr)) {
+    const auto at = reinterpret_cast<std::uintptr_t>(call->firstArgument) - *criticalSectionOffset_;
+    if (!ReadProcessMemory(process_.get(), reinterpret_cast<const void*>(at), &section, sizeof(section), nullptr)) {
       return LockWait::kNo;
     }
     const auto owner = reinterpret_cast<std::uintptr_t>(section.OwningThread);
@@ -369,7 +375,7 @@ private:
 
   UniqueHandle process_;
   QueryFn queryThread_;
-  bool namesCriticalSections_;
+  std::optional<std::uintptr_t> criticalSectionOffset_;
   HandleTypes handleTypes_;
   std::vector<ULONG> lockTypes_;
   std::optional<std::uint32_t> waitForSingleObject_;

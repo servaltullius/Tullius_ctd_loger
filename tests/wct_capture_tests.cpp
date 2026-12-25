@@ -231,8 +231,11 @@ public:
     Require(WaitForMultipleObjects(2, waits, FALSE, 60'000) == WAIT_OBJECT_0, "the child process has started");
     CloseHandle(waits[0]);
     threads_ = SharedThreads(process_.dwProcessId);
-    // The last threads to wait may still be on their way into the wait.
+    // The last threads to wait may still be on their way into the wait. Windows
+    // Server 2025 (26100) never names the owner of a critical section.
+    const ULONGLONG start = GetTickCount64();
     while (AskTheSystem(mainTid()).nodes.size() < 3 || !AskTheSystem(threads_.cycle[0]).cycle) {
+      Require(GetTickCount64() - start < 60'000, "GetThreadWaitChain names the owner of a critical section");
       Sleep(20);
     }
   }
