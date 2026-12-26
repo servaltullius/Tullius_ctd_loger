@@ -235,6 +235,8 @@ bool HandleProcessExitTick(
         UnhandledEventFor(proc, state->crashCaptured.capturedInfo, &state->crashCaptured)),
       IsLateRecoveryWithheld(
         state->crashCaptured.lateRecoveryWithheldCrashSeq, state->crashCaptured.capturedInfo.crashSeq));
+    const bool closedAfterStopInHandler = state->crashCaptured.latched &&
+      IsStopInHandlerClosedByPlayer(cfg, proc.shm, state->crashCaptured.stoppedInHandlerQpc);
     // Always drain the committed crash generation after observing process exit.
     // This is metadata-only because MiniDumpWriteDump cannot read a dead process.
     bool releasedCrashPromotedOnUnhandledSignal = false;
@@ -242,7 +244,8 @@ bool HandleProcessExitTick(
       DrainCrashEventBeforeExit(cfg, proc, outBase, exitCode, state, &releasedCrashPromotedOnUnhandledSignal);
     DrainSecondFault(cfg, proc, outBase, state->crashCaptured, SecondFaultDrain::kProcessExited);
     // So does a released crash the drain just made the crash on that report.
-    const bool crashOutlivesZeroExit = capturedCrashOutlivesZeroExit || releasedCrashPromotedOnUnhandledSignal;
+    const bool crashOutlivesZeroExit =
+      capturedCrashOutlivesZeroExit || closedAfterStopInHandler || releasedCrashPromotedOnUnhandledSignal;
     // A dump held for a released crash that the drain did not report (or
     // whose record is gone) is not needed any more.
     DiscardReleasedCrashDump(outBase, &state->crashCaptured, L"the game exited without reporting its exception");
@@ -349,6 +352,12 @@ bool HandleProcessExitTick(
         L"no filter resumed it (crash_seq=" + std::to_wstring(state->crashCaptured.capturedInfo.crashSeq)
           + L"): a filter, or the game closing on another thread, ended the process with that code while the "
             L"faulting thread was in the exception filters. Keeping it as a crash.");
+    } else if (exitCode == 0 && closedAfterStopInHandler) {
+      AppendLogLine(
+        outBase,
+        L"The game exited with exit_code=0 after a close request, but it had stopped in the handler of the captured "
+        L"exception before that (crash_seq=" + std::to_wstring(state->crashCaptured.capturedInfo.crashSeq)
+          + L"). Keeping the dump of that freeze.");
     }
     MaybeStopPendingCrashEtwCapture(cfg, proc, outBase, /*force=*/true, &pendingCrashEtw);
     std::wcerr << L"[SkyrimDiagHelper] Target process exited (exit_code=" << exitCode << L").\n";

@@ -65,7 +65,7 @@ internal sealed partial class MainWindowViewModel
         { QuickAnswer.Kind: "loading" } =>
             ("freeze", T("Stuck on a loading screen", "로딩 정지")),
         { QuickAnswer.IsFreezeKind: true } or { IsHangLike: true, QuickAnswer.Kind: not "crash" } or
-            { IsHangLike: true, QuickAnswer: null } =>
+            { IsHangLike: true, QuickAnswer: null } or { IsFreezeInHandler: true } =>
             ("freeze", T("Game froze", "게임이 멈췄습니다")),
         _ => ("crash", T("Game closed unexpectedly (CTD)", "게임이 갑자기 종료됐습니다 (CTD)")),
     };
@@ -84,7 +84,7 @@ internal sealed partial class MainWindowViewModel
         {
             if (CurrentSummary?.QuickAnswer is not { } answer) return string.Empty;
             var includeHeadline = QuickAnswerModFile.Length > 0 &&
-                (answer.Case == "modal_dialog" ||
+                (answer.Case == "modal_dialog" || CurrentSummary.IsFreezeInHandler ||
                  answer.Headline.Contains("separate dump", StringComparison.OrdinalIgnoreCase) ||
                  answer.Headline.Contains("보조 덤프입니다", StringComparison.Ordinal));
             return includeHeadline ? (answer.Headline + " " + answer.ContextNote).Trim() : answer.ContextNote;

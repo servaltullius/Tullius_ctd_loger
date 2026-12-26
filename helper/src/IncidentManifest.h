@@ -51,6 +51,10 @@ bool TryUpdateIncidentManifestEtw(
   std::string_view etwStatus,
   std::wstring* err);
 
+// What the helper saw of the incident's exception, for the record of another
+// dump of the same incident. An empty object when the manifest has none of it.
+nlohmann::json ReadIncidentExceptionContext(const std::filesystem::path& manifestPath);
+
 // A policy match is not a dump. Only a confirmed write supplies a filename.
 struct RecaptureOutcome
 {

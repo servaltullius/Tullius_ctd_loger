@@ -85,6 +85,7 @@ void LoadIncidentCaptureProfile(
   if (const auto context = incidentManifest.find("context");
       context != incidentManifest.end() && context->is_object()) {
     out.incident_unhandled_exception_signal = JsonValueOr(*context, "unhandled_exception_signal", false);
+    out.incident_stopped_in_handler = JsonValueOr(*context, "stopped_in_handler", false);
     if (const auto fault = context->find("second_fault"); fault != context->end() && fault->is_object()) {
       IncidentSecondFault second{};
       second.code = JsonValueOr(*fault, "exception_code", 0u);
