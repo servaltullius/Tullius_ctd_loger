@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <exception>
 #include <filesystem>
@@ -12,11 +14,13 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "AddressLibraryFile.h"
 #include "CrashCapture.h"
+#include "ExceptionInHandler.h"
 #include "FreezeCapture.h"
 #include "HangCapture.h"
 #include "HangCaptureInternal.h"
@@ -37,12 +41,15 @@
 using skydiag::helper::HangDecision;
 using skydiag::helper::LoadStats;
 using skydiag::helper::internal::ClearLog;
+using skydiag::helper::internal::DispatcherRange;
 using skydiag::helper::internal::ExecuteConfirmedHangCapture;
+using skydiag::helper::internal::FindExceptionDispatcher;
 using skydiag::helper::internal::HandleHangTick;
 using skydiag::helper::internal::HandleProcessExitTick;
 using skydiag::helper::internal::HangCaptureState;
 using skydiag::helper::internal::HangTickResult;
 using skydiag::helper::internal::HelperLoopState;
+using skydiag::helper::internal::HoldsExceptionDispatch;
 using skydiag::helper::internal::InitializeLoopState;
 using skydiag::helper::internal::NoteGameQuitRequest;
 using skydiag::helper::internal::RunHelperLoop;
@@ -60,10 +67,12 @@ using skydiag::tests::runtime::MakeSelfAttachedProcess;
 using skydiag::tests::runtime::MakeTempDir;
 using skydiag::tests::runtime::MakeTestConfig;
 using skydiag::tests::runtime::OpenSelfProcessHandle;
+using skydiag::tests::runtime::ParkedGame;
 using skydiag::tests::runtime::ReadAllTextUtf8;
 using skydiag::tests::runtime::Require;
 using skydiag::tests::runtime::ScopedTestDesktop;
 using skydiag::tests::runtime::TerminateChildProcess;
+using skydiag::tests::runtime::TryRunParkedGame;
 
 namespace {
 
@@ -1779,9 +1788,175 @@ std::optional<std::wstring> StubWerExitLookupForRuntimeTests(HANDLE, std::uint32
   return std::nullopt;
 }
 
-int main()
+// ADR-0055: what the dispatcher leaves on a stack, and what only looks like it.
+void TestHoldsExceptionDispatch()
+{
+  constexpr DispatcherRange kDispatcher{0x7FF900001000ull, 0x7FF900001060ull};
+  constexpr std::uint32_t kCode = EXCEPTION_ACCESS_VIOLATION;
+  constexpr std::uint64_t kAddress = 0x7FF812345678ull;
+  struct Layout
+  {
+    std::uint64_t returnAddress = kDispatcher.begin + 0x2Eu;
+    std::size_t recordOffset = 0x4F0;  // from the CONTEXT, Windows 11
+    std::size_t bytes = 0x2000;
+    std::uint64_t stackPointer = 0x1000001F8ull;  // not 16-byte aligned, as inside a system call
+    std::uint32_t code = kCode;
+    std::uint64_t address = kAddress;
+  };
+  const auto holds = [&](const Layout& layout) {
+    std::vector<std::byte> stack(layout.bytes);
+    constexpr std::size_t kContext = 0x1008;  // from the stack pointer, 16-byte aligned in memory
+    const auto put = [&](std::size_t offset, const auto& value) {
+      if (offset + sizeof(value) <= stack.size()) {
+        std::memcpy(stack.data() + offset, &value, sizeof(value));
+      }
+    };
+    put(kContext - 8u, layout.returnAddress);
+    put(kContext + layout.recordOffset + offsetof(EXCEPTION_RECORD, ExceptionCode), layout.code);
+    put(kContext + layout.recordOffset + offsetof(EXCEPTION_RECORD, ExceptionAddress), layout.address);
+    return HoldsExceptionDispatch(stack, layout.stackPointer, kDispatcher, kCode, kAddress);
+  };
+  Require(holds({}), "the dispatch of this exception");
+  Require(holds({.recordOffset = 0x7F0}), "with more extended state before the record");
+  Require(holds({.returnAddress = kDispatcher.end}), "a call that ends the dispatcher's code");
+  Require(!holds({.returnAddress = kDispatcher.end + 1u}) && !holds({.returnAddress = kDispatcher.begin}),
+    "a CONTEXT that other code saved");
+  Require(!holds({.recordOffset = 0x900}), "a record too far from the CONTEXT");
+  Require(!holds({.code = EXCEPTION_ILLEGAL_INSTRUCTION}) && !holds({.address = kAddress + 1u}),
+    "the dispatch of another exception");
+  Require(!holds({.stackPointer = 0x1000001F0ull}), "a CONTEXT is 16-byte aligned");
+  Require(holds({.bytes = 0x1008u + 0x4F0u + 0x18u}) && !holds({.bytes = 0x1008u + 0x4F0u + 0x17u}) &&
+      !holds({.bytes = 0x1008u + 0x4D0u}) && !holds({.bytes = 0x10u}), "a stack that ends before the record");
+
+  const auto real = FindExceptionDispatcher();
+  Require(real.begin != 0u && real.end > real.begin && real.end - real.begin < 0x1000u, "ntdll's dispatcher is found");
+}
+
+// ADR-0055: a load can stop the heartbeat for minutes, so the loading threshold
+// is long. A thread still in the handler of a released exception does not load.
+void TestHandleHangTick_StopInTheHandler()
+{
+  using skydiag::helper::internal::IsThreadHandlingException;
+  const ParkedGame game(ParkedGame::Fault::kInHandler);
+  constexpr std::uint32_t kCode = EXCEPTION_ACCESS_VIOLATION;
+  const HANDLE process = game.child.pi.hProcess;
+  const auto address = game.ids.handledFaultAddress;
+  Require(IsThreadHandlingException(process, game.ids.faultA, kCode, address), "the thread is in its handler");
+  Require(!IsThreadHandlingException(process, game.ids.faultA, EXCEPTION_ILLEGAL_INSTRUCTION, address) &&
+      !IsThreadHandlingException(process, game.ids.faultA, kCode, address + 1u),
+    "not in the handler of another exception");
+  Require(!IsThreadHandlingException(process, game.ids.faultB, kCode, address), "nor is another thread");
+  Require(!IsThreadHandlingException(process, 0u, kCode, address) &&
+      !IsThreadHandlingException(nullptr, game.ids.faultA, kCode, address), "nothing to read");
+
+  const auto tick = [&](std::uint64_t staleSec, std::uint32_t loadingThresholdSec, std::uint32_t crashSeq,
+                       std::uint32_t releasedCrashSeq, std::uint32_t loadingFlag = skydiag::kState_Loading) {
+    const auto outBase = MakeTempDir(L"skydiag_hang_in_handler");
+    ClearLog(outBase);
+    auto shared = MakeStaleHeartbeatLayout(staleSec);
+    auto& header = shared->header;
+    header.state_flags = loadingFlag | skydiag::kState_InMenu;
+    header.crash_seq = crashSeq;
+    header.crash.faulting_tid = game.ids.faultA;
+    header.crash.exception_code = kCode;
+    header.crash.exception_addr = address;
+    const auto proc = MakeAttachedProcessForChild(game.child, shared.get());
+    auto cfg = MakeHangTestConfig();
+    cfg.enableAdaptiveLoadingThreshold = false;
+    cfg.hangThresholdInMenuSec = 30u;
+    cfg.hangThresholdLoadingSec = loadingThresholdSec;
+    LoadStats loadStats;
+    std::uint32_t adaptiveLoadingThresholdSec = loadingThresholdSec;
+    std::wstring pendingHangViewerDumpPath;
+    HangCaptureState state{};
+    (void)HandleHangTick(
+      cfg, proc, outBase, &loadStats, outBase / L"SkyrimDiag_LoadStats.json", &adaptiveLoadingThresholdSec,
+      QpcNow(), &pendingHangViewerDumpPath, &state, releasedCrashSeq);
+    Require(state.hangCapturedThisEpisode == (CountFilesWithExt(outBase, L".dmp") == 1u), "a capture leaves its dump");
+    if (state.hangCapturedThisEpisode) {
+      const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+      AssertContains(log, "is still in the handler of the exception released earlier", "the log says why");
+      AssertContains(log, loadingFlag ? "threshold=10 loading=1" : "threshold=10 loading=0", "the load is recorded");
+    }
+    ShutdownRetentionWorker();
+    std::filesystem::remove_all(outBase);
+    return state.hangCapturedThisEpisode;
+  };
+  Require(tick(15u, 600u, 2u, 2u), "a stop in the handler is captured during a load");
+  Require(tick(15u, 600u, 2u, 2u, skydiag::kState_None), "and in a menu");
+  Require(!tick(5u, 600u, 2u, 2u), "not before the in-game threshold");
+  Require(!tick(15u, 600u, 2u, 0u), "not after an exception that was not released: it has its dump");
+  Require(!tick(15u, 600u, 0u, 0u) && !tick(15u, 600u, 3u, 2u) && !tick(15u, 600u, 4u, 2u),
+    "not without the whole record of the released one");
+
+  game.LeaveHandler();
+  Require(!IsThreadHandlingException(process, game.ids.faultA, kCode, address),
+    "what the finished dispatch left below the stack pointer does not count");
+  Require(!tick(15u, 600u, 2u, 2u), "a load after a handled exception keeps its threshold");
+}
+
+// The helper loop tells the hang tick which exception it released. A captured
+// one, whose game moved again before it stopped, keeps the load's threshold.
+void TestRunHelperLoop_AStopInTheHandlerOfAReleasedException()
+{
+  for (const bool released : {true, false}) {
+    const ParkedGame game(ParkedGame::Fault::kInHandler);
+    const auto outBase = MakeTempDir(L"skydiag_loop_in_handler");
+    ClearLog(outBase);
+    auto shared = MakeStaleHeartbeatLayout(15u);
+    auto& header = shared->header;
+    header.state_flags = skydiag::kState_Loading;
+    header.crash_seq = 2u;
+    header.crash.faulting_tid = game.ids.faultA;
+    header.crash.exception_code = EXCEPTION_ACCESS_VIOLATION;
+    header.crash.exception_addr = game.ids.handledFaultAddress;
+    auto proc = MakeAttachedProcessForChild(game.child, shared.get());
+    auto cfg = MakeHangTestConfig();
+    cfg.enableAdaptiveLoadingThreshold = false;
+    cfg.hangThresholdLoadingSec = 600u;
+    LoadStats loadStats;
+    std::uint32_t adaptiveLoadingThresholdSec = cfg.hangThresholdLoadingSec;
+    HelperLoopState loop{};
+    if (released) {
+      loop.crashCaptured.releasedCrashSeq = 2u;
+    } else {
+      loop.crashCaptured.latched = true;
+      loop.crashCaptured.latchedHeartbeatQpc = header.last_heartbeat_qpc - 1u;
+      loop.crashCaptured.capturedInfo = skydiag::helper::internal::ExtractCrashInfo(&header);
+    }
+    // The game ends once the dump is written, however long that takes on a busy
+    // PC, or after a hang tick's grace wait (about 2 s) that must write none.
+    std::thread killer([&] {
+      const auto dumpWritten = [&] {
+        std::ifstream log(outBase / L"SkyrimDiagHelper.log", std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(log), {}).find("Hang dump written: ") != std::string::npos;
+      };
+      const auto deadline = GetTickCount64() + (released ? 60'000u : 4'000u);
+      while (GetTickCount64() < deadline && !dumpWritten()) {
+        Sleep(50);
+      }
+      TerminateProcess(game.child.pi.hProcess, 1u);
+    });
+    RunHelperLoop(
+      cfg, proc, outBase, &loadStats, outBase / L"SkyrimDiag_LoadStats.json", &adaptiveLoadingThresholdSec, QpcNow(),
+      &loop);
+    killer.join();
+    const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+    Require((CountFilesWithExt(outBase, L".dmp") == 1u) == released, released
+      ? "the freeze after a released exception is captured" : "a captured crash gets no hang dump during a load");
+    Require((log.find("still in the handler of the exception released earlier") != std::string::npos) == released,
+      "the log says so only then");
+    ShutdownRetentionWorker();
+    std::filesystem::remove_all(outBase);
+  }
+}
+
+int wmain(int argc, wchar_t** argv)
 {
   try {
+    if (const auto result = TryRunParkedGame(argc, argv)) {
+      return *result;
+    }
     skydiag::helper::internal::SetWerExitEventLineLookupOverrideForTests(&StubWerExitLookupForRuntimeTests);
     SKYDIAG_RUN_TEST(TestEvaluateHangDecisions);
     SKYDIAG_RUN_TEST(TestAddressLibraryFileName);
@@ -1789,6 +1964,9 @@ int main()
     SKYDIAG_RUN_TEST(TestWctHasCycle);
     SKYDIAG_RUN_TEST(TestCountProcessThreads);
     SKYDIAG_RUN_TEST(TestHandleHangTick_CapturesAStaleHeartbeatOncePerEpisode);
+    SKYDIAG_RUN_TEST(TestHoldsExceptionDispatch);
+    SKYDIAG_RUN_TEST(TestHandleHangTick_StopInTheHandler);
+    SKYDIAG_RUN_TEST(TestRunHelperLoop_AStopInTheHandlerOfAReleasedException);
     SKYDIAG_RUN_TEST(TestHandleHangTick_SkipsAGameThatIsClosing);
     SKYDIAG_RUN_TEST(TestProcessExitAfterASkippedClosingHang);
     SKYDIAG_RUN_TEST(TestExecuteConfirmedHangCapture_TellsAFailedDumpOfAClosingGame);

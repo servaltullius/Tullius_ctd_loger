@@ -319,7 +319,8 @@ void RunHelperLoop(
           adaptiveLoadingThresholdSec,
           attachNowQpc,
           &state->pendingHangViewerDumpPath,
-          &state->hangState) == HangTickResult::kBreak) {
+          &state->hangState,
+          state->crashCaptured.releasedCrashSeq) == HangTickResult::kBreak) {
       break;
     }
   }

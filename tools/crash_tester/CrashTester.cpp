@@ -32,6 +32,8 @@
 //       time left unhandled on the game's task thread (a crash)
 // AutoScenario=18 has no key: a breakpoint CrashTester.dll handles, then an
 // unhandled C++ exception on the same thread
+// AutoScenario=19 has no key: an access violation in three frames of the main
+// menu, handled by code that takes 1.5 s, 1.5 s and then 90 s
 // Built a second time as SkyrimCrashGuard.dll (CRASH_TESTER_GUARD_STUB),
 // which only loads and does nothing, to check the problem-module warning.
 
@@ -821,11 +823,12 @@ std::jthread* g_hotkeys = nullptr;
 
 // ---- unattended runs (CrashTester.ini next to the DLL) ----
 // [CrashTester]
-// AutoScenario=1..18 (1: freeze twice, then F1 on the nearest NPC; 2: F2;
+// AutoScenario=1..19 (1: freeze twice, then F1 on the nearest NPC; 2: F2;
 //                     3: F3; 4: F6; 5: F7; 6: F8; 7: F9; 8: F10; 9: F11;
 //                     10: F5; 11: Insert; 12: Delete; 13: End; 14: Home;
 //                     15: PageUp; 16: PageDown; 17: freeze the main menu twice without loading a save;
-//                     18: a handled breakpoint, then an unhandled C++ exception).
+//                     18: a handled breakpoint, then an unhandled C++ exception;
+//                     19: stop inside the handler of an access violation, on the main menu).
 //                     0 or missing: hotkeys only.
 // SaveName=<save file name without .ess>, loaded from the main menu
 // StartDelaySec=20   seconds after the save has loaded
@@ -1043,6 +1046,50 @@ void RunMainMenuFreezes()
   }
 }
 
+// Scenario 19: what NVIDIA Streamline did on 2026-12-23 (ADR-0055). Its handler
+// around Present wrote a dump inside the game after each fault. The frames
+// between still moved the heartbeat, until one of those dumps never ended.
+int HandleSlowly(int holdMs)
+{
+  spdlog::warn("CrashTester: in the handler for {} ms, tid={}", holdMs, GetCurrentThreadId());
+  spdlog::default_logger()->flush();
+  Sleep(static_cast<DWORD>(holdMs));
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// Nothing with a destructor may live in a function that uses __try.
+__declspec(noinline) void FaultWithSlowHandler(int holdMs)
+{
+  __try {
+    *reinterpret_cast<volatile int*>(std::uintptr_t{ 8 }) = holdMs;
+  } __except (HandleSlowly(holdMs)) {
+  }
+}
+
+void RunStopInHandler()
+{
+  Sleep(static_cast<DWORD>(std::clamp(g_auto.startDelaySec, 5, 120)) * 1000u);
+  for (const int holdMs : { 1500, 1500, 90000 }) {
+    auto* tasks = SKSE::GetTaskInterface();
+    if (!tasks) return;
+    auto done = std::make_shared<std::atomic_bool>(false);
+    tasks->AddUITask([holdMs, done] {
+      FaultWithSlowHandler(holdMs);
+      spdlog::warn("CrashTester: handled after {} ms", holdMs);
+      spdlog::default_logger()->flush();
+      done->store(true);
+    });
+    for (int i = 0; i < 6000 && !done->load(); ++i) Sleep(20);
+    Sleep(200);  // some frames, so the heartbeat moves
+  }
+}
+
+// The scenarios that need no save.
+bool RunsOnMainMenu(int scenario)
+{
+  return scenario == 17 || scenario == 19;
+}
+
 class MainMenuWatcher final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 {
 public:
@@ -1050,8 +1097,8 @@ public:
     const RE::MenuOpenCloseEvent* event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
   {
     if (event && event->opening && event->menuName == RE::MainMenu::MENU_NAME && !loadRequested_.exchange(true)) {
-      if (g_auto.scenario == 17) {
-        std::thread(RunMainMenuFreezes).detach();
+      if (RunsOnMainMenu(g_auto.scenario)) {
+        std::thread(g_auto.scenario == 17 ? RunMainMenuFreezes : RunStopInHandler).detach();
         return RE::BSEventNotifyControl::kContinue;
       }
       std::thread([] {
@@ -1087,11 +1134,11 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
   if (!message || g_auto.scenario <= 0) {
     return;
   }
-  if (message->type == SKSE::MessagingInterface::kDataLoaded && (g_auto.scenario == 17 || !g_auto.saveName.empty())) {
+  if (message->type == SKSE::MessagingInterface::kDataLoaded && (RunsOnMainMenu(g_auto.scenario) || !g_auto.saveName.empty())) {
     if (auto* ui = RE::UI::GetSingleton()) {
       ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_mainMenuWatcher);
     }
-  } else if (g_auto.scenario != 17 && message->type == SKSE::MessagingInterface::kPostLoadGame &&
+  } else if (!RunsOnMainMenu(g_auto.scenario) && message->type == SKSE::MessagingInterface::kPostLoadGame &&
              message->data != nullptr &&  // null when the load failed
              !g_scenarioStarted.exchange(true)) {
     std::thread(RunAutoScenario).detach();

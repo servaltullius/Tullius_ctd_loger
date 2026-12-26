@@ -90,11 +90,13 @@ cmake --build build-ct --target CrashTester SkyrimCrashGuardStub
 
 처리된 중단점 뒤의 C++ 예외 시험에는 `AutoScenario=18`을 씁니다. 단축키는 없습니다. CrashTester.dll이 게임의 작업 스레드에서 `int 3`을 스스로 처리한 뒤, 같은 스레드에서 처리되지 않는 C++ 예외를 던집니다(크래시). Crash Logger를 켜고 실행하세요. 덤프와 리포트의 예외는 `0xE06D7363`이어야 하고, 후보는 CrashTester.dll이어야 합니다. `0x80000003`이 나오면 처리된 중단점이 뒤에 난 예외를 가린 것입니다(ADR-0017, v0.2.85-rc1까지 있던 문제). 덤프가 없을 때도 같은 문제일 수 있지만, 먼저 `CrashTester.log`에 `handling a breakpoint` 줄이 있는지, `SkyrimDiag.ini`의 `CrashHookMode`가 1인지, `SkyrimDiagHelper.log`에 오류가 없는지 확인하세요.
 
+예외를 처리하다가 멈추는 시험에는 `AutoScenario=19`를 씁니다. `SaveName`을 무시하고, 메인 메뉴가 열리면 `StartDelaySec`(5~120초) 뒤에 UI 작업에서 접근 위반을 세 번 냅니다. CrashTester.dll의 예외 필터가 앞의 두 번은 1.5초씩, 세 번째는 90초 동안 끝나지 않습니다. 그 사이의 프레임이 하트비트를 움직이므로, 하트비트만 보면 처리된 예외로 보입니다(ADR-0055, NVIDIA Streamline에서 실제로 난 멈춤). `SkyrimDiagHelper.log`에 `The heartbeat advanced, but thread ... is still in the handler of this exception`과 `The heartbeat stopped while thread ... was still in the handler`가 차례로 나오고, 첫 예외에서 약 8초 뒤에 `SkyrimDiag_Crash_*.dmp`가 있어야 합니다. 90초가 지나면 게임이 다시 움직이므로 메뉴로 끝낼 수 있습니다. `No dump written`이 나오면 멈춤을 놓친 것입니다.
+
 `Documents\My Games\Skyrim Special Edition\SKSE\CrashTester.ini`(MO2 가상 폴더가 아닌 실제 폴더라 실행 중에 바꿔도 됨):
 
 ```
 [CrashTester]
-AutoScenario=1      ; 1: 프리징 2번 뒤 가장 가까운 NPC로 F1, 2: F2, 3: F3, 4: F6, 5: F7, 6: F8, 7: F9, 8: F10, 9: F11, 10: F5, 11: Insert, 12: Delete, 13: End, 14: Home, 15: PageUp, 16: PageDown, 17: 메인 메뉴 프리징 2회, 18: 처리된 중단점 뒤의 C++ 예외, 0: 단축키만
+AutoScenario=1      ; 1: 프리징 2번 뒤 가장 가까운 NPC로 F1, 2: F2, 3: F3, 4: F6, 5: F7, 6: F8, 7: F9, 8: F10, 9: F11, 10: F5, 11: Insert, 12: Delete, 13: End, 14: Home, 15: PageUp, 16: PageDown, 17: 메인 메뉴 프리징 2회, 18: 처리된 중단점 뒤의 C++ 예외, 19: 예외 처리 중 멈춤, 0: 단축키만
 SaveName=<세이브 파일 이름, .ess 제외>
 StartDelaySec=20
 RepeatCount=6         ; Insert 시나리오가 예외를 내는 횟수(1~50). 단축키에도 적용

@@ -11,6 +11,7 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <regex>
@@ -73,6 +74,7 @@ using skydiag::tests::runtime::MakeTempDir;
 using skydiag::tests::runtime::MakeTestConfig;
 using skydiag::tests::runtime::ParkedGame;
 using skydiag::tests::runtime::ReadAllTextUtf8;
+using skydiag::tests::runtime::RecordAltF4;
 using skydiag::tests::runtime::RemoteParkedThread;
 using skydiag::tests::runtime::Require;
 using skydiag::tests::runtime::TerminateChildProcess;
@@ -4313,6 +4315,7 @@ struct SecondFaultHarness
   // suspends its other threads, and dbghelp then needs the heap and the loader:
   // a thread suspended while holding either stalled the dump for good.
   const ParkedGame game;
+  const std::uint64_t addressA = game.ids.handledFaultAddress ? game.ids.handledFaultAddress : kAddressA;
   const RemoteParkedThread faultA{game.ids.faultA};
   const RemoteParkedThread faultB{game.ids.faultB};
   skydiag::helper::AttachedProcess proc = MakeAttachedProcessForChild(game.child, shared.get());
@@ -4321,7 +4324,7 @@ struct SecondFaultHarness
   HelperConfig cfg = MakeTestConfig();
   skydiag::helper::internal::HelperLoopState state{};
 
-  SecondFaultHarness()
+  explicit SecondFaultHarness(ParkedGame::Fault gameFaultA = ParkedGame::Fault::kParked) : game{gameFaultA}
   {
     proc.crashEvent = MakeSignalEvent(true);
     proc.dumpSettledEvent = MakeSignalEvent(false);
@@ -4338,12 +4341,12 @@ struct SecondFaultHarness
     shared->header.state_flags = skydiag::kState_Frozen;
     auto& first = shared->header.crash;
     first.exception_code = kCodeA;
-    first.exception_addr = kAddressA;
+    first.exception_addr = addressA;
     first.faulting_tid = faultA.tid();
     first.context = faultA.Context();
     first.context.Rax = kRegisterA;
     first.exception_record.ExceptionCode = kCodeA;
-    first.exception_record.ExceptionAddress = reinterpret_cast<PVOID>(kAddressA);
+    first.exception_record.ExceptionAddress = reinterpret_cast<PVOID>(addressA);
     slot.tid = faultB.tid();
     slot.code = kCodeB;
     slot.address = kAddressB;
@@ -4520,7 +4523,7 @@ void CheckSecondFaultDump(
   Require(exception.ThreadId == (supplemental ? harness.slot.tid : harness.faultA.tid()),
     "The exception thread is the selected fault's thread");
   Require(exception.ExceptionRecord.ExceptionCode == (supplemental ? harness.kCodeB : harness.kCodeA) &&
-      exception.ExceptionRecord.ExceptionAddress == (supplemental ? harness.kAddressB : harness.kAddressA),
+      exception.ExceptionRecord.ExceptionAddress == (supplemental ? harness.kAddressB : harness.addressA),
     "The exception record belongs to the selected fault");
   CONTEXT context{};
   Require(exception.ThreadContext.DataSize >= sizeof(context), "The saved CONTEXT must be present");
@@ -4536,7 +4539,7 @@ void CheckSecondFaultDump(
     std::memcpy(&stream, bytes, sizeof(stream));
     Require(stream.version == second::kVersion && stream.size == sizeof(stream) &&
         stream.a_crash_seq == harness.kSequence && stream.a_tid == harness.faultA.tid() &&
-        stream.a_code == harness.kCodeA && stream.a_address == harness.kAddressA &&
+        stream.a_code == harness.kCodeA && stream.a_address == harness.addressA &&
         stream.tid == harness.slot.tid && stream.code == harness.kCodeB &&
         stream.address == harness.kAddressB && stream.qpc == harness.slot.qpc,
       "The second fault stream describes both A and B");
@@ -4545,7 +4548,7 @@ void CheckSecondFaultDump(
       size == sizeof(skydiag::SharedLayout), "A blackbox snapshot is available");
   skydiag::SharedHeader header{};
   std::memcpy(&header, bytes, sizeof(header));
-  Require(header.crash_seq == harness.kSequence && header.crash.exception_addr == harness.kAddressA,
+  Require(header.crash_seq == harness.kSequence && header.crash.exception_addr == harness.addressA,
     "The blackbox header still describes the first fault");
 
   UnmapViewOfFile(view);
@@ -5119,6 +5122,216 @@ void TestSecondFaultRecordOnly()
       Require(context.at("second_fault").at("reason") == c.reason, "A records why no supplemental dump was written");
     }
   }
+}
+
+// ADR-0055: Streamline's handler around Present writes its own dump inside the
+// game. The frames after each fault still move the heartbeat, until one of
+// those dumps never ends (2026-12-23). `beats` says for each check whether the
+// heartbeat moves during it.
+void CheckFaultInHandler(
+  std::string_view beats, const std::function<void(const SecondFaultHarness&, std::size_t check)>& duringCheck,
+  bool dumpExpected, bool dumpFirst = false)
+{
+  SecondFaultHarness harness(ParkedGame::Fault::kInHandler);
+  harness.proc.unhandledHold = MakeSignalEvent(true);
+  harness.cfg.checkRecoveryBeforeCrashDump = !dumpFirst;
+  auto& header = harness.shared->header;
+  std::size_t check = 0;
+  ScopedCrashFilterWaitObserver observer([&](CrashFilterWait wait) {
+    if (wait != CrashFilterWait::kHeartbeatCheck) {
+      return;
+    }
+    Require(check < beats.size(), "No more checks than expected");
+    if (duringCheck) {
+      duringCheck(harness, check);
+    }
+    if (beats[check++] == 'A') {
+      header.last_heartbeat_qpc = QpcNow();
+    }
+  });
+  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state), "Fault handled");
+  Require(!observer.Failed() && check == beats.size(), "Every check was made");
+  const auto& crash = harness.state.crashCaptured;
+  Require(crash.latched == dumpExpected, dumpExpected
+    ? "A game that stopped inside the handler is captured" : "A game that runs on is released");
+  if (dumpExpected) {
+    CheckSecondFaultDump(harness.state.capturedCrashDumpPath, harness, false);
+    const auto context = harness.ReadManifest().at("context");
+    const bool unhandled = WaitForSingleObject(harness.proc.unhandledEvent, 0) == WAIT_OBJECT_0;
+    Require(context.value("unhandled_exception_signal", false) == unhandled &&
+        context.value("stopped_in_handler", false) == !unhandled,
+      "The incident says whether the game stopped in the handler or nothing handled the exception");
+  } else {
+    Require(!HasDumpFile(harness.outBase) && (header.state_flags & skydiag::kState_Frozen) == 0,
+      "The release writes no dump and lets the plugin record the next fault");
+  }
+}
+
+void TestFreezeInsideTheHandler()
+{
+  const auto leaveAt = [](std::size_t at) {
+    return [at](const SecondFaultHarness& harness, std::size_t check) {
+      if (check == at) {
+        harness.game.LeaveHandler();
+      }
+    };
+  };
+  CheckFaultInHandler("AASS", nullptr, /*dumpExpected=*/true);
+  CheckFaultInHandler("AASS", nullptr, /*dumpExpected=*/true, /*dumpFirst=*/true);
+  // A crash: the top-level filter runs inside the dispatch as well.
+  CheckFaultInHandler("S", [](const SecondFaultHarness& harness, std::size_t) {
+    SetEvent(harness.proc.unhandledEvent);
+  }, /*dumpExpected=*/true);
+  // The handler ended: its dispatch is still in memory, but not in use.
+  CheckFaultInHandler("AA", leaveAt(0), /*dumpExpected=*/false);
+  CheckFaultInHandler("AAS", leaveAt(2), /*dumpExpected=*/false);
+  // A handler that takes long beside a game that runs on.
+  CheckFaultInHandler("AAAA", nullptr, /*dumpExpected=*/false);
+}
+
+// The player closes a game that has stood still in a handler. It ends with code
+// 0 as after any close request, which does not say that the exception was
+// handled: the dump of the freeze stays, and its viewer opens.
+void TestGameClosedAfterItStoppedInTheHandler()
+{
+  SecondFaultHarness harness(ParkedGame::Fault::kInHandler);
+  harness.proc.unhandledHold = MakeSignalEvent(true);
+  harness.cfg.autoOpenCrashWaitForExitMs = 10'000u;
+  harness.cfg.dumpToolExe = CurrentExecutablePath().wstring();  // the stand-in viewer of wmain
+  const auto& header = harness.shared->header;
+  std::jthread player([&](const std::stop_token& stop) {
+    while (!HasFileWithPrefix(harness.outBase, L"SkyrimDiag_Incident_Crash_")) {
+      if (stop.stop_requested()) {
+        return;
+      }
+      Sleep(20);
+    }
+    RecordAltF4(harness.shared.get(), header.last_heartbeat_qpc + 11u * header.qpc_freq);
+    TerminateProcess(harness.game.child.pi.hProcess, 0);
+  });
+  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state), "Fault handled");
+  const auto dump = std::filesystem::path(harness.state.capturedCrashDumpPath);
+  Require(harness.state.crashCaptured.latched && FileExists(dump), "The freeze is captured");
+  Require(harness.ReadManifest().at("context").value("stopped_in_handler", false), "as a stop in the handler");
+  Require(WaitForSingleObject(harness.proc.process, 5000) == WAIT_OBJECT_0, "The player closed the game");
+  Require(HandleProcessExitTick(harness.cfg, harness.proc, harness.outBase, &harness.state), "The exit is handled");
+  WaitForStandInViewers();
+  Require(harness.state.crashCaptured.latched && FileExists(dump), "The exit with code 0 keeps the dump");
+  const auto log = ReadAllTextUtf8(harness.outBase / "SkyrimDiagHelper.log");
+  AssertContains(log, "DumpTool viewer launch succeeded (reason=crash_exit", "The viewer opens after the exit");
+  AssertContains(log, "Keeping the dump of that freeze", "The log says why the dump stays");
+  Require(log.find("suppressing deferred crash viewer") == std::string::npos &&
+      log.find("Process exited normally") == std::string::npos, "The exit is not taken for a handled exception");
+}
+
+// The same at an exit after the viewer's wait, and what does not count as the
+// player closing a frozen game.
+void TestExitCodeZeroAfterAStopInTheHandler()
+{
+  struct Case
+  {
+    std::string_view name;
+    std::uint64_t closedAfterSec;  // 0: no close request
+    bool stopped = true;
+    bool movedOn = false;
+    bool kept = false;
+  };
+  for (const auto& c : {
+         Case{.name = "closed after the hang threshold", .closedAfterSec = 11, .kept = true},
+         Case{.name = "closed before it", .closedAfterSec = 9},
+         Case{.name = "not closed by the player", .closedAfterSec = 0},
+         Case{.name = "a crash that did not stop in a handler", .closedAfterSec = 11, .stopped = false},
+         Case{.name = "a game that moved on before it was closed", .closedAfterSec = 11, .movedOn = true},
+       }) {
+    const auto outBase = MakeTempDir(L"skydiag_handler_stop_exit");
+    ClearLog(outBase);
+    auto shared = MakeSharedLayout();
+    auto& header = shared->header;
+    header.qpc_freq = QpcFrequency();
+    header.last_heartbeat_qpc = QpcNow();
+    auto child = LaunchSleepingChildProcess();
+    auto proc = MakeAttachedProcessForChild(child, shared.get());
+    auto cfg = MakeTestConfig();
+    cfg.autoOpenViewerOnCrash = true;
+    cfg.dumpToolExe = CurrentExecutablePath().wstring();
+    const auto dump = outBase / "SkyrimDiag_Crash_20261226_120000_001.dmp";
+    WriteAllTextUtf8(dump, "dump");
+    skydiag::helper::internal::HelperLoopState state{};
+    state.crashCaptured.latched = true;
+    state.crashCaptured.capturedInfo =
+      skydiag::helper::internal::BuildCrashEventInfo(EXCEPTION_ACCESS_VIOLATION, 0x1234u, child.pi.dwThreadId, 0u);
+    state.crashCaptured.stoppedInHandlerQpc = c.stopped ? header.last_heartbeat_qpc : 0u;
+    state.capturedCrashDumpPath = state.pendingCrashViewerDumpPath = dump.wstring();
+    if (c.closedAfterSec != 0u) {
+      RecordAltF4(shared.get(), header.last_heartbeat_qpc + c.closedAfterSec * header.qpc_freq);
+    }
+    if (c.movedOn) {
+      ++header.last_heartbeat_qpc;
+    }
+    Require(TerminateProcess(child.pi.hProcess, 0) && WaitForSingleObject(child.pi.hProcess, 5000) == WAIT_OBJECT_0,
+      "The game ends with code 0");
+    Require(HandleProcessExitTick(cfg, proc, outBase, &state), "The exit is handled");
+    WaitForStandInViewers();
+    const auto log = ReadAllTextUtf8(outBase / "SkyrimDiagHelper.log");
+    Require(FileExists(dump) == c.kept && state.crashCaptured.latched == c.kept, c.name);
+    Require((log.find("DumpTool viewer launch succeeded") != std::string::npos) == c.kept, c.name);
+    ShutdownRetentionWorker();
+    TerminateChildProcess(&child);
+    std::filesystem::remove_all(outBase);
+  }
+}
+
+// A second fault does not hide the stop: whether that one was resumed can be
+// settled after this capture, and the analyzer judges the two together.
+void TestStopInTheHandlerBesideASecondFault()
+{
+  SecondFaultHarness harness(ParkedGame::Fault::kInHandler);
+  harness.proc.unhandledHold = MakeSignalEvent(true);
+  std::jthread plugin([&](const std::stop_token& stop) {
+    while (!stop.stop_requested() && !WaitForRecoveryCheck(harness, "unhandled-exception signal and hold ready")) {
+    }
+    harness.Publish();
+    if (WaitForSingleObject(harness.proc.secondFaultSettled, 60000) == WAIT_OBJECT_0) {
+      second::MarkResumed(harness.slot, harness.kSequence);
+    }
+  });
+  Require(HandleCrashEventTickForState(harness.cfg, harness.proc, harness.outBase, &harness.state), "Fault handled");
+  plugin.join();
+  const auto context = harness.ReadManifest().at("context");
+  Require(context.contains("second_fault") && context.value("stopped_in_handler", false),
+    "The incident records the stop and the second fault");
+}
+
+// A recapture is another dump of the same incident: its record says what the
+// first one says of the exception, and nothing else of it.
+void TestRecaptureKeepsWhatWasSeenOfTheException()
+{
+  SecondFaultHarness harness;
+  ResetEvent(harness.proc.crashEvent);  // the first dump settled it
+  skydiag::helper::internal::PendingCrashAnalysis task{};
+  task.dumpPath = (harness.outBase / L"SkyrimDiag_Crash_20261226_120000_001.dmp").wstring();
+  task.manifestPath = harness.outBase / L"SkyrimDiag_Incident_Crash_20261226_120000_001.json";
+  skydiag::helper::internal::PendingCrashRecaptureContext recapture{};
+  recapture.recaptureDecision.shouldRecapture = true;
+  recapture.recaptureDecision.targetProfile = skydiag::helper::RecaptureTargetProfile::kCrashRicher;
+  const auto recaptured = [&](const nlohmann::json& incident) {
+    WriteAllTextUtf8(task.manifestPath, incident.dump());
+    const auto written = skydiag::helper::internal::ApplyCrashRecaptureDecision(
+      harness.cfg, harness.proc, harness.outBase, task, recapture);
+    Require(!written.manifest.empty(), "The recapture is written");
+    auto context = nlohmann::json::parse(ReadAllTextUtf8(written.manifest)).at("context");
+    std::filesystem::remove(written.manifest);
+    std::filesystem::remove(written.dump);
+    Require(context.at("reason") == "auto_recapture" && context.contains("source_dump"), "It says what it is");
+    return context;
+  };
+  const nlohmann::json seen = {{"stopped_in_handler", true}, {"second_fault", {{"resumed", true}}}, {"in_menu", true}};
+  const auto freeze = recaptured({{"context", seen}});
+  Require(freeze.value("stopped_in_handler", false) && freeze.at("second_fault") == seen.at("second_fault") &&
+      !freeze.contains("in_menu") && !freeze.contains("unhandled_exception_signal"), "A stop in the handler stays one");
+  const auto crash = recaptured({{"context", {{"unhandled_exception_signal", true}}}});
+  Require(crash.value("unhandled_exception_signal", false) && !crash.contains("stopped_in_handler"), "A crash stays one");
+  Require(!recaptured(nlohmann::json::object()).contains("stopped_in_handler"), "Nothing is made up");
 }
 
 // C6: B's dump that cannot be written settles B with its reason; A is as
@@ -5842,6 +6055,14 @@ int wmain(int argc, wchar_t** argv)
       SKYDIAG_RUN_TEST(TestSecondFaultNeverOverwritesDumpFiles);
       SKYDIAG_RUN_TEST(TestSecondFaultFilesAreNeverReplaced);
       SKYDIAG_RUN_TEST(TestSecondFaultMappingMismatch);
+      return 0;
+    }
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--freeze-in-handler") {
+      SKYDIAG_RUN_TEST(TestFreezeInsideTheHandler);
+      SKYDIAG_RUN_TEST(TestGameClosedAfterItStoppedInTheHandler);
+      SKYDIAG_RUN_TEST(TestExitCodeZeroAfterAStopInTheHandler);
+      SKYDIAG_RUN_TEST(TestStopInTheHandlerBesideASecondFault);
+      SKYDIAG_RUN_TEST(TestRecaptureKeepsWhatWasSeenOfTheException);
       return 0;
     }
     // The stand-in for the dump viewer (HelperConfig::dumpToolExe), started as
