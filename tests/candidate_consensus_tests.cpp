@@ -827,10 +827,21 @@ void TestConflictingEvidenceOutranksResourceOnlyRelatedCandidate()
 
 void TestExceptionThreadSelectionPolicyIsOrderIndependent()
 {
-  assert(scoring_policy::ShouldSelectStackwalkCandidate(false, 0u, 0u, true, 40u, 4u, 40u));
-  assert(!scoring_policy::ShouldSelectStackwalkCandidate(true, 40u, 4u, true, 90u, 50u, 40u));
-  assert(scoring_policy::ShouldSelectStackwalkCandidate(true, 90u, 50u, true, 40u, 4u, 40u));
-  assert(scoring_policy::ShouldSelectStackwalkCandidate(true, 10u, 4u, true, 20u, 5u, 0u));
+  using enum scoring_policy::ThreadPreference;
+  assert(scoring_policy::ShouldSelectStackwalkCandidate(false, kOther, 0u, true, kAuthoritative, 4u));
+  // The thread the capture is most about wins whatever the scores, and in
+  // either order.
+  const auto levels = { kOther, kDeadlocked, kAuthoritative };
+  for (const auto low : levels) {
+    for (const auto high : levels) {
+      if (low < high) {
+        assert(!scoring_policy::ShouldSelectStackwalkCandidate(true, high, 4u, true, low, 50u));
+        assert(scoring_policy::ShouldSelectStackwalkCandidate(true, low, 50u, true, high, 4u));
+      }
+    }
+    assert(scoring_policy::ShouldSelectStackwalkCandidate(true, low, 4u, true, low, 5u));
+    assert(!scoring_policy::ShouldSelectStackwalkCandidate(true, low, 5u, true, low, 5u));
+  }
 }
 
 void TestHookFallbackPromotionRequiresNearTieAndMinimumEvidence()

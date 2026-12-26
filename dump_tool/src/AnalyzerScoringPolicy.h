@@ -56,18 +56,27 @@ constexpr i18n::ConfidenceLevel TopSuspectCallstackConfidence(
   return i18n::ConfidenceLevel::kLow;
 }
 
-// The capture's authoritative thread (the exception thread for CTDs or the
-// inferred game main thread for hangs) is the primary stack whenever it
-// produced a usable candidate. Numeric TID ordering and a higher score on an
-// auxiliary thread must not replace it.
+// How much a capture is about a thread. The capture's authoritative thread (the
+// exception thread for CTDs, the inferred game main thread for hangs) is the
+// primary stack whenever it produced a usable candidate. In a deadlock the
+// deadlocked threads come first, and the main thread leads them only when it is
+// one of them (ADR-0054).
+enum class ThreadPreference : std::uint8_t
+{
+  kOther,
+  kDeadlocked,
+  kAuthoritative,
+};
+
+// Numeric TID ordering and a higher score on a thread the capture is less
+// about must not replace a candidate.
 constexpr bool ShouldSelectStackwalkCandidate(
   bool currentHasCandidate,
-  std::uint32_t currentTid,
+  ThreadPreference currentPreference,
   std::uint32_t currentScore,
   bool candidateHasCandidate,
-  std::uint32_t candidateTid,
-  std::uint32_t candidateScore,
-  std::uint32_t preferredTid) noexcept
+  ThreadPreference candidatePreference,
+  std::uint32_t candidateScore) noexcept
 {
   if (!candidateHasCandidate) {
     return false;
@@ -76,14 +85,9 @@ constexpr bool ShouldSelectStackwalkCandidate(
     return true;
   }
 
-  if (preferredTid != 0u) {
-    const bool currentIsPreferred = currentTid == preferredTid;
-    const bool candidateIsPreferred = candidateTid == preferredTid;
-    if (currentIsPreferred != candidateIsPreferred) {
-      return candidateIsPreferred;
-    }
+  if (currentPreference != candidatePreference) {
+    return candidatePreference > currentPreference;
   }
-
   return candidateScore > currentScore;
 }
 

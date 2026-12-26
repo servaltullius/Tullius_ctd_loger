@@ -127,9 +127,9 @@ void AddMainThreadWaitReason(
     // for a DXGI critical section) only says where the main thread called in.
     line = en
       ? (L"The main thread was waiting" + (where.empty() ? std::wstring{} : (L" (in " + where + L")")) + L" for a " +
-          DescribeLockType(*lockOwner, en) + L" held by " + DescribeLockOwnerThread(*lockOwner, en) +
+          DescribeLockType(lockOwner->lock_type, en) + L" held by " + DescribeLockOwnerThread(*lockOwner, en) +
           (lockOwner->confirmed ? L"; both WCT passes named the same owner" : L"; not confirmed by a second WCT pass"))
-      : (L"메인 스레드가 " + DescribeLockOwnerThread(*lockOwner, en) + L"이(가) 쥔 " + DescribeLockType(*lockOwner, en) +
+      : (L"메인 스레드가 " + DescribeLockOwnerThread(*lockOwner, en) + L"이(가) 쥔 " + DescribeLockType(lockOwner->lock_type, en) +
           L" 잠금을 기다리고 있었음" + (where.empty() ? std::wstring{} : (L"(대기 위치: " + where + L")")) +
           (lockOwner->confirmed ? L"; WCT 두 번 모두 같은 소유 스레드를 가리킴" : L"; 두 번째 WCT로는 확인되지 않음"));
   } else if (wait.kind == "engine_wait" && wait.engine_wait_detail == "gpu_query_poll") {

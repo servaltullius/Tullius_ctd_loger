@@ -1825,7 +1825,7 @@ internal static partial class Program
             foreach (var cause in new[]
             {
                 "gpu_driver", "external_software", "crash_logger_thread_dump", "damaged_save",
-                "engine_lock_deadlock", "engine_spin_nan", "second_fault_crash", "crash_logger_later_crash",
+                "deadlock", "engine_lock_deadlock", "engine_spin_nan", "second_fault_crash", "crash_logger_later_crash",
                 "known_issue", "known_mechanism",
             })
             {

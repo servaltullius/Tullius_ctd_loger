@@ -62,7 +62,7 @@ struct Lead
   bool is_actively_running = false; // Running+advancing across WCT passes with a running pool peer
   i18n::ConfidenceLevel level = i18n::ConfidenceLevel::kUnknown;
   Doubt doubt = Doubt::kNone;
-  std::wstring conflict_name;  // the other mod, for Doubt::kConflict
+  std::wstring conflict_name;  // the other mod, for Doubt::kConflict and kDeadlock
 };
 
 std::wstring BaseName(std::wstring_view path);

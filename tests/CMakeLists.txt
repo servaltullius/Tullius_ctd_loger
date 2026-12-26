@@ -1374,6 +1374,32 @@ if(WIN32)
     COMMAND skydiag_graphics_driver_hang_e2e_tests "$<TARGET_FILE:skydiag_fake_graphics_driver>")
   set_tests_properties(skydiag_graphics_driver_hang_e2e_tests PROPERTIES TIMEOUT 120)
 
+  # ADR-0054: real hang captures of two threads that wait for each other's
+  # lock. The program is called SkyrimAE.exe, a name the analyzer takes for the
+  # game but local tools that look for a running SkyrimSE.exe do not. Copies of
+  # the stand-in DLL are the mods on its threads.
+  add_library(skydiag_fake_deadlock_mod SHARED
+    fake_deadlock_mod_dll.cpp
+  )
+  add_executable(skydiag_deadlock_hang_e2e_tests
+    deadlock_hang_e2e_tests.cpp
+  )
+  set_target_properties(skydiag_deadlock_hang_e2e_tests PROPERTIES
+    OUTPUT_NAME SkyrimAE
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/deadlock_hang_e2e"
+  )
+  target_include_directories(skydiag_deadlock_hang_e2e_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
+  )
+  target_link_libraries(skydiag_deadlock_hang_e2e_tests PRIVATE
+    skydiag_helper_runtime_test_support
+    SkyrimDiagDumpToolCore
+  )
+  add_dependencies(skydiag_deadlock_hang_e2e_tests skydiag_fake_deadlock_mod)
+  add_test(NAME skydiag_deadlock_hang_e2e_tests
+    COMMAND skydiag_deadlock_hang_e2e_tests "$<TARGET_FILE:skydiag_fake_deadlock_mod>")
+  set_tests_properties(skydiag_deadlock_hang_e2e_tests PROPERTIES TIMEOUT 120)
+
   # ADR-0050: a crash inside a console command, below a mod that hooked the
   # console. The program is called SkyrimSE.exe and has a command table of its
   # own; the stand-in DLL is loaded as the mod.

@@ -56,3 +56,4 @@ ADR index:
 - `0051-earlier-exception-below-a-cut.md`
 - `0052-bounded-wait-chain-capture.md`
 - `0053-critical-section-owners-from-the-section.md`
+- `0054-deadlock-names-its-threads.md`

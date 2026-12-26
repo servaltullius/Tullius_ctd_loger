@@ -26,6 +26,7 @@ constexpr TagRule kTagRules[] = {
   { "known_mechanism", kRecommendationGroupImmediate, L"[Known crash mechanism]", L"[알려진 크래시 메커니즘]" },
   { "modal_dialog", kRecommendationGroupImmediate, L"[Modal dialog]", L"[Modal 대화상자]" },
   { "main_thread", kRecommendationGroupImmediate, L"[Main thread]", L"[메인 스레드]" },
+  { "deadlock", kRecommendationGroupImmediate, L"[Deadlock]", L"[교착]" },
   { "synchronization_stall", kRecommendationGroupImmediate, L"[Synchronization stall]", L"[동기화 정지]" },
   { "actionable_candidate", kRecommendationGroupImmediate, L"[Actionable candidate]", L"[행동 우선 후보]" },
   { "crash_logger_frame", kRecommendationGroupImmediate, L"[Crash Logger frame]", L"[Crash Logger 프레임]" },
