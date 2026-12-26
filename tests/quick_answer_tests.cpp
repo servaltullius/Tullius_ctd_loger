@@ -1790,6 +1790,131 @@ void TestStallStackScanSuspectIsNearby()
   }
 }
 
+// ADR-0054: whose module the answer names when some threads are deadlocked.
+void TestDeadlockAnswerFollowsItsThreads()
+{
+  using MainThread = skydiag::dump_tool::WaitCycleInfo::MainThread;
+  using skydiag::dump_tool::WaitCycleThread;
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult base{};
+    base.dump_path = L"C:\\Logs\\SkyrimDiag_Hang_20261225_184843_081.dmp";
+    base.freeze_analysis.has_analysis = true;
+    base.freeze_analysis.state_id = "deadlock_likely";
+    base.freeze_analysis.confidence_level = i18n::ConfidenceLevel::kMedium;
+    base.suspects_from_stackwalk = true;
+    base.wait_cycle.cycles = { { WaitCycleThread{ 1000u, "critical_section" }, WaitCycleThread{ 2000u, "mutex" } } };
+    const auto withSuspect = [&](std::wstring file, bool fromMainThread, MainThread mainThread) {
+      auto r = base;
+      SuspectItem s{};
+      s.module_filename = std::move(file);
+      s.score = 8u;
+      s.confidence_level = i18n::ConfidenceLevel::kMedium;
+      s.confidence = i18n::ConfidenceText(lang, s.confidence_level);
+      r.suspects.push_back(s);
+      r.suspects_from_main_thread = fromMainThread;
+      r.wait_cycle.main_thread = mainThread;
+      return r;
+    };
+
+    // The suspect is from the main thread, which is not in the deadlock.
+    for (const auto mainThread : { MainThread::kNotLinked, MainThread::kBehindCycle }) {
+      auto r = withSuspect(L"OnMainThread.dll", true, mainThread);
+      BuildEvidenceAndSummary(r, lang);
+      const auto& answer = r.quick_answer;
+      Require(answer.case_id == "deadlock" && answer.suspect_file.empty() && answer.likelihood == "medium",
+        "a deadlock without a mod is the answer itself");
+      RequirePlainWords(answer, "the deadlock answer is in plain words");
+      RequireNoDisableInstructions(answer.action);
+      for (const auto& text : { r.summary_sentence, answer.headline, answer.why_not_certain }) {
+        Require(!Contains(text, L"OnMainThread.dll"), "the main thread's module is not named");
+      }
+      Require(Contains(answer.why_not_certain, en ? L"not that the game froze because of them" : L"그 때문에 멈췄는지는") ==
+                (mainThread == MainThread::kNotLinked),
+        "a main thread with no wait to them leaves the link open");
+      Require(r.actionable_candidates.empty(), "nor is it a candidate");
+      // Not the tip about files two mods provide, which most load orders get.
+      r.recommendations.push_back(en ? L"[Conflict] x" : L"[충돌] x");
+      Require(r.recommendations[skydiag::dump_tool::SelectNextActionIndex(r.recommendations)].starts_with(
+                en ? L"[Deadlock] " : L"[교착] "),
+        "the next action is about the deadlock");
+      Require(std::any_of(r.evidence.begin(), r.evidence.end(), [&](const auto& item) {
+        return Contains(item.details, en ? L"thread 1000 waited for a critical section held by thread 2000"
+                                         : L"스레드 1000은(는) 스레드 2000이(가) 쥔 크리티컬 섹션을 기다림") &&
+          Contains(item.details, en ? L"thread 2000 waited for a mutex held by thread 1000"
+                                    : L"스레드 2000은(는) 스레드 1000이(가) 쥔 뮤텍스를 기다림");
+      }), "the evidence says who waited for whom");
+    }
+
+    // The suspect is a deadlocked thread's.
+    auto member = withSuspect(L"InDeadlock.dll", false, MainThread::kNotLinked);
+    member.wait_cycle.cycles[0][1].module_filename = L"InDeadlock.dll";
+    BuildEvidenceAndSummary(member, lang);
+    Require(member.quick_answer.suspect_file == L"InDeadlock.dll" &&
+              Contains(member.quick_answer.why_not_certain, en ? L"this mod was one of them" : L"이 모드도 그중 하나"),
+      "a deadlocked thread's module leads");
+    Require(Contains(member.summary_sentence, L"InDeadlock.dll"), "in the summary too");
+    // Naming a mod does not settle whether the deadlock froze the game.
+    for (const auto mainThread :
+         { MainThread::kUnknown, MainThread::kInCycle, MainThread::kBehindCycle, MainThread::kNotLinked }) {
+      auto r = member;
+      r.wait_cycle.main_thread = mainThread;
+      BuildEvidenceAndSummary(r, lang);
+      Require(Contains(r.quick_answer.why_not_certain, en ? L"not show that the game froze because of them" : L"그 때문에 멈췄는지") ==
+                (mainThread == MainThread::kNotLinked || mainThread == MainThread::kUnknown),
+        "the answer says when the link to the freeze is open");
+      RequirePlainWords(r.quick_answer, "in plain words");
+      Require(Contains(r.summary_sentence, en ? L"does not show directly that they froze the game" : L"멈추게 했는지는 덤프에 직접 보이지") ==
+                (mainThread == MainThread::kNotLinked),
+        "so does the summary");
+    }
+
+    // The walks of the deadlocked threads named no mod; one that only lies in
+    // the main thread's stack memory is no part of the deadlock.
+    auto scanned = withSuspect(L"Nearby.dll", true, MainThread::kInCycle);
+    scanned.suspects_from_stackwalk = false;
+    BuildEvidenceAndSummary(scanned, lang);
+    Require(scanned.quick_answer.case_id == "deadlock" && !Contains(scanned.summary_sentence, L"Nearby.dll") &&
+              scanned.actionable_candidates.empty(),
+      "a pointer scan names no mod of a deadlock");
+
+    // The main thread is deadlocked, but waited in the game's code: the mod on
+    // its stack only called that code (ADR-0009). One WCT pass read the lock.
+    auto called = withSuspect(L"OnMainThread.dll", true, MainThread::kInCycle);
+    called.suspects[0].confidence_level = i18n::ConfidenceLevel::kLow;
+    called.main_thread_wait.kind = "engine_wait";
+    called.main_thread_wait.waiting_module = L"SkyrimSE.exe";
+    called.main_thread_lock_owner.tid = 2000u;
+    called.main_thread_lock_owner.lock_type = "critical_section";
+    called.wait_cycle.cycles[0][0].module_filename = L"OnMainThread.dll";
+    called.wait_cycle.cycles[0][0].call_path_only = true;
+    BuildEvidenceAndSummary(called, lang);
+    Require(called.quick_answer.case_id == "deadlock", "a mod on the call path is not the answer");
+    for (const auto& text : called.recommendations) {
+      Require(!Contains(text, L"OnMainThread.dll"), "no advice is about a mod on the call path");
+    }
+
+    // Two mods are in the same deadlock: neither is told apart as the cause.
+    auto two = member;
+    two.wait_cycle.cycles[0][0].module_filename = L"Other.dll";
+    two.wait_cycle.cycles[0][0].mod_name = L"Other Mod";
+    BuildEvidenceAndSummary(two, lang);
+    Require(two.quick_answer.suspect_file == L"InDeadlock.dll" &&
+              Contains(two.quick_answer.why_not_certain, L"Other Mod"),
+      "the other mod of the deadlock is named with it");
+    // A hook framework is on many threads, so it is not worth a second name.
+    two.wait_cycle.cycles[0][0].module_filename = L"EngineFixes.dll";
+    two.wait_cycle.cycles[0][0].mod_name = L"Other Mod";
+    BuildEvidenceAndSummary(two, lang);
+    Require(!Contains(two.quick_answer.why_not_certain, L"Other Mod"), "a hook framework is not");
+    // One in another deadlock is not.
+    auto apart = member;
+    apart.wait_cycle.cycles.push_back({ WaitCycleThread{ 3000u, "mutex", {}, L"Other.dll", L"Other Mod" } });
+    BuildEvidenceAndSummary(apart, lang);
+    Require(!Contains(apart.quick_answer.why_not_certain, L"Other Mod"), "a mod of another deadlock is not");
+  }
+}
+
 void TestFreezeStackScanSkipsPassiveHooks()
 {
   struct ScanHit
@@ -5060,6 +5185,7 @@ int main()
     TestFreezeStackScanIsWeak();
     TestStallStackScanSuspectIsNearby();
     TestFreezeStackScanSkipsPassiveHooks();
+    TestDeadlockAnswerFollowsItsThreads();
     TestFreezeScanEvidenceWhenCrashAndHangSignalsOverlap();
     TestSnapshotsAndCleanExit();
     TestSummaryAndReportStartWithIt();

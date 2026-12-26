@@ -714,9 +714,9 @@ void BuildActionableCandidates(AnalysisResult& r, i18n::Language lang, const Evi
   AddCrashLoggerFrameSignals(r, en, &signals);
   AddCrashLoggerSignals(r, en, &signals);
   // A main thread waiting in the engine, or inside the graphics driver, says
-  // nothing about the plugins further down its stack (ADR-0009). Suspects from another
-  // thread (a WCT cycle member) still count.
-  if (!IsBystanderWait(r.main_thread_wait) || !r.suspects_from_main_thread) {
+  // nothing about the plugins further down its stack (ADR-0009). Nor does one
+  // outside the deadlock (ADR-0054). Suspects from a deadlocked thread count.
+  if (!SuspectsAreMainThreadCallPath(r)) {
     AddStackSignals(r, ctx, &signals);
   } else {
     AddBlockedGameThreadSignal(r, en, &signals);

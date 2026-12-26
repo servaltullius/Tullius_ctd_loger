@@ -846,8 +846,9 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   // stack plugins on its call path (ADR-0009): the summary says not to remove
   // them, so they get no mod-specific action either. A lock owner named by
   // WCT comes first in the summary; one WCT pass alone keeps the stack advice.
-  const bool stackIsBystander = IsBystanderWait(r.main_thread_wait) && r.suspects_from_main_thread &&
-    r.main_thread_lock_owner.tid == 0u;
+  // A deadlock comes before that owner (ADR-0054).
+  const bool stackIsBystander = SuspectsAreMainThreadCallPath(r) &&
+    (r.main_thread_lock_owner.tid == 0u || !r.wait_cycle.cycles.empty());
   // Nor after a jump into freed code: the stack starts at its caller, which
   // may only have used the address (FaultJumpedIntoFreedCode).
   const bool allowTopSuspectActionRecommendations =
@@ -1146,7 +1147,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       const auto& path = wait.path_modules;
       const std::wstring mods = path.empty() ? std::wstring{} : JoinList(path, path.size(), L", ");
       r.recommendations.push_back(en
-        ? (L"[Main thread] The main thread was waiting for a " + DescribeLockType(owner, en) + L" held by " +
+        ? (L"[Main thread] The main thread was waiting for a " + DescribeLockType(owner.lock_type, en) + L" held by " +
             DescribeLockOwnerThread(owner, en) + L", and that thread was inside the graphics driver (" + owner.top_module +
             L"). " +
             (gpuFreezeWithDriverError
@@ -1155,7 +1156,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
                   L"generation" + detected + L".")) +
             (mods.empty() ? std::wstring{}
                           : (L" The plugins on the main thread's stack (" + mods + L") only called into the wait.")))
-        : (L"[메인 스레드] 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥔 " + DescribeLockType(owner, en) +
+        : (L"[메인 스레드] 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥔 " + DescribeLockType(owner.lock_type, en) +
             L" 잠금을 기다리고 있었고, 그 스레드는 그래픽 드라이버(" + owner.top_module +
             L") 안에 있었습니다. " +
             (gpuFreezeWithDriverError
@@ -1168,11 +1169,11 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
       // One WCT pass is not enough to send the player away from the stack.
       const auto& owner = r.main_thread_lock_owner;
       r.recommendations.push_back(en
-        ? (L"[Main thread] The main thread was waiting for a " + DescribeLockType(owner, en) + L" held by " +
+        ? (L"[Main thread] The main thread was waiting for a " + DescribeLockType(owner.lock_type, en) + L" held by " +
             DescribeLockOwnerThread(owner, en) +
             L". Look at what that thread runs rather than at the plugins on the main thread's stack; if the freeze repeats, "
             L"take a new capture while frozen and check whether the same thread holds the lock.")
-        : (L"[메인 스레드] 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥔 " + DescribeLockType(owner, en) +
+        : (L"[메인 스레드] 메인 스레드는 " + DescribeLockOwnerThread(owner, en) + L"이(가) 쥔 " + DescribeLockType(owner.lock_type, en) +
             L" 잠금을 기다리고 있었습니다. 메인 스레드 스택의 플러그인보다 그 스레드가 실행하던 모듈을 먼저 확인하세요. "
             L"프리징이 반복되면 멈춘 상태에서 새로 캡처해 같은 스레드가 잠금을 쥐고 있는지 비교하세요."));
     } else if (isHangLike && (IsGpuWait(wait) || IsInGraphicsDriver(wait))) {
@@ -1267,9 +1268,21 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     if (!isHangLike) {
       // No freeze-state advice.
     } else if (r.freeze_analysis.state_id == "deadlock_likely") {
-      r.recommendations.push_back(en
-        ? L"[Freeze] WCT cycle evidence makes deadlock the primary interpretation. Check synchronization-heavy mods and thread ownership first."
-        : L"[프리징] WCT cycle 근거가 있어 데드락 해석이 우선입니다. 동기화/후킹 성격이 강한 모드와 스레드 소유 관계를 먼저 확인하세요.");
+      const auto mods = WaitCycleMods(r.wait_cycle, /*withCallPath=*/false);
+      if (!mods.empty()) {
+        const auto names = JoinList(mods, 4, L", ");
+        r.recommendations.push_back(en
+          ? (L"[Deadlock] WCT shows threads waiting for each other (a deadlock). Check the mods on those threads first: " + names + L".")
+          : (L"[교착] WCT에서 서로를 기다리며 멈춘 스레드(데드락)가 확인됐습니다. 그 스레드들에 있는 모드부터 확인하세요: " + names + L"."));
+      } else if (!r.wait_cycle.cycles.empty()) {
+        r.recommendations.push_back(en
+          ? L"[Deadlock] WCT shows threads waiting for each other (a deadlock), but their stacks point to no mod to check first. Do not remove mods only because they appear in this report. If it keeps happening, share this report when asking for help; its evidence lists the threads and the locks."
+          : L"[교착] WCT에서 서로를 기다리며 멈춘 스레드(데드락)가 확인됐지만 그 스택에서 먼저 확인할 모드는 찾지 못했습니다. 이 리포트에 보인다는 이유만으로 모드를 빼지는 마세요. 계속 반복되면 도움을 요청할 때 이 리포트를 공유하세요. 스레드와 잠금은 근거 항목에 적혀 있습니다.");
+      } else {
+        r.recommendations.push_back(en
+          ? L"[Freeze] WCT cycle evidence makes deadlock the primary interpretation. Check synchronization-heavy mods and thread ownership first."
+          : L"[프리징] WCT cycle 근거가 있어 데드락 해석이 우선입니다. 동기화/후킹 성격이 강한 모드와 스레드 소유 관계를 먼저 확인하세요.");
+      }
       if (r.freeze_analysis.support_quality == "snapshot_consensus_backed") {
         r.recommendations.push_back(en
           ? L"[Freeze] Repeated WCT captures preserved the same cycle picture. Prioritize the repeated ownership chain before broad busy-wait triage."
@@ -1328,9 +1341,12 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
     if (isHangLike) {
       if (wct) {
         if (wct->cycles > 0) {
-          r.recommendations.push_back(en
-            ? L"[Hang] WCT detected isCycle=true thread(s). Deadlock is likely."
-            : L"[프리징] WCT에서 isCycle=true 스레드가 감지되었습니다. 데드락 가능성이 높습니다.");
+          // Unless the [Deadlock] line above says it (ADR-0054).
+          if (r.freeze_analysis.state_id != "deadlock_likely" || r.wait_cycle.cycles.empty()) {
+            r.recommendations.push_back(en
+              ? L"[Hang] WCT detected isCycle=true thread(s). Deadlock is likely."
+              : L"[프리징] WCT에서 isCycle=true 스레드가 감지되었습니다. 데드락 가능성이 높습니다.");
+          }
         } else if (!ctx.mainThreadWaiter && r.main_thread_lock_owner.tid == 0u && !HasBlockedGameThread(r.main_thread_wait)) {
           // A main thread blocked on a lock WCT can name, or waiting for a
           // game thread stuck in a plugin, is no busy wait.

@@ -637,6 +637,10 @@ void WriteFreezeReport(std::ostringstream& rpt, const AnalysisResult& r, bool en
       }
       rpt << "\n";
     }
+    for (const auto& cycle : r.wait_cycle.cycles) {
+      rpt << "  wait_cycle main_thread=" << WaitCycleMainThreadId(r.wait_cycle.main_thread) << " "
+          << WideToUtf8(DescribeWaitCycle(cycle, /*en=*/true)) << "\n";
+    }
     if (r.main_thread_lock_owner.tid != 0u) {
       const auto& owner = r.main_thread_lock_owner;
       rpt << "  lock_owner tid=" << owner.tid << " lock=" << owner.lock_type

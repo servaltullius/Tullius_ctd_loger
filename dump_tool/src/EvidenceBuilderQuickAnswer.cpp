@@ -361,6 +361,25 @@ static Lead GpuLead(std::wstring_view driver, i18n::ConfidenceLevel level, const
   return lead;
 }
 
+// Another mod in the same deadlock as the lead's (ADR-0054); empty when there is
+// none. Hook frameworks are on many threads, so they are not worth a second name.
+static std::wstring OtherModInDeadlock(const AnalysisResult& r, const Lead& lead)
+{
+  for (const auto& cycle : r.wait_cycle.cycles) {
+    const auto isLead = [&](const WaitCycleThread& thread) { return SameFile(thread.module_filename, lead.file); };
+    if (std::ranges::none_of(cycle, isLead)) {
+      continue;
+    }
+    for (const auto& thread : cycle) {
+      if (!isLead(thread) && !thread.call_path_only && IsModModule(r, thread.module_filename) &&
+          !minidump::IsKnownHookFramework(thread.module_filename)) {
+        return ModLead(r, thread.module_filename, thread.mod_name, i18n::ConfidenceLevel::kLow).name;
+      }
+    }
+  }
+  return {};
+}
+
 // The freeze branches of BuildSummarySentence, in the same order.
 Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
 {
@@ -423,7 +442,8 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     return lead;
   }
   if (r.freeze_analysis.state_id == "deadlock_likely" || r.freeze_analysis.state_id == "loader_stall_likely") {
-    const bool nameSuspect = suspect && !(IsBystanderWait(wait) && r.suspects_from_main_thread);
+    const bool deadlock = r.freeze_analysis.state_id == "deadlock_likely";
+    const bool nameSuspect = suspect && !SuspectsAreMainThreadCallPath(r);
     if (nameSuspect && IsModModule(r, suspect->module_filename)) {
       if (!r.suspects_from_stackwalk) {
         // The stack walk named no module, so the suspect is from the pointer
@@ -432,8 +452,15 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
         lead.doubt = Doubt::kNearbyOnly;
       } else {
         lead = SuspectLead(r, *suspect, suspectLevel(*suspect));
-        lead.doubt = r.freeze_analysis.state_id == "deadlock_likely" ? Doubt::kDeadlock : Doubt::kFreezeRunning;
+        lead.doubt = deadlock ? Doubt::kDeadlock : Doubt::kFreezeRunning;
+        if (deadlock) {
+          lead.conflict_name = OtherModInDeadlock(r, lead);
+        }
       }
+    } else if (deadlock && !r.wait_cycle.cycles.empty()) {
+      // No mod is named: the deadlocked threads had none to suspect
+      // (BuildQuickAnswer says so in its own words).
+      lead.case_id = "deadlock";
     }
     return lead;
   }

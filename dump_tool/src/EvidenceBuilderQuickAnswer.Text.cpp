@@ -184,6 +184,12 @@ std::wstring WhyFor(const Lead& lead, std::string_view kind, bool en)
                 : L"게임이 멈췄을 때 이 모드의 스레드와 같은 종류의 다른 작업 스레드도 계속 실행 중이었기 때문에, "
                   L"평소처럼 진행 중이던 작업일 수 있습니다.";
     case Doubt::kDeadlock:
+      if (!lead.conflict_name.empty()) {
+        return en ? (L"Parts of the game were waiting on each other, and both this mod and " + lead.conflict_name +
+                      L" were among them. The dump alone cannot tell which one is at fault, so check both.")
+                  : (L"게임의 여러 작업이 서로를 기다리다 멈췄고, 이 모드와 " + lead.conflict_name +
+                      L"이(가) 모두 그중에 있었습니다. 어느 쪽 문제인지는 덤프만으로 알 수 없으니 둘 다 확인해 보세요.");
+      }
       return en ? L"Parts of the game were waiting on each other and this mod was one of them, but it may only have "
                   L"been waiting too."
                 : L"게임의 여러 작업이 서로를 기다리다 멈췄고 이 모드도 그중 하나였지만, 이 모드 역시 기다리던 쪽일 수 있습니다.";
@@ -699,8 +705,52 @@ bool TryNonIncidentAnswer(const AnalysisResult& r, const EvidenceBuildContext& c
   return false;
 }
 
+// ADR-0054: a deadlock whose threads gave no mod to name.
+void ApplyDeadlockAnswer(const AnalysisResult& r, bool en, QuickAnswer& freeze)
+{
+  const auto mods = WaitCycleMods(r.wait_cycle, /*withCallPath=*/true);
+  freeze.likelihood = LikelihoodId(i18n::ConfidenceLevel::kMedium);
+  freeze.likelihood_text = LikelihoodText(i18n::ConfidenceLevel::kMedium, en);
+  freeze.headline = KindPhrase(freeze.kind, en) +
+    (en ? L" Some of the game's tasks were waiting for each other, so none of them could go on (a deadlock)."
+        : L" 게임의 작업 몇 개가 서로를 기다리느라 더 진행하지 못했습니다(교착 상태).") +
+    (mods.empty() ? (en ? std::wstring(L" No mod was seen in those tasks.")
+                        : std::wstring(L" 그 작업들에서 모드는 보이지 않았습니다."))
+                  : ((en ? L" Mods seen in those tasks: " : L" 그 작업들에서 보인 모드: ") + JoinList(mods, 3, L", ") + L"."));
+  freeze.action = en
+    ? L"Do not remove mods only because they appear in this report. If it keeps happening, share this report when "
+      L"asking for help."
+    : L"이 리포트에 보인다는 이유만으로 모드를 빼지는 마세요. 계속 반복되면 도움을 요청할 때 이 리포트를 공유하세요.";
+  switch (r.wait_cycle.main_thread) {
+    case WaitCycleInfo::MainThread::kInCycle:
+    case WaitCycleInfo::MainThread::kBehindCycle:
+      freeze.why_not_certain = en
+        ? L"The dump shows directly that these tasks were waiting for each other and that the game was held up by "
+          L"them, but not what made them wait that way."
+        : L"이 작업들이 서로를 기다렸고 게임이 거기에 걸려 멈춘 것은 덤프에서 직접 보이지만, 무엇 때문에 서로를 기다리게 "
+          L"됐는지는 보이지 않습니다.";
+      break;
+    case WaitCycleInfo::MainThread::kNotLinked:
+    case WaitCycleInfo::MainThread::kUnknown:
+      freeze.why_not_certain = en
+        ? L"The dump shows directly that these tasks were waiting for each other, but not that the game froze because "
+          L"of them."
+        : L"이 작업들이 서로를 기다린 것은 덤프에서 직접 보이지만, 게임이 그 때문에 멈췄는지는 보이지 않습니다.";
+      break;
+  }
+}
+
 void ApplyFreezeAnswerOverrides(const AnalysisResult& r, const Lead& lead, bool en, QuickAnswer& freeze)
 {
+  if (lead.case_id == "deadlock") {
+    ApplyDeadlockAnswer(r, en, freeze);
+  }
+  using MainThread = WaitCycleInfo::MainThread;
+  if (lead.doubt == Doubt::kDeadlock && !r.wait_cycle.cycles.empty() &&
+      (r.wait_cycle.main_thread == MainThread::kNotLinked || r.wait_cycle.main_thread == MainThread::kUnknown)) {
+    freeze.why_not_certain += en ? L" The dump also does not show that the game froze because of them."
+                                 : L" 게임이 그 때문에 멈췄는지도 덤프에서 보이지 않습니다.";
+  }
   if (lead.case_id == "engine_spin_nan") {
     const auto& mods = r.engine_spin.call_path_modules;
     const auto callPath = JoinCommaSeparated(mods);

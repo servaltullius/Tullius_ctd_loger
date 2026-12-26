@@ -1,6 +1,7 @@
 #include "WctTypes.h"
 #include "SkyrimDiagWctWait.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -634,8 +635,73 @@ static void Test_CyclePersistenceAndManualWindow()
   }
 }
 
+// ── The threads of a deadlock (ADR-0054) ───────────────
+
+// A thread's entry with isCycle set. chain is the ids of the threads in its
+// wait chain, and locks the object types between them.
+static std::string CycleEntry(const std::vector<std::uint32_t>& chain, const std::vector<std::uint32_t>& locks)
+{
+  std::string nodes;
+  for (std::size_t i = 0; i < chain.size(); ++i) {
+    if (i > 0) {
+      nodes += R"(,{"objectType":)" + std::to_string(locks[i - 1]) + R"(,"objectStatus":6},)";
+    }
+    nodes += R"({"objectType":8,"objectStatus":3,"thread":{"threadId":)" + std::to_string(chain[i]) + "}}";
+  }
+  return R"({"tid":)" + std::to_string(chain.front()) + R"(,"isCycle":true,"nodes":[)" + nodes + "]}";
+}
+
+static void Test_WaitCycle_LeavesOutThreadsBehindIt()
+{
+  using skydiag::dump_tool::internal::WctCycleThread;
+  // 10 waits on a mutex of 30, 30 on a critical section of 20, and 20 on a
+  // critical section of 10. 40 waits on a lock of 30, and 5 on one of 40.
+  const std::vector<std::string> members = {
+    CycleEntry({ 10, 30, 20, 10 }, { 3, 1, 1 }),
+    CycleEntry({ 20, 10, 30, 20 }, { 1, 3, 1 }),
+    CycleEntry({ 30, 20, 10, 30 }, { 1, 1, 3 }),
+  };
+  const std::vector<std::string> behind = {
+    CycleEntry({ 40, 30, 20, 10, 30 }, { 1, 1, 1, 3 }),
+    CycleEntry({ 5, 40, 30, 20, 10, 30 }, { 3, 1, 1, 1, 3 }),
+  };
+  const std::vector<WctCycleThread> cycle = { { 10u, 3u }, { 30u, 1u }, { 20u, 1u } };
+  std::vector<std::string> entries = members;
+  entries.insert(entries.end(), behind.begin(), behind.end());
+  // Whichever thread's chain is read first, and with only one of them read.
+  std::sort(entries.begin(), entries.end());
+  do {
+    std::string threads;
+    for (const auto& entry : entries) {
+      threads += (threads.empty() ? "" : ",") + entry;
+    }
+    const auto parsed = TryParseWctFreezeSummary(TwoPassCapture("[" + threads + "]", "[" + threads + "]"));
+    assert(parsed && parsed->cycles == 5 && parsed->repeated_cycle_tids.size() == 5u);
+    assert(parsed->wait_cycles.size() == 1u && parsed->wait_cycles[0] == cycle);
+    assert((parsed->cycle_thread_ids == std::vector<std::uint32_t>{ 10u, 30u, 20u }));
+    auto rest = parsed->behind_cycle_tids;
+    std::sort(rest.begin(), rest.end());
+    assert((rest == std::vector<std::uint32_t>{ 5u, 40u }));
+  } while (std::next_permutation(entries.begin(), entries.end()));
+
+  // Two deadlocks at once stay apart.
+  const auto two = "[" + CycleEntry({ 1, 2, 1 }, { 1, 1 }) + "," + CycleEntry({ 2, 1, 2 }, { 1, 1 }) + "," +
+    CycleEntry({ 8, 7, 8 }, { 3, 3 }) + "," + CycleEntry({ 7, 8, 7 }, { 3, 3 }) + "]";
+  const auto both = TryParseWctFreezeSummary(TwoPassCapture(two, two));
+  assert(both && both->wait_cycles.size() == 2u && both->behind_cycle_tids.empty());
+  assert((both->wait_cycles[0] == std::vector<WctCycleThread>{ { 1u, 1u }, { 2u, 1u } }));
+  assert((both->wait_cycles[1] == std::vector<WctCycleThread>{ { 7u, 3u }, { 8u, 3u } }));
+
+  // A capture without the chains does not say who is behind the deadlock.
+  const std::string bare = R"([{"tid":10,"isCycle":true},{"tid":20,"isCycle":true}])";
+  const auto old = TryParseWctFreezeSummary(TwoPassCapture(bare, bare));
+  assert(old && (old->cycle_thread_ids == std::vector<std::uint32_t>{ 10u, 20u }));
+  assert(old->behind_cycle_tids.empty());
+}
+
 int main()
 {
+  Test_WaitCycle_LeavesOutThreadsBehindIt();
   Test_CyclePersistenceAndManualWindow();
   Test_EmptyInput_ReturnsEmpty();
   Test_InvalidJson_ReturnsEmpty();

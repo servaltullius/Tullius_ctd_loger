@@ -195,11 +195,11 @@ std::vector<std::string> CollectHistoryCandidateKeys(const AnalysisResult& out)
     }
   }
 
-  // A freeze whose main thread waited in a dialog, the engine or the driver
-  // has bystanders on its stack (ADR-0006, ADR-0009). Recording them would
-  // make every repeat of the same freeze vote for them through the bucket.
-  const bool stackIsBystander = out.modal_dialog_wait.detected ||
-    (IsBystanderWait(out.main_thread_wait) && out.suspects_from_main_thread);
+  // A freeze whose main thread waited in a dialog, the engine or the driver, or
+  // was not in the deadlock, has bystanders on its stack (ADR-0006, ADR-0009,
+  // ADR-0054). Recording them would make every repeat of the same freeze vote
+  // for them through the bucket.
+  const bool stackIsBystander = out.modal_dialog_wait.detected || SuspectsAreMainThreadCallPath(out);
   if (keys.empty()) {
     // Nor the refs of a log that may be another crash's (FirstCulpritObjectRef).
     for (const auto& ref : out.crash_logger_object_refs) {

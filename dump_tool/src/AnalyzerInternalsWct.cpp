@@ -2,6 +2,7 @@
 #include "JsonValue.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -193,6 +194,70 @@ bool IsBlockedWithoutWaitObject(const nlohmann::json& threads, std::uint32_t tid
          JsonValueOr(nodesIt->front(), "objectStatus", 0u) == kWctObjectStatusBlocked;
 }
 
+// The deadlock that a chain marked isCycle runs into. The chain ends where it
+// meets a thread for the second time: [T0, lock, T1, lock, T0] from a thread in
+// the deadlock, [T3, lock, T1, lock, T2, lock, T1] from one that waits behind
+// it. Starts at the lowest thread id, so every chain gives the same list. Empty
+// when the chain does not come back to a thread.
+std::vector<WctCycleThread> ReadChainCycle(const nlohmann::json& entry)
+{
+  const auto nodesIt = entry.find("nodes");
+  if (nodesIt == entry.end() || !nodesIt->is_array()) {
+    return {};
+  }
+  std::vector<WctCycleThread> path;
+  for (const auto& node : *nodesIt) {
+    const auto tid = NodeThreadId(node);
+    if (tid == 0u) {
+      if (!path.empty() && node.is_object()) {
+        path.back().object_type = JsonValueOr(node, "objectType", 0u);
+      }
+      continue;
+    }
+    const auto first = std::ranges::find(path, tid, &WctCycleThread::tid);
+    if (first == path.end()) {
+      path.push_back({ tid, 0u });
+      continue;
+    }
+    path.erase(path.begin(), first);
+    std::ranges::rotate(path, std::ranges::min_element(path, {}, &WctCycleThread::tid));
+    return path;
+  }
+  return {};
+}
+
+// Fills wait_cycles, cycle_thread_ids and behind_cycle_tids from the chains of
+// the threads marked isCycle (markedTids). They are marked in every sample, and
+// the helper repeats one of the samples at the top level.
+void ReadWaitCycles(const nlohmann::json& wct, const std::vector<std::uint32_t>& markedTids, WctFreezeSummary& summary)
+{
+  const auto threadsIt = wct.find("threads");
+  for (const auto tid : markedTids) {
+    const auto* entry = threadsIt != wct.end() ? FindThreadEntry(*threadsIt, tid) : nullptr;
+    auto cycle = entry ? ReadChainCycle(*entry) : std::vector<WctCycleThread>{};
+    if (!cycle.empty() && std::ranges::find(summary.wait_cycles, cycle) == summary.wait_cycles.end()) {
+      summary.wait_cycles.push_back(std::move(cycle));
+    }
+  }
+  if (summary.wait_cycles.empty()) {
+    // A capture without the chains (or with chains longer than WCT returns)
+    // does not say who is in the deadlock, so every marked thread counts.
+    for (const auto tid : markedTids) {
+      summary.wait_cycles.push_back({ WctCycleThread{ tid, 0u } });
+    }
+  }
+  for (const auto& cycle : summary.wait_cycles) {
+    for (const auto& thread : cycle) {
+      if (std::ranges::find(summary.cycle_thread_ids, thread.tid) == summary.cycle_thread_ids.end()) {
+        summary.cycle_thread_ids.push_back(thread.tid);
+      }
+    }
+  }
+  std::ranges::copy_if(markedTids, std::back_inserter(summary.behind_cycle_tids), [&](std::uint32_t tid) {
+    return std::ranges::find(summary.cycle_thread_ids, tid) == summary.cycle_thread_ids.end();
+  });
+}
+
 struct CachedWctEntry
 {
   std::string raw;
@@ -243,7 +308,7 @@ WctFreezeSummary BuildWctFreezeSummaryFromObject(const nlohmann::json& j)
   const auto cycles = AssessWctCycles(j);
   summary.cycles = cycles.cycles;
   summary.cycle_consensus = cycles.consensus;
-  summary.cycle_thread_ids = cycles.tids;
+  ReadWaitCycles(j, cycles.tids, summary);
   summary.transient_cycle = cycles.transient;
   summary.single_sample_cycle = cycles.single_sample;
   if (cycles.consensus) summary.repeated_cycle_tids = cycles.tids;

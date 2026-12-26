@@ -137,6 +137,7 @@ internal sealed partial class MainWindowViewModel
             "external_software" => T("The records point to a program running alongside the game.", "게임과 함께 실행 중이던 외부 프로그램을 가리키는 단서가 있습니다."),
             "crash_logger_thread_dump" => T("The game stopped responding while Crash Logger was collecting its records.", "Crash Logger가 기록을 모으는 동안 게임이 응답을 멈췄습니다."),
             "damaged_save" => T("The records suggest the saved game may be damaged.", "기록을 보면 저장 파일이 손상되었을 수 있습니다."),
+            "deadlock" => T("Some of the game's tasks got stuck waiting for each other.", "게임의 작업 몇 개가 서로를 기다리다가 멈췄습니다."),
             "engine_lock_deadlock" => T("The game got stuck waiting for its own tasks to finish.", "게임 내부 작업들이 끝나기를 기다리다가 멈췄습니다."),
             "engine_spin_nan" => T("The game kept repeating a calculation and could not move on.", "게임이 같은 계산을 반복하며 다음 작업으로 넘어가지 못했습니다."),
             "second_fault_crash" => T("A separate capture recorded the later error that closed the game.", "게임을 종료시킨 뒤이은 오류는 별도 덤프에 기록됐습니다."),
