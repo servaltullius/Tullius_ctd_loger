@@ -10,6 +10,7 @@
 
 #include "CaptureCommon.h"
 #include "CrashCapture.h"
+#include "ExceptionInHandler.h"
 #include "FreezeCapture.h"
 #include "HelperLog.h"
 #include "SkyrimDiagHelper/Config.h"
@@ -87,6 +88,29 @@ void WarnHeartbeatNotInitializedOnce(
   }
 }
 
+// ADR-0055: a load or a menu may stop the heartbeat for longer than the game
+// does otherwise, so their thresholds are higher. When the thread of the last
+// released exception is still in its handler the game stopped there, and the
+// in-game threshold counts. A captured one has its dump already. True when it
+// changed the decision.
+bool JudgeStopInHandler(
+  const skydiag::helper::HelperConfig& cfg,
+  const skydiag::helper::AttachedProcess& proc,
+  std::uint32_t releasedCrashSeq,
+  skydiag::helper::HangDecision* decision)
+{
+  const auto& header = proc.shm->header;
+  if (decision->isHang || decision->secondsSinceHeartbeat < static_cast<double>(cfg.hangThresholdInGameSec) ||
+      releasedCrashSeq == 0u || header.crash_seq != releasedCrashSeq ||
+      !IsThreadHandlingException(
+        proc.process, header.crash.faulting_tid, header.crash.exception_code, header.crash.exception_addr)) {
+    return false;
+  }
+  decision->thresholdSec = cfg.hangThresholdInGameSec;
+  decision->isHang = true;
+  return true;
+}
+
 }  // namespace
 
 HangTickResult HandleHangTick(
@@ -98,7 +122,8 @@ HangTickResult HandleHangTick(
   std::uint32_t* adaptiveLoadingThresholdSec,
   std::uint64_t attachNowQpc,
   std::wstring* pendingHangViewerDumpPath,
-  HangCaptureState* state)
+  HangCaptureState* state,
+  std::uint32_t releasedCrashSeq)
 {
 
   if (!state || !adaptiveLoadingThresholdSec || !loadStats) {
@@ -122,9 +147,10 @@ HangTickResult HandleHangTick(
     return HangTickResult::kContinue;
   }
 
-  const auto [decision, heartbeatQpc] = skydiag::helper::EvaluateHangHeartbeat(
+  auto [decision, heartbeatQpc] = skydiag::helper::EvaluateHangHeartbeat(
     cfg, proc.shm->header, static_cast<std::uint64_t>(now.QuadPart),
     stateFlags, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
+  (void)JudgeStopInHandler(cfg, proc, releasedCrashSeq, &decision);
 
   if (state->hangCaptureFailedThisEpisode && state->episodeHeartbeatQpc != heartbeatQpc) {
     ResetHangCaptureEpisode(state, heartbeatQpc);
@@ -215,9 +241,14 @@ HangTickResult HandleHangTick(
   LARGE_INTEGER now2{};
   QueryPerformanceCounter(&now2);
   const auto stateFlags2 = proc.shm->header.state_flags;
-  const auto [decision2, heartbeatQpc2] = skydiag::helper::EvaluateHangHeartbeat(
+  auto [decision2, heartbeatQpc2] = skydiag::helper::EvaluateHangHeartbeat(
     cfg, proc.shm->header, static_cast<std::uint64_t>(now2.QuadPart),
     stateFlags2, loadStats->HasSamples(), *adaptiveLoadingThresholdSec);
+  if (JudgeStopInHandler(cfg, proc, releasedCrashSeq, &decision2)) {
+    AppendLogLine(outBase, L"The heartbeat stopped, and thread "
+      + std::to_wstring(proc.shm->header.crash.faulting_tid)
+      + L" is still in the handler of the exception released earlier; the in-game hang threshold counts.");
+  }
   if (!decision2.isHang || (state->hangCaptureFailedThisEpisode && heartbeatQpc2 != heartbeatQpc)) {
     AppendLogLine(
       outBase,

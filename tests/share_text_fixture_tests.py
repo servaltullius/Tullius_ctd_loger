@@ -500,6 +500,27 @@ def _run_harness_on_modified(base_name: str, modify, mode: str) -> str:
         return _run_harness_on(path, mode)
 
 
+def test_freeze_in_a_handler_is_not_shared_as_a_ctd() -> None:
+    # ADR-0055: the quick answer is a crash's, whose exception it is, but the
+    # player saw the game freeze.
+    headline = "The game froze while it was handling an error that can crash it. Suspected mod: Precision (Precision.dll)"
+
+    def freeze(summary):
+        summary["analysis"]["is_freeze_in_handler"] = True
+        summary["quick_answer"]["headline"] = headline
+
+    community = _run_harness_on_modified("quick_answer_summary.json", freeze, "community")
+    lines = community.split("\n")
+    assert lines[0] == "🟠 Skyrim Freeze/ILS Report — SkyrimDiag", community
+    assert lines[1].startswith(f"💬 Quick answer: {headline}"), community
+    assert "🔍 Type: HANG" in lines and "CTD Report" not in community, community
+    # The rest is as for the crash: the suspect and the fault location stay.
+    crash = _run_harness("quick_answer_summary.json", "community").split("\n")
+    assert crash[0] == "🔴 Skyrim CTD Report — SkyrimDiag", crash
+    changed = [line for line in crash if line not in lines]
+    assert len(changed) == 3 and len(lines) == len(crash), changed
+
+
 def test_recapture_display_requires_a_confirmed_output() -> None:
     def render(mode="recapture", **fields):
         def apply(summary):
@@ -1123,6 +1144,7 @@ if __name__ == "__main__":
     test_troubleshooting_steps_fit_the_viewer_plain_checks()
     test_forced_close_is_not_shared_as_a_ctd()
     test_slow_shutdown_is_not_shared_as_a_freeze()
+    test_freeze_in_a_handler_is_not_shared_as_a_ctd()
     test_recapture_display_requires_a_confirmed_output()
     test_ambiguous_crash_logger_log_names_no_mod()
     test_crash_logger_pairing_share_fixtures()

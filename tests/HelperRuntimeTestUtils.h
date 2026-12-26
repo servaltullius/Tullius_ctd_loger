@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../helper/src/ProcessUtil.h"
+#include "SkyrimDiagCloseRequest.h"
 #include "SkyrimDiagHandle.h"
 #include "SkyrimDiagHelper/Config.h"
 #include "SkyrimDiagHelper/ProcessAttach.h"
@@ -384,6 +385,20 @@ inline std::unique_ptr<skydiag::SharedLayout> MakeSharedLayout()
   return layout;
 }
 
+// The player's Alt+F4 at `qpc`, as the plugin records it: ring index i is
+// committed as seq i*2.
+inline void RecordAltF4(skydiag::SharedLayout* shared, std::uint64_t qpc)
+{
+  const std::uint32_t i = shared->header.write_index;
+  auto& e = shared->events[i % skydiag::kEventCapacity];
+  e.type = static_cast<std::uint16_t>(skydiag::EventType::kCloseRequest);
+  e.qpc = qpc;
+  e.payload.a = static_cast<std::uint64_t>(skydiag::CloseRequestKind::kAltF4);
+  e.payload.d = static_cast<std::uint64_t>(skydiag::CloseRequestSource::kKeys);
+  e.seq = i * 2u;
+  shared->header.write_index = i + 1u;
+}
+
 struct ChildProcess
 {
   PROCESS_INFORMATION pi{};
@@ -496,6 +511,54 @@ struct ParkedGameThreadIds
 {
   DWORD faultA;
   DWORD faultB;
+  // Where faultA faulted, when it is in the handler of a real access
+  // violation (ParkedGame::Fault::kInHandler).
+  std::uint64_t handledFaultAddress;
+};
+
+// A thread that faults and stays inside its exception filter until `leave` is
+// set, as a library does that writes its own dump there. Then it handles the
+// exception, sets `left` and waits: what the dispatch wrote is still in memory,
+// below the stack in use.
+class ThreadInHandler
+{
+public:
+  ThreadInHandler(HANDLE leave, HANDLE left) : leave_(leave), left_(left)
+  {
+    Require(parked_ != nullptr, "CreateEventW failed");
+    std::thread([this] {
+      tid_ = GetCurrentThreadId();
+      FaultAndHandle();
+      SignalObjectAndWait(left_, GetCurrentProcess(), INFINITE, FALSE);
+    }).detach();  // ends with the parked game
+    Require(WaitForSingleObject(parked_.get(), 5000) == WAIT_OBJECT_0, "The thread did not enter its handler");
+  }
+
+  DWORD tid() const { return tid_; }
+  std::uint64_t faultAddress() const { return address_; }
+
+private:
+  void FaultAndHandle()
+  {
+    __try {
+      *reinterpret_cast<volatile int*>(std::uintptr_t{8}) = 1;
+    } __except (StayInHandler(GetExceptionInformation())) {
+      address_ = 0;
+    }
+  }
+
+  int StayInHandler(const EXCEPTION_POINTERS* exception)
+  {
+    address_ = reinterpret_cast<std::uint64_t>(exception->ExceptionRecord->ExceptionAddress);
+    SignalObjectAndWait(parked_.get(), leave_, INFINITE, FALSE);
+    return EXCEPTION_EXECUTE_HANDLER;
+  }
+
+  const skydiag::UniqueHandle parked_{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+  const HANDLE leave_;
+  const HANDLE left_;
+  DWORD tid_ = 0;
+  std::uint64_t address_ = 0;
 };
 
 inline int RunParkedGame(const std::wstring& mappingName)
@@ -506,10 +569,15 @@ inline int RunParkedGame(const std::wstring& mappingName)
   Require(mapping && ready, "Open the parked game's startup objects");
   const ParkedThread faultA;
   const ParkedThread faultB;
+  // Set by the parent only for a game whose thread is in a handler.
+  const skydiag::UniqueHandle leave(OpenEventW(SYNCHRONIZE, FALSE, (mappingName + L"_Leave").c_str()));
+  const skydiag::UniqueHandle left(OpenEventW(EVENT_MODIFY_STATE, FALSE, (mappingName + L"_Left").c_str()));
+  const auto inHandler = leave && left ? std::make_unique<ThreadInHandler>(leave.get(), left.get()) : nullptr;
   auto* ids = static_cast<ParkedGameThreadIds*>(
     MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(ParkedGameThreadIds)));
   Require(ids != nullptr, "Map the parked game's thread IDs for writing");
-  *ids = {faultA.tid(), faultB.tid()};
+  *ids = {
+    inHandler ? inHandler->tid() : faultA.tid(), faultB.tid(), inHandler ? inHandler->faultAddress() : 0u};
   UnmapViewOfFile(ids);
   // Reaching the child entry point and parking both threads lets the loader
   // settle before the first dump, which can otherwise fail with ERROR_PARTIAL_COPY.
@@ -529,7 +597,9 @@ inline std::optional<int> TryRunParkedGame(int argc, wchar_t** argv)
 class ParkedGame
 {
 public:
-  ParkedGame()
+  enum class Fault { kParked, kInHandler };
+
+  explicit ParkedGame(Fault faultA = Fault::kParked)
   {
     // Harnesses run one at a time in each test process. The startup objects
     // pass the thread IDs without inheriting CTest's stdout/stderr pipes.
@@ -545,6 +615,11 @@ public:
     // thread IDs: its ready event is already set.
     Require(mappingError != ERROR_ALREADY_EXISTS && readyError != ERROR_ALREADY_EXISTS,
       "The parked game's startup objects are not shared with another harness");
+    if (faultA == Fault::kInHandler) {
+      leave_.reset(CreateEventW(nullptr, TRUE, FALSE, (mappingName + L"_Leave").c_str()));
+      left_.reset(CreateEventW(nullptr, TRUE, FALSE, (mappingName + L"_Left").c_str()));
+      Require(leave_ && left_, "Create the events of the thread in a handler");
+    }
 
     Require(job_ != nullptr, "CreateJobObjectW for the parked game failed");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -606,10 +681,19 @@ public:
     return proc;
   }
 
+  // Ends the handler faultA is in (Fault::kInHandler).
+  void LeaveHandler() const
+  {
+    Require(SetEvent(leave_.get()) != FALSE, "End the handler");
+    Require(WaitForSingleObject(left_.get(), 5000) == WAIT_OBJECT_0, "The thread left its handler");
+  }
+
   ChildProcess child{};
   ParkedGameThreadIds ids{};
 
 private:
+  skydiag::UniqueHandle leave_;
+  skydiag::UniqueHandle left_;
   const skydiag::UniqueHandle job_{CreateJobObjectW(nullptr, nullptr)};
 };
 

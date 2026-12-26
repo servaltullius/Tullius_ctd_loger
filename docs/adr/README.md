@@ -57,3 +57,4 @@ ADR index:
 - `0052-bounded-wait-chain-capture.md`
 - `0053-critical-section-owners-from-the-section.md`
 - `0054-deadlock-names-its-threads.md`
+- `0055-freeze-inside-an-exception-handler.md`

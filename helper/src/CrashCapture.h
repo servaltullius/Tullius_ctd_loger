@@ -304,6 +304,9 @@ struct CrashCaptureState {
   // The heartbeat when the crash was latched
   // (ShouldHoldHangDetectionForCapturedCrash).
   std::uint64_t latchedHeartbeatQpc = 0;
+  // ADR-0055: the heartbeat at which the captured crash's game stood still in a
+  // handler of the exception (StopInHandlerHeartbeat); 0 when it did not.
+  std::uint64_t stoppedInHandlerQpc = 0;
   CrashEventInfo capturedInfo{};
   bool cleanExitEvidenceWritten = false;
   bool cleanExitEvidenceFinalized = false;
@@ -514,6 +517,15 @@ constexpr bool IsNormalExitForCapturedCrash(std::uint32_t exitCode, bool crashOu
   return exitCode == 0u && !crashOutlivesZeroExit;
 }
 
+// ADR-0055: whether the player closed a game that had stood still in an
+// exception's handler since the heartbeat `stoppedInHandlerQpc`, for longer than
+// the in-game hang threshold. As with a freeze dump (ADR-0035), exit code 0
+// does not say then that the exception was handled: the crash outlives it.
+bool IsStopInHandlerClosedByPlayer(
+  const skydiag::helper::HelperConfig& cfg,
+  const skydiag::SharedLayout* shm,
+  std::uint64_t stoppedInHandlerQpc) noexcept;
+
 struct StableSharedSnapshot {
   struct AlignedByteDeleter {
     std::size_t alignment = alignof(std::max_align_t);
@@ -535,6 +547,53 @@ enum class FilterVerdict {
   kDeleteRecovered,
   kRetryNewerCrash,
 };
+
+// The heartbeat checks after an exception, 2 s each. Two of them in which the
+// heartbeat moved say that the game handled it.
+inline constexpr int kMaxHeartbeatChecks = 4;
+inline constexpr int kRequiredHeartbeatAdvances = 2;
+// ADR-0055: not while the faulting thread is still in the exception's handler.
+// The game can stop there for good after frames that moved the heartbeat, so
+// the checks go on: two more, or until two of them without a heartbeat say that
+// it stopped. At most seven checks in all.
+inline constexpr int kMoreChecksInHandler = 2;
+
+struct HeartbeatChecks
+{
+  int done = 0;
+  int advances = 0;
+  // Since the advances sufficed, with the thread still in its handler.
+  int inHandler = 0;
+  int stalledInHandler = 0;
+};
+enum class HeartbeatVerdict { kCheckAgain, kRecovered, kNotRecovered };
+
+// Counts one check. `stillInHandler` is asked only once the heartbeat moved
+// often enough.
+template <class StillInHandler>
+constexpr HeartbeatVerdict CountHeartbeatCheck(HeartbeatChecks& checks, bool advanced, StillInHandler&& stillInHandler)
+{
+  ++checks.done;
+  checks.advances += advanced ? 1 : 0;
+  if (checks.advances < kRequiredHeartbeatAdvances) {
+    // The checks left cannot reach the required advances: keep the dump now
+    // rather than wait them out (a stalled main thread, a real crash).
+    return checks.advances + (kMaxHeartbeatChecks - checks.done) < kRequiredHeartbeatAdvances
+      ? HeartbeatVerdict::kNotRecovered : HeartbeatVerdict::kCheckAgain;
+  }
+  if (!stillInHandler()) {
+    return HeartbeatVerdict::kRecovered;
+  }
+  ++checks.inHandler;
+  checks.stalledInHandler += advanced ? 0 : 1;
+  if (checks.stalledInHandler >= kMoreChecksInHandler) {
+    return HeartbeatVerdict::kNotRecovered;
+  }
+  // A game that runs on beside a long handler is let go. If it stops in that
+  // handler later, the hang tick sees it.
+  return advanced && checks.inHandler > kMoreChecksInHandler
+    ? HeartbeatVerdict::kRecovered : HeartbeatVerdict::kCheckAgain;
+}
 
 // Tests only: wait observations in A's filters when the second-fault handles
 // are ready.

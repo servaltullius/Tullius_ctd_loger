@@ -333,7 +333,7 @@ int main()
     "Zero-exit cleanup must not run for a crash the plugin still reports as unhandled.");
   AssertContains(
     processExitTickBody,
-    "capturedCrashOutlivesZeroExit || releasedCrashPromotedOnUnhandledSignal;",
+    "capturedCrashOutlivesZeroExit || closedAfterStopInHandler || releasedCrashPromotedOnUnhandledSignal;",
     "A released crash the drain reported on the plugin's signal must outlive a zero exit too.");
   AssertContains(
     processExitTickBody,

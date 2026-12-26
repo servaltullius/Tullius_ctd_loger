@@ -326,6 +326,7 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   }
   r.second_fault_lead = false;
   r.second_fault_note_last = false;
+  r.is_freeze_in_handler = false;
 
   if (r.target_status == "other") {
     r.is_crash_like = r.is_hang_like = r.is_snapshot_like = r.is_manual_capture = false;
@@ -596,6 +597,11 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
   }
   if (r.is_second_fault_capture) {
     internal::MarkSecondFaultDumpAnswer(r.quick_answer, en);
+  }
+  // Another crash that nothing handled ended the game rather than this stop.
+  if (r.incident_stopped_in_handler && !r.crash_logger_later_crash &&
+      (!r.incident_second_fault || r.incident_second_fault->resumed)) {
+    r.is_freeze_in_handler = internal::MarkFreezeInHandlerAnswer(r.quick_answer, en);
   }
   internal::BuildRecommendations(r, lang, ctx);
   r.summary_sentence = internal::BuildSummarySentence(r, lang, ctx);

@@ -866,6 +866,52 @@ std::size_t CountOf(std::wstring_view text, std::wstring_view part)
   return count;
 }
 
+// ADR-0055: the helper saw the game stand still inside the exception's handler.
+void TestStoppedInHandler(i18n::Language lang)
+{
+  const bool en = lang == i18n::Language::kEnglish;
+  const std::wstring crashed = en ? L"The game crashed to desktop (CTD). " : L"게임이 튕겼습니다(CTD). ";
+  const std::wstring froze = en ? L"The game froze while it was handling an error that can crash it. "
+                                : L"게임이 튕길 수 있는 오류를 처리하다가 멈췄습니다(프리징). ";
+  const std::wstring note = en ? L"Where this report says the game crashed, it means the moment of that error."
+                               : L"이 리포트에서 튕겼다는 말은 그 오류가 난 순간을 뜻합니다.";
+  // The log is by default of a later crash on another thread (Case).
+  const auto analyze = [&](const nlohmann::json& context, std::wstring_view log = L"") {
+    TempDirectory temp;
+    const auto manifest = nlohmann::json{ { "capture_kind", "crash" }, { "context", context } }.dump();
+    auto r = Analyze(temp.path, Case{ .log_name = log, .manifest = manifest }, lang);
+    const auto summary = BuildSummaryJson(r, temp.path, kFirstStem, true);
+    Require(summary["analysis"].value("is_freeze_in_handler", false) == r.is_freeze_in_handler,
+            "the viewer can tell from the summary");
+    return r;
+  };
+  const auto crash = analyze(nlohmann::json::object()).quick_answer;
+  Require(crash.headline.starts_with(crashed) && crash.context_note.find(note) == std::wstring::npos, "a crash says so");
+  const auto isFreeze = [&](const AnalysisResult& r) {
+    return r.is_freeze_in_handler && r.quick_answer.kind == "crash" &&
+      r.quick_answer.headline == froze + crash.headline.substr(crashed.size()) &&
+      r.quick_answer.context_note.starts_with(note);
+  };
+  const auto isCrash = [&](const AnalysisResult& r) {
+    return !r.is_freeze_in_handler && r.quick_answer.headline.find(froze) == std::wstring::npos &&
+      r.quick_answer.context_note.find(note) == std::wstring::npos;
+  };
+  Require(isFreeze(analyze({ { "stopped_in_handler", true } })),
+          "a stop in the handler is a freeze, and the rest of the headline stays");
+
+  // Another crash ended the game, unless a filter resumed it.
+  auto second = SecondFault(kLogTid);
+  second.erase("dump_filename");
+  second["reason"] = "a_already_captured";
+  const auto ended = analyze({ { "stopped_in_handler", true }, { "second_fault", second } });
+  Require(ended.incident_second_fault && isCrash(ended), "a second exception that nothing handled ended the game");
+  second["resumed"] = true;
+  Require(isFreeze(analyze({ { "stopped_in_handler", true }, { "second_fault", second } })),
+          "a second exception that was handled did not");
+  const auto later = analyze({ { "stopped_in_handler", true } }, Case{}.log_name);
+  Require(later.crash_logger_later_crash && isCrash(later), "nor is it a freeze when Crash Logger has a later crash");
+}
+
 // ADR-0036 addendum: with B's own dump, the quick answer, the conclusion and
 // the first recommendation say that this dump holds an earlier exception and
 // point to B's dump; B's delay comes from its record on A's blackbox clock.
@@ -1491,6 +1537,8 @@ int main(int argc, char* argv[])
     TestExcludeBeforeRanking(i18n::Language::kEnglish);
     TestExcludeBeforeRanking(i18n::Language::kKorean);
     TestUnhandledSignal();
+    TestStoppedInHandler(i18n::Language::kEnglish);
+    TestStoppedInHandler(i18n::Language::kKorean);
     TestExceptionModules();
     TestSameDll(i18n::Language::kKorean);
     TestSameDll(i18n::Language::kEnglish);

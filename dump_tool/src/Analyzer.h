@@ -1016,12 +1016,18 @@ struct AnalysisResult
   std::optional<IncidentSnapshot> incident_snapshot;
   std::string incident_capture_kind;               // crash / hang / manual / crash_recapture
   bool incident_unhandled_exception_signal = false;
+  // ADR-0055: the game stood still inside a handler of this exception when the
+  // dump was written.
+  bool incident_stopped_in_handler = false;
   std::optional<bool> incident_process_exited_during_dump;
   std::optional<IncidentSecondFault> incident_second_fault;
   // ADR-0036 addendum: B has its own dump and ended the game, so this dump's
   // exception is an earlier one; the quick answer, the conclusion and the
   // first recommendation point to B's dump (EvidenceBuilder.cpp).
   bool second_fault_lead = false;
+  // ADR-0055: that stop is how the game ended, as far as the records say: the
+  // player saw a freeze. The quick answer stays a crash's, whose exception it is.
+  bool is_freeze_in_handler = false;
   // The last recommendation is the second-fault note, which the next action skips.
   bool second_fault_note_last = false;
   std::string incident_capture_profile_base_mode;  // mini / default / full

@@ -173,7 +173,7 @@ CrashRecaptureArtifacts ApplyCrashRecaptureDecision(
           L"Crash recapture written: " + recaptureDumpPath +
             L" (targetProfile=" + targetProfileW + L")");
         if (cfg.enableIncidentManifest) {
-          nlohmann::json ctx = nlohmann::json::object();
+          auto ctx = ReadIncidentExceptionContext(task.manifestPath);
           ctx["reason"] = "auto_recapture";
           ctx["source_dump"] = WideToUtf8(std::filesystem::path(task.dumpPath).filename().wstring());
           if (!crashTs.empty()) {
