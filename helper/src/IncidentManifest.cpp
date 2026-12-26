@@ -301,6 +301,29 @@ bool TryUpdateIncidentManifestEtw(
   return true;
 }
 
+nlohmann::json ReadIncidentExceptionContext(const std::filesystem::path& manifestPath)
+{
+  auto seen = nlohmann::json::object();
+  std::string txt;
+  if (manifestPath.empty() || !ReadTextFileUtf8(manifestPath, &txt)) {
+    return seen;
+  }
+  const auto manifest = nlohmann::json::parse(txt, nullptr, false);
+  if (!manifest.is_object()) {
+    return seen;
+  }
+  const auto context = manifest.find("context");
+  if (context == manifest.end() || !context->is_object()) {
+    return seen;
+  }
+  for (const char* key : {"unhandled_exception_signal", "stopped_in_handler", "second_fault"}) {
+    if (const auto value = context->find(key); value != context->end()) {
+      seen[key] = *value;
+    }
+  }
+  return seen;
+}
+
 void RecordIncidentRecaptureOutcome(
   const std::filesystem::path& outBase,
   const std::filesystem::path& manifestPath,

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <string_view>
 
 #include "CrashCapture.h"
 
@@ -75,6 +76,38 @@ static_assert([] {
     }
   }
   return true;
+}());
+
+// ADR-0055: the heartbeat checks. `beats` holds for each check whether the
+// heartbeat moved (A) or not (S), `handler` whether the faulting thread was
+// still in its handler (H). True when the verdict comes at the last one of them.
+constexpr bool ChecksEndWith(
+  std::string_view beats, std::string_view handler, skydiag::helper::internal::HeartbeatVerdict expected)
+{
+  using skydiag::helper::internal::HeartbeatVerdict;
+  skydiag::helper::internal::HeartbeatChecks checks;
+  for (std::size_t i = 0; i < beats.size(); ++i) {
+    const auto verdict = CountHeartbeatCheck(checks, beats[i] == 'A', [&] { return handler[i] == 'H'; });
+    if (verdict != (i + 1u == beats.size() ? expected : HeartbeatVerdict::kCheckAgain)) {
+      return false;
+    }
+  }
+  return true;
+}
+static_assert([] {
+  constexpr auto kRecovered = skydiag::helper::internal::HeartbeatVerdict::kRecovered;
+  constexpr auto kNotRecovered = skydiag::helper::internal::HeartbeatVerdict::kNotRecovered;
+  return ChecksEndWith("AA", "..", kRecovered) && ChecksEndWith("SSAA", "....", kRecovered) &&
+    ChecksEndWith("SSS", "...", kNotRecovered) && ChecksEndWith("ASSS", "....", kNotRecovered) &&
+    // The freeze of 2026-12-23: two frames, then the handler that never ended.
+    ChecksEndWith("AASS", ".HHH", kNotRecovered) && ChecksEndWith("AAASS", ".HHHH", kNotRecovered) &&
+    ChecksEndWith("SSAASS", "...HHH", kNotRecovered) &&
+    // The handler ends, or the game runs on beside it.
+    ChecksEndWith("AAS", ".H.", kRecovered) && ChecksEndWith("AASS", ".HH.", kRecovered) &&
+    ChecksEndWith("AAAA", ".HHH", kRecovered) && ChecksEndWith("AASA", ".HHH", kRecovered) &&
+    ChecksEndWith("AAASA", ".HHHH", kRecovered) && ChecksEndWith("SSAAAA", "...HHH", kRecovered) &&
+    // The longest: seven checks.
+    ChecksEndWith("SSAAASS", "...HHHH", kNotRecovered) && ChecksEndWith("SSAAASA", "...HHHH", kRecovered);
 }());
 
 // A C++ exception or breakpoint within a minute of Crash Logger's thread dump

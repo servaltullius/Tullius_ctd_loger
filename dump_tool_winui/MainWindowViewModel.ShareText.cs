@@ -320,7 +320,7 @@ internal sealed partial class MainWindowViewModel
         var isSlowShutdown = usesCaptureKind && summary.IsSlowShutdown;
         var isSnapshotLike = usesCaptureKind && !isSlowShutdown && summary.IsSnapshotLike;
         var isHangLike = usesCaptureKind && !isSlowShutdown && !isSnapshotLike && summary.IsHangLike;
-        var isFreezeIncident = summary.QuickAnswer switch
+        var isFreezeIncident = summary.IsFreezeInHandler || summary.QuickAnswer switch
         {
             { Kind: "crash" } => false,
             { IsFreezeKind: true } => true,

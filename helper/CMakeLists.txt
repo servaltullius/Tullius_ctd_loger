@@ -21,6 +21,7 @@ add_executable(${PROJECT_NAME}
   src/DumpToolLaunch.cpp
   src/DumpWriter.cpp
   src/EtwCapture.cpp
+  src/ExceptionInHandler.cpp
   src/FreezeCapture.cpp
   src/HangCapture.cpp
   src/HangCapture.Guards.cpp
@@ -65,6 +66,7 @@ add_executable(${PROJECT_NAME}
   src/DisplayChangeHistory.h
   src/DisplayChangeWatcher.h
   src/EventLogCommon.h
+  src/ExceptionInHandler.h
   src/GpuDriverEvents.h
   src/GpuMemory.h
   src/HangObjectMemory.h

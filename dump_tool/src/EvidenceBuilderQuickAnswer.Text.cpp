@@ -1197,4 +1197,21 @@ void MarkSecondFaultDumpAnswer(QuickAnswer& answer, bool en)
   }
 }
 
+bool MarkFreezeInHandlerAnswer(QuickAnswer& answer, bool en)
+{
+  const auto crashed = KindPhrase("crash", en);
+  if (!answer.headline.starts_with(crashed)) {
+    return false;
+  }
+  answer.headline.replace(0, crashed.size(), en
+    ? L"The game froze while it was handling an error that can crash it."
+    : L"게임이 튕길 수 있는 오류를 처리하다가 멈췄습니다(프리징).");
+  // The other sentences describe the error, in a crash's words.
+  const std::wstring note = en
+    ? L"Where this report says the game crashed, it means the moment of that error."
+    : L"이 리포트에서 튕겼다는 말은 그 오류가 난 순간을 뜻합니다.";
+  answer.context_note = answer.context_note.empty() ? note : note + L" " + answer.context_note;
+  return true;
+}
+
 }  // namespace skydiag::dump_tool::internal

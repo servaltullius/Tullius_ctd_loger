@@ -793,6 +793,30 @@ internal static partial class Program
         Require(safetyVm.QuickAnswerModFile == "Example.dll" && safetyVm.QuickAnswerContextNote.Length == 0,
             "ordinary mod leads should not duplicate their plain headline in QuickAnswerContextNote");
 
+        // ADR-0055: the game froze inside a handler of the crash's exception. The
+        // title and the note say so although the card names the suspected mod,
+        // and what belongs to a crash's exception stays.
+        var frozen = node.DeepClone();
+        frozen["analysis"]!["is_freeze_in_handler"] = true;
+        frozen["quick_answer"]!["headline"] = "The game froze while it was handling an error that can crash it.";
+        frozen["quick_answer"]!["context_note"] = "It means the moment of that error.";
+        frozen["crash_logger"] = JsonNode.Parse(
+            """{"object_refs":[{"esp_name":"Nearby.esp","form_id":"0x1","ref_count":1,"relevance_score":9}]}""");
+        frozen["history_correlation"] = JsonNode.Parse("""{"count":3}""");
+        await File.WriteAllTextAsync(path, frozen.ToJsonString());
+        var frozenSummary = AnalysisSummary.LoadFromSummaryFile(path);
+        safetyVm.PopulateSummary(frozenSummary);
+        Require(safetyVm.IncidentHeading == ("freeze", "Game froze") && safetyVm.QuickAnswerModFile == "Example.dll" &&
+                safetyVm.QuickAnswerContextNote ==
+                    "The game froze while it was handling an error that can crash it. It means the moment of that error.",
+            "a freeze inside a handler must not be titled a CTD");
+        var koreanFrozen = new MainWindowViewModel(isKorean: true);
+        koreanFrozen.PopulateSummary(frozenSummary);
+        Require(koreanFrozen.IncidentHeading == ("freeze", "게임이 멈췄습니다"), "nor in Korean");
+        Require(safetyVm.PlainClueItems.Any(clue => clue.Contains("Nearby.esp", StringComparison.Ordinal)) &&
+                safetyVm.PlainClueItems.Any(clue => clue.Contains("same crash pattern", StringComparison.Ordinal)),
+            "the clues of the crash's exception must stay: " + string.Join(" | ", safetyVm.PlainClueItems));
+
         var input = node.DeepClone();
         input["quick_answer"]!["context_note"] = "Origin.dll called Example.dll.";
         input["quick_answer"]!["suspect_file"] = "Origin.dll";

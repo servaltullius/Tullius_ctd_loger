@@ -265,6 +265,9 @@ void AddSummaryHeader(nlohmann::json& summary, const AnalysisResult& r, bool red
   if (r.second_fault_lead) {
     summary["analysis"]["second_fault_lead"] = true;
   }
+  if (r.is_freeze_in_handler) {
+    summary["analysis"]["is_freeze_in_handler"] = true;
+  }
   if (r.is_filtered_clean_exit) {
     summary["clean_exit_evidence"] = {
       { "validated", true },

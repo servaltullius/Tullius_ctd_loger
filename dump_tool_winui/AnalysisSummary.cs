@@ -66,6 +66,9 @@ internal sealed partial class AnalysisSummary
     // not a freeze in play. The analysis is still shown.
     public bool IsSlowShutdown { get; init; }
     public bool IsProcessExitCrash { get; init; }
+    // ADR-0055: the game froze inside a handler of this crash's exception. The
+    // quick answer's kind stays "crash"; the player saw a freeze.
+    public bool IsFreezeInHandler { get; init; }
     public bool IsFreezeWithoutQuickAnswerSuspect =>
         QuickAnswer is { IsFreezeKind: true, Case: "none" } quickAnswer &&
         string.IsNullOrWhiteSpace(quickAnswer.SuspectMod) &&
@@ -282,6 +285,7 @@ internal sealed partial class AnalysisSummary
             IsForcedClose = ReadBool(analysis, "is_forced_close"),
             IsProcessExitCrash = processExit,
             IsSlowShutdown = isSlowShutdown,
+            IsFreezeInHandler = ReadBool(analysis, "is_freeze_in_handler"),
             HasExplicitCandidateRows = hasRows,
             CandidateRows = candidateRows,
             SelectedFreezeModule = primary?.Kind == "freeze_module" ? quickAnswer : null,

@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -29,10 +30,12 @@
 #include "DumpToolLaunch.h"
 #include "DumpWriterInternal.h"
 #include "EtwCapture.h"
+#include "ExceptionInHandler.h"
 #include "HelperCommon.h"
 #include "HelperLog.h"
 #include "IncidentManifest.h"
 #include "PendingCrashAnalysis.h"
+#include "QuitRequestWatcher.h"
 #include "SkyrimDiagHelper/PluginScanner.h"
 #include "SeqlockCopy.h"
 #include "HexFormat.h"
@@ -77,9 +80,7 @@ void ObserveCrashFilterWait(CrashFilterWait wait) noexcept
 }
 
 constexpr DWORD kShutdownWaitMs = 3000;
-constexpr int kMaxHeartbeatChecks = 4;
 constexpr DWORD kHeartbeatCheckIntervalMs = 2000;
-constexpr int kRequiredHeartbeatAdvances = 2;
 constexpr int kStableSnapshotAttempts = 64;
 
 // The retry window is deliberately short: the faulting game process is usually
@@ -1050,8 +1051,9 @@ FilterVerdict FilterFirstChanceException(
     return FilterVerdict::kKeepDump;
   }
 
-  int heartbeatAdvanceCount = 0;
-  for (int attempt = 0; attempt < kMaxHeartbeatChecks;) {
+  HeartbeatChecks checks;
+  bool inHandler = false;
+  for (;;) {
     const auto hb0 = shm->last_heartbeat_qpc;
     const auto wait = SecondFaultHandlesReady(secondFault.proc)
       ? WaitWithSecondFault(
@@ -1085,37 +1087,57 @@ FilterVerdict FilterFirstChanceException(
         return FilterVerdict::kKeepDump;
       }
       return ClassifyExitCodeVerdictWithContext(
-        cfg, exitCode, unhandledEvent, info, outBase, L"heartbeat_check", attempt, crashState);
+        cfg, exitCode, unhandledEvent, info, outBase, L"heartbeat_check", checks.done, crashState);
     }
 
     const auto hb1 = shm->last_heartbeat_qpc;
-    if (hb1 > hb0) {
-      ++heartbeatAdvanceCount;
-      if (heartbeatAdvanceCount >= kRequiredHeartbeatAdvances) {
-        AppendLogLine(
-          outBase,
-          L"Crash event received but heartbeat is still advancing across multiple checks (hb0="
-            + std::to_wstring(hb0)
-            + L" hb1="
-            + std::to_wstring(hb1)
-            + L", check="
-            + std::to_wstring(attempt + 1)
-            + L", advances="
-            + std::to_wstring(heartbeatAdvanceCount)
-            + L"); likely a handled first-chance exception."
-        );
-        return FilterVerdict::kDeleteRecovered;
+    const bool wasInHandler = std::exchange(inHandler, false);
+    const auto verdict = CountHeartbeatCheck(checks, hb1 > hb0, [&] {
+      inHandler = IsThreadHandlingException(process, info.faultingTid, info.exceptionCode, info.exceptionAddr);
+      return inHandler;
+    });
+    const std::wstring thread = L"thread " + std::to_wstring(info.faultingTid);
+    if (verdict == HeartbeatVerdict::kRecovered) {
+      AppendLogLine(
+        outBase,
+        L"Crash event received but heartbeat is still advancing across multiple checks (hb0="
+          + std::to_wstring(hb0)
+          + L" hb1="
+          + std::to_wstring(hb1)
+          + L", check="
+          + std::to_wstring(checks.done)
+          + L", advances="
+          + std::to_wstring(checks.advances)
+          + L"); likely a handled first-chance exception"
+          + (inHandler ? L" (" + thread + L" is still in its handler, and the game runs on)." : L".")
+      );
+      return FilterVerdict::kDeleteRecovered;
+    }
+    if (verdict == HeartbeatVerdict::kNotRecovered) {
+      if (inHandler) {
+        AppendLogLine(outBase, L"The heartbeat stopped while " + thread + L" was still in the handler of this exception (check="
+          + std::to_wstring(checks.done) + L", advances=" + std::to_wstring(checks.advances) + L").");
       }
+      return FilterVerdict::kKeepDump;
     }
-    // The checks left cannot reach the required advances: keep the dump now
-    // rather than wait them out (a stalled main thread, a real crash).
-    if (heartbeatAdvanceCount + (kMaxHeartbeatChecks - attempt - 1) < kRequiredHeartbeatAdvances) {
-      break;
+    if (inHandler && !wasInHandler) {
+      AppendLogLine(outBase, L"The heartbeat advanced, but " + thread
+        + L" is still in the handler of this exception; checking on.");
     }
-    ++attempt;
   }
+}
 
-  return FilterVerdict::kKeepDump;
+// ADR-0055: the heartbeat at which the game stands still when a handler of this
+// kept exception still runs: a freeze, not a crash to the desktop. 0 otherwise,
+// and without the plugin's signal, since then the two look alike.
+std::uint64_t StopInHandlerHeartbeat(
+  const skydiag::helper::AttachedProcess& proc,
+  const CrashEventInfo& info,
+  HANDLE unhandledEvent) noexcept
+{
+  const bool stopped = proc.shm && unhandledEvent && !IsUnhandledExceptionSignaled(unhandledEvent) &&
+    IsThreadHandlingException(proc.process, info.faultingTid, info.exceptionCode, info.exceptionAddr);
+  return stopped ? proc.shm->header.last_heartbeat_qpc : 0u;
 }
 
 void ProcessValidCrashDump(
@@ -1128,6 +1150,7 @@ void ProcessValidCrashDump(
   // ADR-0032: the plugin's signal as far as this exception goes
   // (UnhandledEventFor), not the process's event itself.
   HANDLE unhandledEvent,
+  std::uint64_t stoppedInHandlerQpc,
   const skydiag::ForcedCloseMatch& forcedClose,
   const skydiag::helper::DumpProfile& writtenProfile,
   const CrashDumpCompleteness& dumpCompleteness,
@@ -1198,6 +1221,9 @@ void ProcessValidCrashDump(
     if (IsUnhandledExceptionSignaled(unhandledEvent)) {
       // ADR-0032: the plugin saw the exception reach the top-level filter.
       ctx["unhandled_exception_signal"] = true;
+    } else if (stoppedInHandlerQpc != 0u) {
+      // Whether another crash ended the game after all is the analyzer's to say.
+      ctx["stopped_in_handler"] = true;
     }
     if (!secondFault.is_null()) {
       // The lower filter may have returned after the standalone record was
@@ -1274,7 +1300,8 @@ void ProcessValidCrashDump(
         // after this, and its late recovery has not begun); an exit with code
         // 0 undoes that only when the plugin does not report it as not handled.
         const bool crashOutlivesZeroExit = DoesCapturedCrashOutliveZeroExit(
-          /*crashLatched=*/true, IsUnhandledExceptionSignaled(unhandledEvent), /*lateRecoveryWithheld=*/false);
+          /*crashLatched=*/true, IsUnhandledExceptionSignaled(unhandledEvent), /*lateRecoveryWithheld=*/false) ||
+          IsStopInHandlerClosedByPlayer(cfg, proc.shm, stoppedInHandlerQpc);
         if (IsNormalExitForCapturedCrash(processExitCode, crashOutlivesZeroExit)) {
           normalExitDuringWait = true;
           AppendLogLine(
@@ -1342,6 +1369,21 @@ void ProcessValidCrashDump(
   ApplyRetentionFromConfig(cfg, outBase);
 }
 
+}
+
+bool IsStopInHandlerClosedByPlayer(
+  const skydiag::helper::HelperConfig& cfg,
+  const skydiag::SharedLayout* shm,
+  std::uint64_t stoppedInHandlerQpc) noexcept
+{
+  if (!shm || stoppedInHandlerQpc == 0u || shm->header.last_heartbeat_qpc != stoppedInHandlerQpc) {
+    return false;
+  }
+  // The plugin records close requests after a crash too. The first poll reads
+  // all of them that the ring still holds.
+  QuitRequestWatcher requests;
+  (void)requests.Poll(shm);
+  return requests.CloseAfterStall(shm, stoppedInHandlerQpc, cfg.hangThresholdInGameSec);
 }
 
 void DiscardReleasedCrashDump(
@@ -2866,6 +2908,8 @@ bool HandleCrashEventTick(
 
   // The profile the kept dump was written with, for its manifest (ADR-0023).
   const auto writtenProfile = WrittenDumpProfile(dumpProfile, dumpMemory);
+  const HANDLE unhandledEvent = UnhandledEventFor(proc, info, crashState);
+  const auto stoppedInHandlerQpc = StopInHandlerHeartbeat(proc, info, unhandledEvent);
 
   ProcessValidCrashDump(
     cfg,
@@ -2874,7 +2918,8 @@ bool HandleCrashEventTick(
     dumpPath,
     ts,
     info,
-    UnhandledEventFor(proc, info, crashState),
+    unhandledEvent,
+    stoppedInHandlerQpc,
     forcedClose,
     writtenProfile,
     dumpCompleteness,
@@ -2886,6 +2931,7 @@ bool HandleCrashEventTick(
 
   if (crashState) {
     crashState->latched = ShouldLatchCrashCapture(verdict);
+    crashState->stoppedInHandlerQpc = stoppedInHandlerQpc;
     if (crashState->latched && proc.shm) {
       crashState->latchedHeartbeatQpc = proc.shm->header.last_heartbeat_qpc;
       StartLateRecovery(&crashState->lateRecovery, GetTickCount64(), proc.shm->header.last_heartbeat_qpc);

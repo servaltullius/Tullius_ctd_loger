@@ -1143,6 +1143,7 @@ if(WIN32)
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/DumpToolLaunch.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/DumpWriter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/EtwCapture.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/ExceptionInHandler.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/FreezeCapture.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/HangCapture.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../helper/src/HangCapture.Guards.cpp"
@@ -1300,6 +1301,9 @@ if(WIN32)
   # Normally about 200 s. Match CI's --timeout 600 so a hung local run
   # without a command-line timeout cannot hold ctest for hours.
   set_tests_properties(skydiag_helper_second_fault_runtime_tests PROPERTIES TIMEOUT 600)
+  add_test(NAME skydiag_helper_freeze_in_handler_runtime_tests
+    COMMAND skydiag_helper_false_positive_runtime_tests --freeze-in-handler)
+  set_tests_properties(skydiag_helper_freeze_in_handler_runtime_tests PROPERTIES TIMEOUT 300)
 
   add_executable(skydiag_crash_dump_diagnostics_tests crash_dump_diagnostics_tests.cpp)
   target_link_libraries(skydiag_crash_dump_diagnostics_tests PRIVATE skydiag_helper_runtime_test_support)

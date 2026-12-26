@@ -160,7 +160,10 @@ HangTickResult HandleHangTick(
   std::uint32_t* adaptiveLoadingThresholdSec,
   std::uint64_t attachNowQpc,
   std::wstring* pendingHangViewerDumpPath,
-  HangCaptureState* state);
+  HangCaptureState* state,
+  // The crash generation last released as handled
+  // (CrashCaptureState::releasedCrashSeq), 0 when there is none.
+  std::uint32_t releasedCrashSeq = 0u);
 
 // Starts the held hang dump's analysis when it asks for one, and clears it.
 // `why` ends the log line ("the game recovered").

@@ -320,5 +320,8 @@ std::wstring MemoryShortageAction(bool en);
 QuickAnswer BuildQuickAnswer(const AnalysisResult& r, i18n::Language lang, const EvidenceBuildContext& ctx);
 // A second-fault dump's quick answer says first what the dump is (ADR-0036 addendum).
 void MarkSecondFaultDumpAnswer(QuickAnswer& answer, bool en);
+// The player saw a freeze, not a crash to the desktop (ADR-0055). False, and
+// nothing changed, for an answer that does not say that the game crashed.
+bool MarkFreezeInHandlerAnswer(QuickAnswer& answer, bool en);
 
 }  // namespace skydiag::dump_tool::internal
