@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -328,40 +330,87 @@ std::vector<std::wstring> LabelGameFrames(
 struct RunningConsoleCommand
 {
   ConsoleCommandInfo info;
-  std::size_t depth = 0;  // the frame of the function that carries it out
+  std::optional<std::size_t> module;  // the mod the game called for it, in the module list
+  // The frame of the function that carries it out, or of the game's call of it.
+  std::size_t depth = 0;
 };
 
-// ADR-0050: the innermost frame of pcs whose function carries out a console
-// command, by the command table in the game's own file.
+// The mod whose function the game called at this frame, looked for up to the
+// frame first. Hook code outside every module may lie between. Two mods in a row
+// do not say whose command it is: the first may have hooked the call and handed
+// it to the other. Nor does a mod that went on to a command of the game itself.
+std::optional<std::size_t> ModCalledForCommand(
+  const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs, std::size_t callDepth,
+  std::size_t first, const std::function<bool(std::size_t frame)>& mayBeGameCommand)
+{
+  std::optional<std::size_t> mod;
+  for (std::size_t i = callDepth; i-- > first;) {
+    const auto idx = FindModuleIndexForAddress(modules, pcs[i]);
+    if (!idx || modules[*idx].is_systemish) {
+      continue;
+    }
+    if (modules[*idx].is_game_exe) {
+      if (mod && mayBeGameCommand(i)) {
+        return std::nullopt;
+      }
+      break;
+    }
+    if (mod && *mod != *idx) {
+      return std::nullopt;
+    }
+    mod = idx;
+  }
+  return mod && !minidump::IsSkseModule(modules[*mod].filename) ? mod : std::nullopt;
+}
+
+// ADR-0050: the innermost frame of pcs that carries out a console command: a
+// function in the command table of the game's own file, or the game's call of
+// any command's function, a mod's too. Frames before first are the handler's of
+// an earlier exception (ADR-0039); first is then where that one happened.
 std::optional<RunningConsoleCommand> FindRunningConsoleCommand(
-  const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs)
+  const MinidumpMemoryView& mem, const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs,
+  const AddressResolver* gameFunctions, std::size_t first)
 {
   const auto game = std::ranges::find_if(modules, &ModuleInfo::is_game_exe);
-  if (!mem.image_fallback || game == modules.end()) {
+  if (game == modules.end()) {
     return std::nullopt;
   }
+  std::optional<std::size_t> callDepth;
   std::vector<std::uint64_t> functions;
   std::vector<std::size_t> depths;
-  for (std::size_t i = 0; i < pcs.size(); ++i) {
+  for (std::size_t i = first; i < pcs.size(); ++i) {
     const auto idx = FindModuleIndexForAddress(modules, pcs[i]);
     if (!idx || modules[*idx].base != game->base) {
       continue;
     }
     if (const auto start =
-          FindFunctionStart(mem, game->base, PcForFunctionLookup(pcs[i], game->base, /*returnAddress=*/i > 0u))) {
+          FindFunctionStart(mem, game->base, PcForFunctionLookup(pcs[i], game->base, /*returnAddress=*/i > first))) {
       functions.push_back(*start - game->base);
       depths.push_back(i);
+      const auto id = gameFunctions && i > first && !callDepth ? gameFunctions->ResolveId(functions.back()) : std::nullopt;
+      if (id && ReturnsFromConsoleCommand(gameFunctions->Library().Format(), *id, pcs[i] - *start)) {
+        callDepth = i;
+      }
     }
   }
-  auto match = FindConsoleCommand(mem.image_fallback->ImageAt(game->base), functions);
-  if (!match) {
+  const auto image = mem.image_fallback ? mem.image_fallback->ImageAt(game->base) : std::span<const std::uint8_t>{};
+  auto match = FindConsoleCommand(image, functions);
+  if (match && (!callDepth || depths[match->index] < *callDepth)) {
+    return RunningConsoleCommand{ .info = std::move(match->command), .depth = depths[match->index] };
+  }
+  if (!callDepth) {
     return std::nullopt;
   }
-  return RunningConsoleCommand{ std::move(match->command), depths[match->index] };
+  const auto mayBeGameCommand = [&](std::size_t frame) {
+    const auto at = std::ranges::find(depths, frame);
+    return at != depths.end() && MayCarryOutConsoleCommand(image, functions[static_cast<std::size_t>(at - depths.begin())]);
+  };
+  return RunningConsoleCommand{
+    .module = ModCalledForCommand(modules, pcs, *callDepth, first, mayBeGameCommand), .depth = *callDepth };
 }
 
-// The plugins that are only below the command's function: they hooked the
-// console or ran the command, and the game was at work on it by itself.
+// The plugins that are only below the command's frame: they hooked the console
+// or ran the command, and what was at work on it is above them.
 std::vector<std::wstring> ConsoleCommandPassers(
   const std::vector<ModuleInfo>& modules, const std::vector<std::uint64_t>& pcs, std::size_t commandDepth)
 {
@@ -1184,7 +1233,8 @@ bool TryComputeStackwalkSuspects(
       mainThreadIsBystander = IsBystanderWait(ClassifyMainThreadWait(*outModalProbeFrames));
     }
 
-    const auto command = FindRunningConsoleCommand(mem, modules, walked);
+    const auto command =
+      FindRunningConsoleCommand(mem, modules, walked, gameFunctions, dispatcherIndex ? *dispatcherIndex + 1u : 0u);
     if (policy::ShouldSelectStackwalkCandidate(
           !bestAny.pcs.empty(),
           preference(bestAny.tid),
@@ -1202,13 +1252,21 @@ bool TryComputeStackwalkSuspects(
     // ADR-0050: only the frames down to a console command's function are
     // suspected; the ones below it handed the command on.
     auto suspected = walked;
-    if (command && (!dispatcherIndex || command->depth > *dispatcherIndex)) {
+    if (command) {
       suspected.resize(command->depth + 1u);
     }
+    // A mod that hooks the game in many places is not there as a hook when the
+    // game called it for a command of its own.
+    std::vector<ModuleInfo> withoutHookMark;
+    if (command && command->module && modules[*command->module].is_known_hook_framework) {
+      withoutHookMark = modules;
+      withoutHookMark[*command->module].is_known_hook_framework = false;
+    }
+    const auto& scored = withoutHookMark.empty() ? modules : withoutHookMark;
     auto suspects = dispatcherIndex
       ? stackwalk::ComputeEarlierExceptionSuspects(
-          modules, suspected, *dispatcherIndex, excEarlier.address, lang, WalkReachedThreadStart(walkedEnd))
-      : stackwalk::ComputeCallstackSuspectsFromAddrs(modules, suspected, lang, WalkReachedThreadStart(walkedEnd));
+          scored, suspected, *dispatcherIndex, excEarlier.address, lang, WalkReachedThreadStart(walkedEnd))
+      : stackwalk::ComputeCallstackSuspectsFromAddrs(scored, suspected, lang, WalkReachedThreadStart(walkedEnd));
     if (suspects.empty()) {
       continue;
     }
@@ -1269,12 +1327,13 @@ bool TryComputeStackwalkSuspects(
     // What the report tells of: shown even when the plugin frames are far below.
     std::size_t toldOf = 0;
     if (candidate.command) {
-      out.console_command = candidate.command->info;
-      out.console_command_passers = ConsoleCommandPassers(
-        modules, withLower(candidate.pcs, candidate.lower), candidate.command->depth);
-      if (candidate.command->depth < candidate.pcs.size()) {
-        out.console_command_frame = candidate.command->depth;
-        toldOf = candidate.command->depth + 1u;
+      const auto& command = *candidate.command;
+      out.console_command = command.info;
+      out.console_command_frame = command.depth;
+      out.console_command_module = command.module ? modules[*command.module].filename : std::wstring{};
+      out.console_command_passers = ConsoleCommandPassers(modules, withLower(candidate.pcs, candidate.lower), command.depth);
+      if (command.depth < candidate.pcs.size()) {
+        toldOf = command.depth + 1u;
       }
     }
     auto labels = LabelGameFrames(mem, modules, candidate.pcs, gameFunctions, out);

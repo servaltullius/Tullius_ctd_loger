@@ -42,7 +42,7 @@ void PopulateFrameSignalCandidate(const AnalysisResult& r, std::wstring_view mod
 
   const std::wstring moduleLower = skydiag::WideLower(module);
   for (const auto& suspect : r.suspects) {
-    if (!IsActionableSuspect(suspect)) {
+    if (!IsActionableSuspect(r, suspect)) {
       continue;
     }
     if (skydiag::WideLower(suspect.module_filename) != moduleLower) {
@@ -218,7 +218,7 @@ void AddStackSignals(const AnalysisResult& r, const EvidenceBuildContext& ctx, s
       !minidump::IsSystemishModuleAt(suspect.module_filename, suspect.module_path) &&
       !minidump::IsGameExeModule(suspect.module_filename) &&
       !minidump::IsPassiveHookModule(suspect.module_filename);
-    if (!IsActionableSuspect(suspect) && !topHangMainThreadOwner) {
+    if (!IsActionableSuspect(r, suspect) && !topHangMainThreadOwner) {
       continue;
     }
 
@@ -600,7 +600,7 @@ void AddFirstChanceSignals(
     }
 
     for (const auto& suspect : r.suspects) {
-      if (!IsActionableSuspect(suspect)) {
+      if (!IsActionableSuspect(r, suspect)) {
         continue;
       }
       const auto suspectModuleKey = CanonicalCandidateKey(suspect.module_filename);

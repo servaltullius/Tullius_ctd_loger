@@ -12,6 +12,7 @@
 
 using skydiag::dump_tool::ConsoleCommandInfo;
 using skydiag::dump_tool::FindConsoleCommand;
+using skydiag::dump_tool::MayCarryOutConsoleCommand;
 
 namespace {
 
@@ -116,6 +117,16 @@ void TestTheFirstOfSeveralFunctionsCounts()
   assert(!find({ 0x1200, 0x1110 }) && !find({}));
 }
 
+// Whether a mod between the game's call and this function handed a command on.
+void TestWhichFunctionsMayCarryOutACommand()
+{
+  const Image image;
+  assert(MayCarryOutConsoleCommand(image.bytes, 0x1100));
+  assert(MayCarryOutConsoleCommand(image.bytes, 0x1200));  // of two commands
+  assert(!MayCarryOutConsoleCommand(image.bytes, 0x1110));
+  assert(MayCarryOutConsoleCommand({}, 0x1110));  // no table to look it up in
+}
+
 // A pointer to a game function is common in the game's data. Only an entry of
 // the table counts.
 void TestOtherPointersToTheFunctionAreNoCommand()
@@ -167,12 +178,35 @@ void TestDamagedImages()
   assert(CommandOf(huge.bytes, 0x1100));
 }
 
+// The offsets are the ones after "call r10" in SkyrimSE.exe 1.5.97, 1.6.1170
+// and 1.7.104.
+void TestTheReturnFromACommandIsRecognized()
+{
+  using skydiag::dump_tool::ReturnsFromConsoleCommand;
+  assert(ReturnsFromConsoleCommand(1, 22879, 0x762));
+  assert(ReturnsFromConsoleCommand(2, 23329, 0x774));
+  assert(ReturnsFromConsoleCommand(5, 23329, 0x774));
+  // A five-byte jump over the call covers the two-byte test after it as well.
+  assert(ReturnsFromConsoleCommand(1, 22879, 0x764));
+  assert(ReturnsFromConsoleCommand(2, 23329, 0x776));
+  // Another call in the same function (it reads the line's parameters), the
+  // same ID in the other numbering, another function, no library.
+  assert(!ReturnsFromConsoleCommand(2, 23329, 0x722));
+  assert(!ReturnsFromConsoleCommand(1, 22879, 0x774));
+  assert(!ReturnsFromConsoleCommand(1, 23329, 0x774));
+  assert(!ReturnsFromConsoleCommand(2, 22879, 0x762));
+  assert(!ReturnsFromConsoleCommand(2, 23326, 0x774));
+  assert(!ReturnsFromConsoleCommand(0, 23329, 0x774));
+}
+
 }  // namespace
 
 int main()
 {
+  TestTheReturnFromACommandIsRecognized();
   TestNamesTheCommandOfAHandler();
   TestTheFirstOfSeveralFunctionsCounts();
+  TestWhichFunctionsMayCarryOutACommand();
   TestOtherPointersToTheFunctionAreNoCommand();
   TestDamagedImages();
   return 0;

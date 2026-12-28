@@ -360,9 +360,12 @@ void IntegrateCrashLoggerFrameSignals(
       systemOrExternalLower.insert(WideLower(loaded.filename));
     }
   }
+  // The mod the game called for a console command counts although it is a hook
+  // framework (ADR-0050): it was at work itself.
+  const auto commandModule = WideLower(out->console_command_module);
   const auto promotable = [&](std::wstring_view module, bool inSystemNamedMod) {
     return inSystemNamedMod ||
-           (CanPromoteCrashLoggerFrameModule(module) &&
+           ((CanPromoteCrashLoggerFrameModule(module) || (!module.empty() && WideLower(module) == commandModule)) &&
             !IsCrashLoggerFrameModuleLoadedFromSystemPath(module, systemOrExternalLower));
   };
 
@@ -719,8 +722,9 @@ void ApplyCrashLoggerCorroborationToSuspects(
   // framework back on top whenever a log was paired. A hook framework gets no
   // frame signal from the log (CanPromoteCrashLoggerFrameModule), so unless
   // the log itself raised another suspect above both, their order stands.
-  if (!rows.empty() && rows.front().index != 0u && !IsKnownHookFramework(out->suspects[0].module_filename) &&
-      IsKnownHookFramework(out->suspects[rows.front().index].module_filename) &&
+  if (!rows.empty() && rows.front().index != 0u &&
+      !internal::SeenAsHookFramework(*out, out->suspects[0].module_filename) &&
+      internal::SeenAsHookFramework(*out, out->suspects[rows.front().index].module_filename) &&
       rows.front().promotion.frameSignalStrength == 0u && rows.front().promotion.cppExceptionSupport == 0u) {
     const auto original = std::find_if(rows.begin(), rows.end(), [](const Ranked& r) { return r.index == 0u; });
     if (original != rows.end()) {
@@ -769,7 +773,7 @@ void ApplyCrashLoggerCorroborationToSuspects(
     // Likewise, a deep caller (first_depth > 5: input/main-loop pass-through
     // hook chains) must not be upgraded from Low to Medium by top-module rank
     // or a weak deep probable frame signal alone.
-    const bool topIsHookFramework = IsKnownHookFramework(out->suspects[0].module_filename);
+    const bool topIsHookFramework = internal::SeenAsHookFramework(*out, out->suspects[0].module_filename);
     const bool topIsDeepCaller =
       out->suspects[0].first_depth.has_value() && *out->suspects[0].first_depth > 5u;
     const bool hasCrashLoggerSupport =
@@ -981,6 +985,7 @@ void ClearCleanExitFindings(AnalysisResult& out)
     out.stackwalk_truncation_hook_next_jump_distance = 0;
     out.console_command = {};
     out.console_command_frame.reset();
+    out.console_command_module.clear();
     out.console_command_passers.clear();
     out.fault_unloaded_module.clear();
     out.fault_instruction = {};
@@ -1456,6 +1461,12 @@ bool AnalyzeDump(const std::wstring& dumpPath, const std::wstring& outDir, const
     gameFunctionsLoaded ? &gameFunctions : nullptr,
     &sharedDumpMemory,
     &sharedSigDb);
+  if (IsKnownHookFramework(out.console_command_module)) {
+    // The log was read before the call stack showed whose command it was.
+    RunOptionalStep(L"Crash Logger log", out, [&] {
+      IntegrateCrashLoggerFrameSignals(allModules, &out, &preloadedCrashLogger);
+    });
+  }
   SetAsideCrashLoggerHandlerFrames(&out);
   SetAsideCrashLoggerCommandFrames(&out);
   ConfirmCrashLoggerFreezeDumpFault(out);

@@ -89,7 +89,7 @@ Lead ModLead(const AnalysisResult& r, std::wstring_view file, std::wstring_view 
     lead.name = lead.file;
   }
   lead.is_plugin_file = IsPluginFileName(lead.file);
-  lead.is_hook_framework = !lead.is_plugin_file && minidump::IsKnownHookFramework(lead.file);
+  lead.is_hook_framework = !lead.is_plugin_file && SeenAsHookFramework(r, lead.file);
   lead.level = level == i18n::ConfidenceLevel::kUnknown ? i18n::ConfidenceLevel::kLow : level;
   return lead;
 }
@@ -287,7 +287,7 @@ Lead CrashLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     } else if (culpritRef) {
       lead = ModLead(r, culpritRef->esp_name, L"", i18n::ConfidenceLevel::kMedium);
       lead.case_id = "object_ref";
-    } else if (topSuspect && minidump::IsKnownHookFramework(topSuspect->module_filename)) {
+    } else if (topSuspect && SeenAsHookFramework(r, topSuspect->module_filename)) {
       lead = SuspectLead(r, *topSuspect, i18n::ConfidenceLevel::kLow);
       if (!r.suspects_from_stackwalk) {
         lead.doubt = Doubt::kNearbyOnly;
@@ -507,7 +507,7 @@ Lead FreezeLead(const AnalysisResult& r, const EvidenceBuildContext& ctx)
     return lead;
   }
   if (suspect) {
-    const bool topIsHookOrSystem = minidump::IsKnownHookFramework(suspect->module_filename) ||
+    const bool topIsHookOrSystem = SeenAsHookFramework(r, suspect->module_filename) ||
       minidump::IsSystemishModuleAt(suspect->module_filename, suspect->module_path);
     if (!r.suspects_from_stackwalk) {
       if (IsModModule(r, suspect->module_filename)) {

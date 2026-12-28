@@ -831,8 +831,9 @@ void AddFaultDetailsJson(nlohmann::json& summary, const AnalysisResult& r)
       summary["stackwalk_truncation"]["hook_next_jump_distance"] = r.stackwalk_truncation_hook_next_jump_distance;
     }
   }
-  // Additive (ADR-0050): the console command the game was carrying out.
-  if (!r.console_command.name.empty()) {
+  // Additive (ADR-0050): the console command the game was carrying out. The name
+  // is empty for a mod's command; module is that mod.
+  if (r.console_command_frame) {
     nlohmann::json passedThrough = nlohmann::json::array();
     for (const auto& module : r.console_command_passers) {
       passedThrough.push_back(WideToUtf8(module));
@@ -840,6 +841,7 @@ void AddFaultDetailsJson(nlohmann::json& summary, const AnalysisResult& r)
     summary["console_command"] = {
       { "name", r.console_command.name },
       { "alias", r.console_command.alias },
+      { "module", WideToUtf8(r.console_command_module) },
       { "passed_through", std::move(passedThrough) },
     };
   }

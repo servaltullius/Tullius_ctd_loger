@@ -277,16 +277,23 @@ const PluginRuleDiagnosis* FindMissingMasterDiagnosis(const AnalysisResult& r)
   return nullptr;
 }
 
-bool IsActionableSuspect(const SuspectItem& s)
+bool SeenAsHookFramework(const AnalysisResult& r, std::wstring_view file)
 {
-  return !minidump::IsKnownHookFramework(s.module_filename) &&
+  return minidump::IsKnownHookFramework(file) &&
+         (r.console_command_module.empty() || WideLower(file) != WideLower(r.console_command_module));
+}
+
+bool IsActionableSuspect(const AnalysisResult& r, const SuspectItem& s)
+{
+  return !SeenAsHookFramework(r, s.module_filename) &&
          !minidump::IsSystemishModuleAt(s.module_filename, s.module_path) &&
          !minidump::IsGameExeModule(s.module_filename);
 }
 
 const SuspectItem* FirstActionableSuspect(const AnalysisResult& r)
 {
-  const auto found = std::find_if(r.suspects.begin(), r.suspects.end(), IsActionableSuspect);
+  const auto found =
+    std::ranges::find_if(r.suspects, [&](const SuspectItem& s) { return IsActionableSuspect(r, s); });
   return found == r.suspects.end() ? nullptr : &*found;
 }
 
@@ -302,8 +309,7 @@ const SuspectItem* FindFreezeDisplaySuspect(const AnalysisResult& r, const Evide
   if (r.suspects_from_stackwalk || !minidump::IsPassiveHookModule(top.module_filename)) {
     return &top;
   }
-  const auto actionable = std::find_if(r.suspects.begin(), r.suspects.end(), IsActionableSuspect);
-  return actionable == r.suspects.end() ? nullptr : &*actionable;
+  return FirstActionableSuspect(r);
 }
 
 const SuspectItem* FindStackSuspectForModule(const AnalysisResult& r, std::wstring_view filename)
@@ -529,7 +535,7 @@ bool CandidateBackedByCrashLoggerFrame(const AnalysisResult& r, const Actionable
 bool IsActionableDllCandidate(const AnalysisResult& r, const ActionableCandidate& candidate)
 {
   return !candidate.module_filename.empty() &&
-         !minidump::IsKnownHookFramework(candidate.module_filename) &&
+         !SeenAsHookFramework(r, candidate.module_filename) &&
          !DumpModuleIsSystemish(r, candidate.module_filename) &&
          !minidump::IsGameExeModule(candidate.module_filename);
 }
