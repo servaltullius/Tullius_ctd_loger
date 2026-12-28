@@ -403,7 +403,7 @@ void BuildEvidenceAndSummaryImpl(AnalysisResult& r, i18n::Language lang)
     !r.fault_module_external_software.empty();
   const bool hasModule = !r.fault_module_filename.empty();
   const bool isGameExe = minidump::IsGameExeModule(r.fault_module_filename);
-  const bool isHookFramework = minidump::IsKnownHookFramework(r.fault_module_filename);
+  const bool isHookFramework = internal::SeenAsHookFramework(r, r.fault_module_filename);
   const auto hitch = internal::ComputeHitchSummary(r.events);
   const std::wstring suspectBasis = r.suspects_from_stackwalk
     ? (en ? L"callstack" : L"콜스택")

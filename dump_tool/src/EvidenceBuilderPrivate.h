@@ -211,8 +211,12 @@ bool GameReachedWorld(const AnalysisResult& r);
 // The plugin_rules.json diagnosis for missing masters, if it fired.
 const PluginRuleDiagnosis* FindMissingMasterDiagnosis(const AnalysisResult& r);
 
-// True if a suspect is neither a hook framework, system DLL, nor game exe.
-bool IsActionableSuspect(const SuspectItem& s);
+// A mod that hooks the game in many places, so that being on a stack says little
+// of it. Not when the game had called it for a console command of its own
+// (ADR-0050): then it was at work itself.
+bool SeenAsHookFramework(const AnalysisResult& r, std::wstring_view file);
+// True if a suspect is neither seen as a hook framework, a system DLL, nor the game exe.
+bool IsActionableSuspect(const AnalysisResult& r, const SuspectItem& s);
 const SuspectItem* FirstActionableSuspect(const AnalysisResult& r);
 // A direct main-thread hook waiter leads the general freeze branch.
 // Otherwise use the top freeze suspect. If it is a passive hook from the pointer scan,

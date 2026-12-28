@@ -86,16 +86,22 @@ bool HasTableNeighbor(const ImageReader& image, std::uint64_t imageBase, std::ui
                      (offset >= kEntrySize && *opcode != 0u && follows(offset - kEntrySize, *opcode - 1u)));
 }
 
-}  // namespace
+// The entries of the table that have a function, and the first one's names.
+struct CommandEntries
+{
+  std::size_t count = 0;
+  ConsoleCommandInfo first;
+};
 
-std::optional<ConsoleCommandMatch> FindConsoleCommand(
+// One result per function; none when bytes is not a 64-bit PE image.
+std::optional<std::vector<CommandEntries>> FindCommandEntries(
   std::span<const std::uint8_t> bytes, std::span<const std::uint64_t> functions)
 {
   const ImageReader image(bytes);
   const auto pe = image.At<std::uint32_t>(0x3C);
   if (image.At<std::uint16_t>(0) != 0x5A4Du || !pe || image.At<std::uint32_t>(*pe) != 0x4550u ||
       image.At<std::uint16_t>(*pe + 24u) != 0x20Bu) {
-    return std::nullopt;  // not a 64-bit PE image
+    return std::nullopt;
   }
   const auto sections = image.At<std::uint16_t>(*pe + 6u);
   const auto optionalHeaderSize = image.At<std::uint16_t>(*pe + 20u);
@@ -105,12 +111,7 @@ std::optional<ConsoleCommandMatch> FindConsoleCommand(
   }
 
   // One pass over the data for all of them.
-  struct Found
-  {
-    std::size_t entries = 0;
-    ConsoleCommandInfo command;
-  };
-  std::vector<Found> found(functions.size());
+  std::vector<CommandEntries> found(functions.size());
   for (std::uint64_t i = 0; i < *sections; ++i) {
     const std::uint64_t header = *pe + 24u + *optionalHeaderSize + i * 40u;
     const auto rva = image.At<std::uint32_t>(header + 12u);
@@ -140,16 +141,48 @@ std::optional<ConsoleCommandMatch> FindConsoleCommand(
         continue;
       }
       auto& match = found[static_cast<std::size_t>(asked - functions.begin())];
-      if (++match.entries == 1u) {
-        match.command = std::move(*entry);
+      if (++match.count == 1u) {
+        match.first = std::move(*entry);
       }
     }
   }
-  const auto first = std::ranges::find(found, std::size_t{ 1 }, &Found::entries);
-  if (first == found.end()) {
+  return found;
+}
+
+}  // namespace
+
+std::optional<ConsoleCommandMatch> FindConsoleCommand(
+  std::span<const std::uint8_t> bytes, std::span<const std::uint64_t> functions)
+{
+  auto found = FindCommandEntries(bytes, functions);
+  if (!found) {
     return std::nullopt;
   }
-  return ConsoleCommandMatch{ static_cast<std::size_t>(first - found.begin()), std::move(first->command) };
+  const auto match = std::ranges::find(*found, std::size_t{ 1 }, &CommandEntries::count);
+  if (match == found->end()) {
+    return std::nullopt;
+  }
+  return ConsoleCommandMatch{ static_cast<std::size_t>(match - found->begin()), std::move(match->first) };
+}
+
+bool MayCarryOutConsoleCommand(std::span<const std::uint8_t> bytes, std::uint64_t function)
+{
+  const auto found = FindCommandEntries(bytes, std::span(&function, 1));
+  return !found || found->front().count != 0u;
+}
+
+bool ReturnsFromConsoleCommand(std::int32_t libraryFormat, std::uint64_t function, std::uint64_t offset)
+{
+  // Read in SkyrimSE.exe 1.5.97, 1.6.1170 and 1.7.104: the function takes
+  // SCRIPT_FUNCTION::executeFunction (+30h) into r10 and has one "call r10".
+  const bool se = libraryFormat == 1;
+  const std::uint64_t runner = se ? 22879u : 23329u;
+  const std::uint64_t returnsTo = se ? 0x762u : 0x774u;
+  // A hook writes a five-byte jump there. It covers the call and the two-byte
+  // test after it, and the hook's code goes back to what follows.
+  constexpr std::uint64_t kTestSize = 2;
+  return (se || libraryFormat == 2 || libraryFormat == 5) && function == runner &&
+         (offset == returnsTo || offset == returnsTo + kTestSize);
 }
 
 }  // namespace skydiag::dump_tool

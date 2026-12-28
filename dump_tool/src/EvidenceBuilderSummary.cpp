@@ -600,7 +600,7 @@ std::wstring BuildSummarySentence(const AnalysisResult& r, i18n::Language lang, 
   const std::wstring crashNonHookSuspectConf =
     firstNonHookSuspect ? ConfidenceText(lang, CrashSuspectLevel(r, *firstNonHookSuspect)) : std::wstring{};
   const bool hasNonHookSuspect = (firstNonHookSuspect != nullptr);
-  const bool topSuspectIsHookFramework = (topSuspect != nullptr) && minidump::IsKnownHookFramework(topSuspect->module_filename);
+  const bool topSuspectIsHookFramework = (topSuspect != nullptr) && SeenAsHookFramework(r, topSuspect->module_filename);
   const bool topSuspectIsSystem = (topSuspect != nullptr) &&
     minidump::IsSystemishModuleAt(topSuspect->module_filename, topSuspect->module_path);
   const ActionableCandidate* topCandidate = !r.actionable_candidates.empty() ? &r.actionable_candidates[0] : nullptr;
