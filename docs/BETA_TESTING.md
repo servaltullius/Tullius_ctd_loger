@@ -76,9 +76,9 @@
 - 프리징/무한로딩이 일정 시간 이상 지속되면 `*_Hang_*.dmp`가 생성됩니다.
 - 모드팩마다 로딩 시간이 크게 다르기 때문에, `SkyrimDiagHelper.ini`의 임계값이 중요합니다:
   - `HangThresholdInGameSec` : 인게임 프리징 기준(기본 10초)
-  - `HangThresholdLoadingSec` : 로딩 화면 기준(기본 600초)
+  - `HangThresholdLoadingSec` : 최근 로딩 기록이 없거나 `EnableAdaptiveLoadingThreshold=0`일 때의 로딩 화면 기준(기본 600초)
   - `HangThresholdInMenuSec` : 메뉴(일시정지/메인메뉴/종료 직전 등) 기준(기본 30초)
-  - `EnableAdaptiveLoadingThreshold=1` 이면 최근 로딩 시간을 학습해 자동 보정합니다(추천).
+  - `EnableAdaptiveLoadingThreshold=1` (기본값)이면 최근 로딩 10번의 시간으로 로딩 화면 기준을 정합니다. `AdaptiveLoadingMinSec`(기본 120초)보다 짧거나 `AdaptiveLoadingMaxSec`(기본 1800초)보다 길어지지 않습니다.
   - **Alt-Tab(백그라운드) 주의:** 게임이 Alt-Tab으로 “일시정지”되는 환경에서는 heartbeat가 멈출 수 있습니다. 기본 설정(`SuppressHangWhenNotForeground=1`)은 **비포그라운드 상태에서 자동 hang dump 생성을 억제**합니다. (백그라운드 프리징도 자동 덤프를 원하면 `0`으로)
   - **Alt-Tab 복귀 직후 오탐 방지:** 포그라운드로 돌아온 직후 잠깐 동안은 heartbeat가 바로 회복되지 않을 수 있습니다. 기본 설정(`ForegroundGraceSec=5`)은 이 구간에서 자동 hang dump 생성을 잠시 유예합니다.
   - **느린 종료:** 메뉴 상태(일시정지 메뉴, 메인 메뉴, 콘솔의 qqq 등)에서 잡힌 hang dump는 그 프리징이 끝날 때까지 분석을 미룹니다. 게임이 회복하거나 0이 아닌 코드로 끝나면 분석하고, 멈춘 채로 정상 종료(exit code 0)하면 종료가 느렸던 것이므로 덤프와 함께 쓴 파일을 분석 전에 지웁니다(크래시 이력에도 남지 않음). 게임 중 프리징의 덤프는 바로 분석하고 지우지 않습니다. 남기려면 `KeepSlowShutdownHangDumps=1`.
