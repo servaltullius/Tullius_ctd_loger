@@ -295,18 +295,32 @@ void BuildSuspectEvidence(AnalysisResult& r, i18n::Language lang, const Evidence
     e.confidence_level = i18n::ConfidenceLevel::kHigh;
     e.confidence = ConfidenceText(lang, e.confidence_level);
     e.title = en ? L"During a console command" : L"콘솔 명령을 처리하던 중";
-    e.details = command + (en ? L" The function that carries it out is on the call stack (from the command table in "
-                                L"SkyrimSE.exe)."
-                              : L" 이 명령을 처리하는 함수가 콜스택에 있습니다(SkyrimSE.exe의 명령 표에서 확인).");
+    const auto& owner = r.console_command_module;
+    if (!r.console_command.name.empty()) {
+      e.details = command + (en ? L" The function that carries it out is on the call stack (from the command table in "
+                                  L"SkyrimSE.exe)."
+                                : L" 이 명령을 처리하는 함수가 콜스택에 있습니다(SkyrimSE.exe의 명령 표에서 확인).");
+    } else {
+      e.details = command + (en ? L" The game's call of the function that carries it out is on the call stack."
+                                : L" 게임이 명령을 처리할 함수를 부른 자리가 콜스택에 있습니다.");
+      if (!owner.empty()) {
+        e.details += en ? L" Its name is not known: mods add commands while the game runs, so SkyrimSE.exe does not have it."
+                        : L" 명령 이름은 알 수 없습니다. 모드는 게임이 실행된 뒤에 명령을 추가하므로 SkyrimSE.exe 파일에는 이름이 없습니다.";
+      }
+    }
     if (!r.console_command_passers.empty()) {
       const auto passers = JoinCommaSeparated(r.console_command_passers);
+      // Without a name or an owner the call stack leaves open who had it.
+      const std::wstring worker = !owner.empty()                   ? owner + (en ? L"" : L"이(가)")
+                                  : r.console_command.name.empty() ? (en ? L"other code" : L"다른 코드가")
+                                                                   : (en ? L"the game itself" : L"게임이");
       e.details += en
         ? (L" Before that the command passed through " + passers +
-           L". A mod there hooked the console or ran the command, and the game was carrying it out by itself, so it "
-           L"is not a suspect on this alone.")
+           L". A mod there hooked the console or the game's main loop, or it ran the command. After that " + worker +
+           L" was carrying it out, so being there does not make a mod a suspect.")
         : (L" 명령은 그 전에 " + passers +
-           L"을(를) 거쳤습니다. 콘솔을 후킹했거나 명령을 실행한 모드입니다. 그 뒤로는 게임이 명령을 처리하던 중이었으므로 "
-           L"이것만으로 의심 후보에 넣지 않습니다.");
+           L"을(를) 거쳤습니다. 콘솔이나 게임의 메인 루프를 후킹했거나 명령을 실행한 모드입니다. 그 뒤로는 " + worker +
+           L" 명령을 처리하던 중이었으므로 이것만으로 의심 후보에 넣지 않습니다.");
     }
     r.evidence.push_back(std::move(e));
   }

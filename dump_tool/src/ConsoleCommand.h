@@ -30,4 +30,15 @@ struct ConsoleCommandMatch
 std::optional<ConsoleCommandMatch> FindConsoleCommand(
   std::span<const std::uint8_t> image, std::span<const std::uint64_t> functions);
 
+// ADR-0050: whether the function may carry out a console command of the game: the
+// table has it, for several commands too, or image is not the game's file.
+bool MayCarryOutConsoleCommand(std::span<const std::uint8_t> image, std::uint64_t function);
+
+// ADR-0050: whether a return address in SkyrimSE.exe is the one of the call that
+// carries out a console command. The table in memory can hold functions of mods,
+// which the file does not show; the game calls all of them from one place.
+// function: the Address Library ID of the function the address lies in, in the
+// numbering of libraryFormat (AddressLibrary::Format). offset: from its start.
+bool ReturnsFromConsoleCommand(std::int32_t libraryFormat, std::uint64_t function, std::uint64_t offset);
+
 }  // namespace skydiag::dump_tool

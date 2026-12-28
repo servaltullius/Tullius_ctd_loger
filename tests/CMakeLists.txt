@@ -1406,14 +1406,22 @@ if(WIN32)
 
   # ADR-0050: a crash inside a console command, below a mod that hooked the
   # console. The program is called SkyrimSE.exe and has a command table of its
-  # own; the stand-in DLL is loaded as the mod.
+  # own, the game's version, and an Address Library file it writes; copies of
+  # the stand-in DLL are loaded as the mods. The .asm file has the function that
+  # calls a command at the offset where the game does.
+  enable_language(ASM_MASM)
   add_executable(skydiag_console_command_crash_e2e_tests
     console_command_crash_e2e_tests.cpp
+    console_command_line_x64.asm
+    console_command_crash_e2e.rc
   )
   set_target_properties(skydiag_console_command_crash_e2e_tests PROPERTIES
     OUTPUT_NAME SkyrimSE
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/console_command_crash_e2e"
   )
+  # The address of a function must be the function, as in the game, and not the
+  # jump to it that an incremental link puts in a table.
+  target_link_options(skydiag_console_command_crash_e2e_tests PRIVATE /INCREMENTAL:NO)
   target_include_directories(skydiag_console_command_crash_e2e_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../dump_tool/src"
   )

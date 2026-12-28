@@ -1,6 +1,7 @@
 #include "RecordedCrashLogger.h"
 
 #include "Analyzer.h"
+#include "AnalyzerScoringPolicy.h"
 #include "CrashLogger.h"
 #include "CrashLoggerParseCore.h"
 #include "OutputWriterInternals.h"
@@ -134,7 +135,7 @@ bool Restore(const fs::path& path, AnalysisResult& r)
   const auto& roles = payload.at("roles");
   if (!roles.is_array() || roles.size() != 4 ||
       !std::ranges::all_of(roles, [](const Json& field) { return field.is_number_unsigned() && field <= 128; })) return false;
-  const auto depth = roles.at(1).get<std::size_t>();
+  auto depth = roles.at(1).get<std::size_t>();
   const auto start = roles.at(2).get<std::size_t>();
   const auto length = roles.at(3).get<std::uint32_t>();
   const auto module = [&](std::size_t slot) -> std::wstring {
@@ -149,6 +150,20 @@ bool Restore(const fs::path& path, AnalysisResult& r)
   if (!length || start + length > names.size()) streak.clear();
   for (std::size_t i = 0; !streak.empty() && i < length; ++i) {
     if (module(start + i) != streak) return false;
+  }
+  // An older version recorded the mods that handed a console command on, and
+  // left out a hook framework that had the command (ADR-0050).
+  const auto handedOn = [&](const std::wstring& name) {
+    return std::ranges::any_of(r.console_command_passers, [&](const auto& passer) { return WideLower(passer) == WideLower(name); });
+  };
+  if (handedOn(streak)) streak.clear();
+  if (handedOn(first)) first.clear();
+  for (std::size_t i = 0; first.empty() && i <= internal::policy::kMaxActionableFrameDepth; ++i) {
+    if (const auto name = module(i); !name.empty() && WideLower(name) == WideLower(r.console_command_module)) {
+      first = name;
+      depth = i;
+      if (i == 0) direct = name;
+    }
   }
   // Commit as a unit. Do not synthesize a live log, path, time or pairing
   // confidence. No raw log text, source names, stacks or object names.

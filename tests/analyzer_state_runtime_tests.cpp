@@ -215,6 +215,26 @@ void TestRecordedEvidence()
   assert(replay.crash_logger_probable_streak_length == 1 && replay.crash_logger_probable_streak_module == L"B.dll");
   assert(replay.register_resources.size() == 1 && replay.crash_logger_object_refs.size() == 1 &&
          replay.matched_frame_functions == live.matched_frame_functions && replay.crash_logger_log_path.empty());
+  // ADR-0050: the version that recorded it did not know that B.dll handed on a
+  // console command of A.dll, a hook framework that it left out.
+  auto older = live;
+  older.crash_logger_direct_fault_eligible = false;
+  older.crash_logger_first_actionable_probable_eligible = true;
+  older.crash_logger_first_actionable_probable_module = L"B.dll";
+  older.crash_logger_first_actionable_probable_depth = 1;
+  SaveCrashLoggerEvidence(path, older);
+  replay = sample;
+  assert(RestoreCrashLoggerEvidence(replay) && replay.crash_logger_first_actionable_probable_module == L"B.dll");
+  replay = sample;
+  replay.console_command_module = L"a.dll";
+  replay.console_command_passers = {L"b.dll"};
+  assert(RestoreCrashLoggerEvidence(replay));
+  assert(replay.crash_logger_direct_fault_eligible && replay.crash_logger_direct_fault_module == L"A.dll");
+  assert(replay.crash_logger_first_actionable_probable_eligible &&
+         replay.crash_logger_first_actionable_probable_module == L"A.dll" &&
+         replay.crash_logger_first_actionable_probable_depth == 0);
+  assert(!replay.crash_logger_probable_streak_eligible && replay.crash_logger_probable_streak_module.empty());
+  SaveCrashLoggerEvidence(path, live);
   replay = sample;
   replay.use_crash_logger = false;
   assert(!RestoreCrashLoggerEvidence(replay));

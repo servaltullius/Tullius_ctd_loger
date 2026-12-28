@@ -4716,6 +4716,7 @@ void TestConsoleCommandOnTheCallStackIsNamed()
       BuildEvidenceAndSummary(plain, lang);
       Require(!Contains(plain.quick_answer.context_note, L"CenterOnCell"), "no command: nothing about one");
       r.console_command = { "CenterOnCell", "COC" };
+      r.console_command_frame = 3;
       BuildEvidenceAndSummary(r, lang);
       Require(r.quick_answer.context_note.starts_with(note), "the quick answer names the command");
       Require(r.quick_answer.headline == plain.quick_answer.headline && r.quick_answer.action == plain.quick_answer.action,
@@ -4726,21 +4727,89 @@ void TestConsoleCommandOnTheCallStackIsNamed()
       const auto summary =
         skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
       Require(summary["console_command"]["name"] == "CenterOnCell" && summary["console_command"]["alias"] == "COC" &&
-                summary["console_command"]["passed_through"].empty(),
+                summary["console_command"]["module"] == "" && summary["console_command"]["passed_through"].empty(),
         "the summary JSON has both names");
       r.console_command_passers = { L"CCExtender.dll", L"LexiconSKSE.dll" };
       BuildEvidenceAndSummary(r, lang);
       Require(r.quick_answer.suspect_file.empty() &&
                 std::any_of(r.evidence.begin(), r.evidence.end(), [&](const auto& row) {
                   return Contains(row.details, en ? L"passed through CCExtender.dll, LexiconSKSE.dll."
-                                                  : L"CCExtender.dll, LexiconSKSE.dll을(를) 거쳤습니다.");
+                                                  : L"CCExtender.dll, LexiconSKSE.dll을(를) 거쳤습니다.") &&
+                         Contains(row.details, en ? L"After that the game itself was carrying it out"
+                                                  : L"그 뒤로는 게임이 명령을 처리하던 중");
                 }),
         "the mods it passed through are told, not suspected");
       r.console_command.alias.clear();
       BuildEvidenceAndSummary(r, lang);
       Require(Contains(r.quick_answer.context_note, en ? L"command CenterOnCell, typed" : L"콘솔의 CenterOnCell 명령을"),
         "a command without a short name");
+      r.console_command = {};
+      BuildEvidenceAndSummary(r, lang);
+      Require(r.quick_answer.context_note.starts_with(en
+        ? L"The game was carrying out a console command, typed in the console or run by a mod."
+        : L"게임이 콘솔 명령을 처리하던 중이었습니다. 콘솔에 직접 입력했거나 모드가 대신 실행한 명령입니다."),
+        "a command without a name");
+      Require(std::any_of(r.evidence.begin(), r.evidence.end(), [&](const auto& row) {
+        return Contains(row.details, en ? L"After that other code was carrying it out" : L"그 뒤로는 다른 코드가 명령을 처리하던 중");
+      }), "without an owner either, so the evidence does not say who carried it out");
     }
+  }
+}
+
+// ADR-0050: a command that a mod added. The mod's own function was running it,
+// so it is the suspect even when it is on the list of mods that hook the game
+// in many places (2026-12-27, "smp reset").
+void TestCrashInAModsConsoleCommandNamesThatMod()
+{
+  for (const auto lang : kLanguages) {
+    const bool en = lang == i18n::Language::kEnglish;
+    AnalysisResult r{};
+    r.dump_path = L"C:\\Logs\\SkyrimDiag_Crash_20261227_155223_167.dmp";
+    r.exc_code = 0xC0000005u;
+    r.exc_addr = 0x7FF900001032ull;
+    r.fault_module_filename = L"hdtsmp64.dll";
+    r.suspects_from_stackwalk = true;
+    SuspectItem smp{};
+    smp.module_filename = L"hdtsmp64.dll";
+    smp.inferred_mod_name = L"FSMP";
+    smp.confidence_level = i18n::ConfidenceLevel::kHigh;
+    smp.confidence = i18n::ConfidenceText(lang, smp.confidence_level);
+    smp.score = 40;
+    smp.first_depth = 0;
+    r.suspects = { smp };
+
+    auto hooked = r;
+    BuildEvidenceAndSummary(hooked, lang);
+    Require(hooked.quick_answer.case_id == "hook_framework" && hooked.actionable_candidates.empty(),
+      "outside a command of its own it can be a bystander");
+
+    r.console_command_frame = 8;
+    r.console_command_module = L"hdtsmp64.dll";
+    r.console_command_passers = { L"ConsoleUtilSSE.dll", L"OpenPapyrus.dll" };
+    BuildEvidenceAndSummary(r, lang);
+    Require(r.quick_answer.suspect_file == L"hdtsmp64.dll" && r.quick_answer.suspect_mod == L"FSMP" &&
+              r.quick_answer.case_id != "hook_framework",
+      "the mod that has the command is the suspect");
+    Require(r.actionable_candidates.size() == 1u && r.actionable_candidates[0].module_filename == L"hdtsmp64.dll",
+      "and the only candidate");
+    Require(!Contains(r.summary_sentence, en ? L"known hook framework" : L"알려진 훅 프레임워크"),
+      "the summary does not call it a hook framework");
+    Require(std::none_of(r.recommendations.begin(), r.recommendations.end(), [&](const auto& text) {
+      return Contains(text, en ? L"[Hook framework]" : L"[훅 프레임워크]");
+    }), "nor do the recommendations");
+    const std::wstring note = en
+      ? L"The game was running a console command of FSMP (hdtsmp64.dll), typed in the console or run by a mod."
+      : L"게임이 FSMP (hdtsmp64.dll)의 콘솔 명령을 실행하던 중이었습니다. 콘솔에 직접 입력했거나 모드가 대신 실행한 "
+        L"명령입니다.";
+    Require(r.quick_answer.context_note.starts_with(note), "the quick answer tells whose command it was");
+    Require(std::any_of(r.evidence.begin(), r.evidence.end(), [&](const auto& row) {
+      return row.details.starts_with(note) &&
+             Contains(row.details, en ? L"ConsoleUtilSSE.dll, OpenPapyrus.dll." : L"ConsoleUtilSSE.dll, OpenPapyrus.dll을(를) 거쳤습니다.") &&
+             Contains(row.details, en ? L"After that hdtsmp64.dll was carrying it out" : L"그 뒤로는 hdtsmp64.dll이(가) 명령을 처리하던 중");
+    }), "the evidence tells who handed it on, and to whom");
+    const auto summary = skydiag::dump_tool::BuildSummaryJson(r, std::filesystem::temp_directory_path(), L"stem", false);
+    Require(summary["console_command"]["name"] == "" && summary["console_command"]["module"] == "hdtsmp64.dll",
+      "the summary JSON has the mod");
   }
 }
 
@@ -5157,6 +5226,7 @@ int main()
     TestNullCallSuspectTakesTheCandidateGrade();
     TestGameOnlyNullCallKeepsPointerScanAsContext();
     TestConsoleCommandOnTheCallStackIsNamed();
+  TestCrashInAModsConsoleCommandNamesThatMod();
     TestScanSuspectBackedByAFrameIsNoNearbyClue();
     TestDeepOuterLoopFrameDoesNotBeatDirectRegisterObjectRef();
     TestPassThroughInputHookChainDoesNotOutrankDirectRegisterSpellItem();

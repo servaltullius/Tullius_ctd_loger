@@ -515,7 +515,7 @@ void BuildRecommendations(AnalysisResult& r, i18n::Language lang, const Evidence
   const bool hasStackCandidate = !r.suspects.empty();
   const SuspectItem* firstNonHookStackCandidate = FirstActionableSuspect(r);
   const bool hasNonHookStackCandidate = (firstNonHookStackCandidate != nullptr);
-  const bool topStackCandidateIsHookFramework = hasStackCandidate && minidump::IsKnownHookFramework(r.suspects[0].module_filename);
+  const bool topStackCandidateIsHookFramework = hasStackCandidate && SeenAsHookFramework(r, r.suspects[0].module_filename);
   const bool topStackCandidateIsSystem =
     hasStackCandidate && minidump::IsSystemishModuleAt(r.suspects[0].module_filename, r.suspects[0].module_path);
   const bool preferStackCandidateOverFault =

@@ -894,16 +894,27 @@ std::wstring DescribePapyrusCall(const AnalysisResult& r, const PapyrusNativeCal
 
 std::wstring DescribeConsoleCommand(const AnalysisResult& r, bool en)
 {
+  if (!r.console_command_frame) {
+    return {};
+  }
+  const std::wstring how = en ? L", typed in the console or run by a mod."
+                              : L" 콘솔에 직접 입력했거나 모드가 대신 실행한 명령입니다.";
+  if (const auto& file = r.console_command_module; !file.empty()) {
+    const auto* suspect = FindStackSuspectForModule(r, file);
+    const auto mod = NameWithFile(suspect ? suspect->inferred_mod_name : std::wstring{}, file);
+    return (en ? L"The game was running a console command of " + mod
+               : L"게임이 " + mod + L"의 콘솔 명령을 실행하던 중이었습니다.") + how;
+  }
   const auto& command = r.console_command;
   if (command.name.empty()) {
-    return {};
+    return (en ? L"The game was carrying out a console command" : L"게임이 콘솔 명령을 처리하던 중이었습니다.") + how;
   }
   auto name = WidenBytes(command.name);
   if (!command.alias.empty() && command.alias != command.name) {
     name += (en ? L" (" : L"(") + WidenBytes(command.alias) + L")";
   }
-  return en ? L"The game was carrying out the console command " + name + L", typed in the console or run by a mod."
-            : L"게임이 콘솔의 " + name + L" 명령을 처리하던 중이었습니다. 콘솔에 직접 입력했거나 모드가 대신 실행한 명령입니다.";
+  return (en ? L"The game was carrying out the console command " + name
+             : L"게임이 콘솔의 " + name + L" 명령을 처리하던 중이었습니다.") + how;
 }
 
 namespace {

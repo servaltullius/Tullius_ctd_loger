@@ -986,12 +986,15 @@ struct AnalysisResult
   std::uint64_t stackwalk_truncation_hook_page = 0;
   std::wstring stackwalk_truncation_hook_next_jump;
   std::uint32_t stackwalk_truncation_hook_next_jump_distance = 0;
-  // ADR-0050: the console command whose handler is on the shown thread's walk
-  // (name empty: none, or the game's file is not here to look it up in).
+  // ADR-0050: the console command the shown thread was carrying out. The frame
+  // is the one of its function, or of the game's call of that function, counted
+  // from the crash; unset: no command. The name is empty for a mod's command and
+  // when the game's file is not here to look it up in.
+  std::optional<std::size_t> console_command_frame;
   ConsoleCommandInfo console_command;
-  std::optional<std::size_t> console_command_frame;  // its function's, in stackwalk_primary_pcs
-  // The plugins on that stack only below the command's function: they hooked
-  // the console or ran the command. Left out of the suspects.
+  std::wstring console_command_module;  // the mod the game called for it; empty: the game's own, or not known
+  // The plugins on that stack only below that frame: they hooked the console or
+  // ran the command. Left out of the suspects.
   std::vector<std::wstring> console_command_passers;
   std::wstring fault_unloaded_module;  // the exception address lies in this unloaded DLL
   // ADR-0019: what the faulting instruction of an access violation did
