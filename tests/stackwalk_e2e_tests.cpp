@@ -163,8 +163,10 @@ __declspec(noinline) void FaultInsideHandler()
 
 // What a handler's frames can hold from before the exception: return addresses
 // of calls that are over. Unwound from where they lie now, they come to values
-// that no call returns to.
-constexpr std::size_t kBigFrame = 0x3000;
+// that no call returns to. The size has room for what the kernel puts on the
+// stack for an exception, even where kAmxSaveArea comes on top of a processor's
+// own AMX registers.
+constexpr std::size_t kBigFrame = 0x6000;
 constexpr DWORD64 kNeverMapped = 0x7FFFFFFF8000u;  // above all memory a program can have: a dump tells nothing of it
 void* g_staleAddress = nullptr;
 std::uint64_t g_staleUnwindsBy = 0;  // from right after it to the caller's stack pointer
@@ -302,6 +304,24 @@ __declspec(noinline) int ReadThroughBadPointer(volatile int* p)
   return value;
 }
 
+// The kernel saves the processor's registers between the exception's record and
+// the faulting function's frame. Intel AMX adds about 8 KB to them (2026-12-29,
+// a GitHub runner with a Xeon 6973P-C: InitializeContext asks for 11,567 bytes
+// instead of 3,263), so everything below lies that much deeper. About the same
+// distance here, on any processor.
+constexpr std::size_t kAmxSaveArea = 0x2070;
+
+__declspec(noinline) int ReadBelowAnAmxSaveArea(volatile int* p)
+{
+  volatile std::uint8_t area[kAmxSaveArea];
+  area[0] = 0;
+  const int value = ReadThroughBadPointer(p);
+  g_sink.fetch_add(area[0]);
+  return value;
+}
+
+int (*g_readThroughBadPointer)(volatile int*) = &ReadThroughBadPointer;
+
 __declspec(noinline) bool FaultUnderTheDumpingHandler()
 {
   __try {
@@ -319,7 +339,7 @@ __declspec(noinline) bool FaultUnderTheHandler()
   noCallers[1] = reinterpret_cast<std::uint64_t>(noCallers + 4);
   g_noCallers = noCallers;
   __try {
-    ReadThroughBadPointer(reinterpret_cast<volatile int*>(kNestedFaultAddress));
+    g_readThroughBadPointer(reinterpret_cast<volatile int*>(kNestedFaultAddress));
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return true;
   }
@@ -409,7 +429,7 @@ LeftoverIn g_leftoverIn = LeftoverIn::kBuffer;
 __declspec(noinline) bool CrashOverALeftoverDispatch()
 {
   __try {
-    ReadThroughBadPointer(reinterpret_cast<volatile int*>(kHandledFaultAddress));
+    g_readThroughBadPointer(reinterpret_cast<volatile int*>(kHandledFaultAddress));
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_sink.fetch_add(23);
   }
@@ -1055,6 +1075,18 @@ void TestFindThreadsWithNearStackModulePrefersMatchingPathOverSystemCopy()
   Require(sysExplicit.empty(), "explicit System32 path must not match proxy addresses");
 }
 
+// Nothing writes the big buffers in the handler's frames, so return addresses of
+// calls that are over stay in them. One from a call that AnalyzeNestedCrash made
+// before the crash unwinds right to its frame, which is still running, and the
+// analyzer then names no first exception (ADR-0051, decision 3). This leaves
+// only what the test itself puts there.
+#pragma warning(suppress : 6262)  // the size is the point
+__declspec(noinline) void ClearTheStackBelow()
+{
+  std::uint8_t buffer[0x40000];  // more than any of the crashes and their handlers use
+  SecureZeroMemory(buffer, sizeof(buffer));
+}
+
 // Runs crash with FirstSeeingHandler in place and analyzes the dump written
 // under it.
 skydiag::dump_tool::AnalysisResult AnalyzeNestedCrash(bool (*crash)())
@@ -1070,6 +1102,7 @@ skydiag::dump_tool::AnalysisResult AnalyzeNestedCrash(bool (*crash)())
   g_gameStream = game.get();
   const PVOID handler = AddVectoredExceptionHandler(1, FirstSeeingHandler);
   Require(handler != nullptr, "AddVectoredExceptionHandler failed");
+  ClearTheStackBelow();
   const bool caught = crash();
   g_gameStream = nullptr;
   RemoveVectoredExceptionHandler(handler);
@@ -1122,6 +1155,12 @@ void TestEarlierExceptionFromARealDispatch()
   Require(!earlier.below_cut && result.stackwalk_truncation.empty(), "the walk came to it by itself");
 }
 
+std::string DumpAndSaveArea()
+{
+  return "dump type " + std::to_string(g_nestedDumpType) +
+         (g_readThroughBadPointer == &ReadBelowAnAmxSaveArea ? ", an AMX save area" : "");
+}
+
 // ADR-0051: the walk from the reported exception ends in code it cannot get
 // through, above the dispatcher. The first exception is still named, from
 // what the kernel left on the stack, and nothing is said of the frames
@@ -1152,9 +1191,9 @@ void CheckEarlierExceptionBelowACut(CallThrough through, const char* reason)
     g_inHandler = &RaiseInsideHandler;
 
     const std::string what =
-      std::string(reason) + c.name + ", dump type " + std::to_string(g_nestedDumpType) + ": ";
+      std::string(reason) + c.name + ", " + DumpAndSaveArea() + ": ";
     const auto require = [&](bool condition, const char* message) { Require(condition, (what + message).c_str()); };
-    require(g_staleAddresses == 3, "the stale return addresses are there");
+    require(g_staleAddresses == 3, "the three stale return addresses fit in the handler's buffer");
     require(g_leftoverSeen == (c.in_handler == &CrashOverALeftoverInHandler), "what a handled exception left");
     require(result.stackwalk_truncation == reason && !result.stackwalk_reached_thread_start, "the walk is cut");
     require(FindFrame(result.stackwalk_primary_frames, L"RaiseInsideHandler") < result.stackwalk_primary_frames.size() &&
@@ -1215,7 +1254,7 @@ void CheckLeftoverDispatchIsNoEarlierException(CallThrough through)
     const auto result = AnalyzeNestedCrash(&CrashOverALeftoverDispatch);
     g_callThrough = nullptr;
     const std::string what =
-      "leftover " + std::to_string(static_cast<int>(in)) + ", dump type " + std::to_string(g_nestedDumpType) + ", " +
+      "leftover " + std::to_string(static_cast<int>(in)) + ", " + DumpAndSaveArea() + ", " +
       result.stackwalk_truncation + ": ";
     Require(g_leftoverSeen, (what + "what the handled exception left is still on the stack").c_str());
     Require(!result.stackwalk_truncation.empty(), (what + "the walk is cut above it").c_str());
@@ -1235,12 +1274,12 @@ void TestEarlierExceptionBelowACut(bool asGame)
     "code that runs in the data section");
   std::memcpy(page, g_callThroughInModule.data(), g_callThroughInModule.size());
   g_callThroughInData = g_callThroughInModule;
-  static_assert(kBigFrame == 0x3000);
+  static_assert(kBigFrame == 0x6000);
   PrepareStaleAddress();
   constexpr std::array<std::uint8_t, 17> kBigFrameCall = {
-    0x48, 0x81, 0xEC, 0x28, 0x30, 0x00, 0x00,  // sub rsp, 3028h
+    0x48, 0x81, 0xEC, 0x28, 0x60, 0x00, 0x00,  // sub rsp, 6028h
     0xFF, 0xD1,                                // call rcx
-    0x48, 0x81, 0xC4, 0x28, 0x30, 0x00, 0x00,  // add rsp, 3028h
+    0x48, 0x81, 0xC4, 0x28, 0x60, 0x00, 0x00,  // add rsp, 6028h
     0xC3,                                      // ret
   };
   std::memcpy(page + 0x100, kBigFrameCall.data(), kBigFrameCall.size());
@@ -1267,6 +1306,11 @@ void TestEarlierExceptionBelowACut(bool asGame)
       CheckEarlierExceptionBelowACut(at(page), "outside_modules");
       CheckLeftoverDispatchIsNoEarlierException(at(page));
     }
+    g_nestedDumpType = kDefaultDump;
+    g_readThroughBadPointer = &ReadBelowAnAmxSaveArea;
+    CheckEarlierExceptionBelowACut(at(page), "outside_modules");
+    CheckLeftoverDispatchIsNoEarlierException(at(page));
+    g_readThroughBadPointer = &ReadThroughBadPointer;
   }
   if (asGame) {
     g_nestedDumpType = kMiniDump;
