@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,9 @@ EXCLUDED_WINUI_TOP_LEVEL_DIRS = frozenset(
 )
 REQUIRED_WINUI_BUILD_OUTPUTS = tuple(_RELEASE_CONTRACT.REQUIRED_WINUI_BUILD_OUTPUTS)
 find_winui_build_root = _RELEASE_CONTRACT.find_winui_build_root
+# Any account name, written the Linux, WSL or Windows way. A literal name would
+# only catch one machine.
+_HOME_PATH_PATTERN = re.compile(r"[\\/](?:home|users)[\\/]+[\w.-]+", re.IGNORECASE)
 
 
 def _load_smoke_script():
@@ -239,11 +243,9 @@ def main() -> int:
     assert 'WIN_ROOT="${2:-${REPO_ROOT}}"' in gate_script, (
         "release gate must default to the current repo root after the Windows drive relocation"
     )
-    assert "/home/user/Tullius_ctd_loger" not in gate_script, (
-        "release gate must not default to the old WSL checkout path"
-    )
-    assert "/mnt/c/Users/user/Tullius_ctd_loger" not in gate_script, (
-        "release gate must not default to the old Windows mirror path"
+    home_path = _HOME_PATH_PATTERN.search(gate_script)
+    assert home_path is None, (
+        f"release gate must not name a folder under a user's home: {home_path.group()}"
     )
     assert "SKYDIAG_QUALITY_CORPUS" in gate_script, (
         "release gate must support a reviewed real-incident corpus"
